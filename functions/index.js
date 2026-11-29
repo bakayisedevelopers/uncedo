@@ -2063,7 +2063,7 @@ exports.getPublicServiceFeed = onRequest({ cors: true, invoker: 'public', maxIns
       return;
     }
 
-    const catalogEntries = await loadServiceCatalogEntries();
+    const catalogEntries = await getLiveServiceCatalogEntries();
     const activeEntries = catalogEntries.filter((entry) => entry && entry.active !== false && entry.approved !== false);
     const categories = [...new Set(
       activeEntries
@@ -2124,7 +2124,7 @@ exports.createWebFeedBookingLock = onRequest({ cors: true, invoker: 'public', ma
       return;
     }
 
-    const catalogEntries = await loadServiceCatalogEntries();
+    const catalogEntries = await getLiveServiceCatalogEntries();
     const matchedService = catalogEntries.find((entry) => String(entry?.id || '').trim().toLowerCase() === serviceId);
     if (!matchedService) {
       res.status(404).json({ success: false, message: 'Selected service was not found.' });
