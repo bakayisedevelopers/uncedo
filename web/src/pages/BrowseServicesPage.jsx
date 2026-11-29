@@ -6,7 +6,9 @@ import ServiceReelsModal from '../components/ServiceReelsModal';
 import WhatsAppIcon from '../components/WhatsAppIcon';
 import {
   buildCatalogCategories,
+  fetchLiveServiceFeed,
   filterBrowseServiceOptions,
+  findMatchingServiceOptionId,
   loadLikedServiceOptionIds,
   saveLikedServiceOptionIds,
   subscribeToPicturedServiceOptions,
@@ -35,21 +37,68 @@ export default function BrowseServicesPage() {
   const [brokenImageIds, setBrokenImageIds] = useState(() => new Set());
   const [activeReelItemId, setActiveReelItemId] = useState('');
   const deepLinkAppliedRef = useRef(false);
+  const usingLiveFeedRef = useRef(false);
 
   useEffect(() => {
+    let active = true;
+    let liveResolved = false;
+    let fallbackResolved = false;
+    let latestFallbackItems = [];
+    let latestFallbackError = '';
+
     setLoading(true);
     setErrorMessage('');
+
+    const syncFromSources = () => {
+      if (!active || usingLiveFeedRef.current) return;
+      if (liveResolved && fallbackResolved) {
+        setOptions(latestFallbackItems);
+        setErrorMessage(latestFallbackItems.length ? '' : latestFallbackError);
+        setLoading(false);
+      }
+    };
+
+    fetchLiveServiceFeed()
+      .then((result) => {
+        if (!active) return;
+        liveResolved = true;
+        if (result?.items?.length) {
+          usingLiveFeedRef.current = true;
+          setOptions(result.items);
+          setErrorMessage('');
+          setLoading(false);
+          return;
+        }
+        syncFromSources();
+      })
+      .catch(() => {
+        if (!active) return;
+        liveResolved = true;
+        syncFromSources();
+      });
+
     const unsubscribe = subscribeToPicturedServiceOptions(
       (items) => {
-        setOptions(items);
-        setLoading(false);
+        if (!active) return;
+        fallbackResolved = true;
+        latestFallbackItems = items;
+        if (usingLiveFeedRef.current) {
+          return;
+        }
+        syncFromSources();
       },
       (err) => {
-        setErrorMessage(err?.message || 'Unable to load services right now.');
-        setLoading(false);
+        if (!active) return;
+        fallbackResolved = true;
+        latestFallbackError = err?.message || 'Unable to load services right now.';
+        syncFromSources();
       },
     );
-    return () => unsubscribe?.();
+
+    return () => {
+      active = false;
+      unsubscribe?.();
+    };
   }, []);
 
   const validOptions = useMemo(
@@ -63,8 +112,9 @@ export default function BrowseServicesPage() {
     deepLinkAppliedRef.current = true;
     const requestedId = String(searchParams.get('service') || '').trim();
     if (!requestedId) return;
-    if (validOptions.some((item) => item.id === requestedId)) {
-      setActiveReelItemId(requestedId);
+    const matchedId = findMatchingServiceOptionId(validOptions, requestedId);
+    if (matchedId) {
+      setActiveReelItemId(matchedId);
     }
   }, [loading, searchParams, validOptions]);
 

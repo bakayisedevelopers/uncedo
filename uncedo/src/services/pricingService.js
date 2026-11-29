@@ -32,7 +32,7 @@ const DEFAULT_PRICING_CONFIG = {
   },
   multiplierCaps: {
     min: 0.9,
-    max: 1.25,
+    max: 1.35,
   },
   timeOfDayMultipliers: {
     overnight: 0.96,
@@ -104,8 +104,27 @@ function chooseBand({ demandLevel, availabilityLevel, timeBucket, seasonBucket }
 
 function clampMultiplier(value, caps = {}) {
   const min = Number(caps.min || 0.9);
-  const max = Number(caps.max || 1.25);
+  const max = Number(caps.max || 1.35);
   return Math.min(max, Math.max(min, Number(value || 1)));
+}
+
+function resolveSignalCount(value) {
+  if (value === null || value === undefined || value === '' || typeof value === 'boolean' || typeof value === 'object') {
+    return null;
+  }
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+}
+
+function computeDemandSupplyMultiplier(signalContext = {}) {
+  const demand = resolveSignalCount(signalContext?.demand ?? signalContext?.activeRequests);
+  const supply = resolveSignalCount(signalContext?.supply ?? signalContext?.onlineHelpers ?? signalContext?.onlineTutors);
+  let demandSupplyMultiplier = 1;
+  if (demand !== null && supply !== null && demand > supply) {
+    const rawRatio = supply > 0 ? demand / supply : 1.35;
+    demandSupplyMultiplier = Number(Math.min(1.35, Math.max(1, rawRatio)).toFixed(6));
+  }
+  return { demand, supply, demandSupplyMultiplier };
 }
 
 function getDurationAdjustment(minutes, config) {
@@ -211,14 +230,14 @@ function buildExplanationLabel({ band, timeBucket, demandLevel, availabilityLeve
   return 'Standard pricing';
 }
 
-function computeLocalPricingQuote({ minutes, subject, config = DEFAULT_PRICING_CONFIG }) {
+function computeLocalPricingQuote({ minutes, subject, signalContext = {}, config = DEFAULT_PRICING_CONFIG }) {
   const duration = Math.max(1, Math.floor(Number(minutes || 0)));
   const subjectKey = normalizeSubject(subject);
   const now = new Date();
   const timeBucket = getTimeOfDayBucket(now.getHours());
   const seasonBucket = getSeasonBucket(now);
-  const demandLevel = normalizeLevel('normal', ['low', 'normal', 'high'], 'normal');
-  const availabilityLevel = normalizeLevel('normal', ['low', 'normal', 'high'], 'normal');
+  const demandLevel = normalizeLevel(signalContext.demandLevel || 'normal', ['low', 'normal', 'high'], 'normal');
+  const availabilityLevel = normalizeLevel(signalContext.availabilityLevel || 'normal', ['low', 'normal', 'high'], 'normal');
   const band = chooseBand({ demandLevel, availabilityLevel, timeBucket, seasonBucket });
   const bandConfig = config.bands[band] || config.bands.normal;
   const subjectMultiplier = Number(config.subjectMultipliers[subjectKey] || config.subjectMultipliers.general || 1);
@@ -226,15 +245,24 @@ function computeLocalPricingQuote({ minutes, subject, config = DEFAULT_PRICING_C
   const demandMultiplier = Number(config.demandMultipliers[demandLevel] || 1);
   const availabilityMultiplier = Number(config.availabilityMultipliers[availabilityLevel] || 1);
   const seasonMultiplier = Number(config.seasonMultipliers[seasonBucket] || 1);
+  const demandSupply = computeDemandSupplyMultiplier(signalContext);
+  const demandSupplyMultiplier = demandSupply.demandSupplyMultiplier;
   const durationAdjustment = getDurationAdjustment(duration, config);
+  const effectiveCaps = {
+    ...(config.multiplierCaps || {}),
+    max: demandSupplyMultiplier > 1
+      ? Math.max(Number(config.multiplierCaps?.max || 1.35), demandSupplyMultiplier)
+      : Number(config.multiplierCaps?.max || 1.35),
+  };
   const combinedMultiplier = clampMultiplier(
     subjectMultiplier
       * timeOfDayMultiplier
       * demandMultiplier
       * availabilityMultiplier
       * seasonMultiplier
+      * demandSupplyMultiplier
       * Number(durationAdjustment.multiplier || 1),
-    config.multiplierCaps,
+    effectiveCaps,
   );
 
   const adjustedBaseAmount = roundCurrency(Number(bandConfig.base || 0) * combinedMultiplier);
@@ -255,6 +283,7 @@ function computeLocalPricingQuote({ minutes, subject, config = DEFAULT_PRICING_C
     timeOfDayMultiplier,
     demandMultiplier,
     availabilityMultiplier,
+    demandSupplyMultiplier,
     seasonMultiplier,
     durationAdjustment,
     combinedMultiplier,

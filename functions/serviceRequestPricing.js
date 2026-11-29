@@ -372,6 +372,7 @@ function quoteFromCatalogEntries({
   selectedOptionId = '',
   structuredAnswers = {},
   strictUnknownAnswers = true,
+  allowIncompletePreview = false,
   signalContext = {},
   currency = 'ZAR',
 } = {}) {
@@ -415,7 +416,7 @@ function quoteFromCatalogEntries({
     questions,
     strictUnknown: strictUnknownAnswers,
   });
-  if (validation.missingRequired.length) {
+  if (!allowIncompletePreview && validation.missingRequired.length) {
     const error = new Error('Required service details are missing.');
     error.code = 'missing-required-answers';
     error.missingQuestionIds = validation.missingRequired;
@@ -455,6 +456,87 @@ function quoteFromCatalogEntries({
   };
 }
 
+const LIVE_DEMAND_REQUEST_STATUSES = [
+  'matching',
+  'helper_found',
+  'busy_helper_confirmation',
+  'helper_queued',
+  'accepted',
+  'driving',
+  'en_route',
+  'buying_resources',
+  'arrived',
+  'work_started',
+];
+
+function hasFiniteSignalCount(value) {
+  return value !== null && value !== undefined && value !== '' && typeof value !== 'boolean' && typeof value !== 'object'
+    && Number.isFinite(Number(value)) && Number(value) >= 0;
+}
+
+async function resolveMarketplaceSignalContext({
+  db,
+  categoryId = '',
+  excludeRequestId = '',
+  signalContext = {},
+} = {}) {
+  const baseContext = signalContext && typeof signalContext === 'object' ? { ...signalContext } : {};
+  const hasExplicitDemand = hasFiniteSignalCount(baseContext.demand ?? baseContext.activeRequests);
+  const hasExplicitSupply = hasFiniteSignalCount(baseContext.supply ?? baseContext.onlineHelpers ?? baseContext.onlineTutors);
+  if ((hasExplicitDemand && hasExplicitSupply) || hasFiniteSignalCount(baseContext.demandSupplyMultiplier)) {
+    return baseContext;
+  }
+
+  if (!db || typeof db.collection !== 'function') {
+    return baseContext;
+  }
+
+  const normalizedCategoryId = String(categoryId || '').trim().toLowerCase();
+  const excludedId = String(excludeRequestId || '').trim();
+
+  try {
+    const requestsCollection = db.collection('serviceRequests');
+    const dispatchCollection = db.collection('helperDispatchIndex');
+    if (typeof requestsCollection?.where !== 'function' || typeof dispatchCollection?.where !== 'function') {
+      return baseContext;
+    }
+
+    const [activeRequestsSnap, onlineHelpersSnap] = await Promise.all([
+      requestsCollection.where('status', 'in', LIVE_DEMAND_REQUEST_STATUSES).get(),
+      dispatchCollection.where('online', '==', true).get(),
+    ]);
+
+    const demandCount = (activeRequestsSnap?.docs || []).filter((docSnap) => {
+      if (excludedId && docSnap.id === excludedId) return false;
+      if (!normalizedCategoryId) return true;
+      const data = typeof docSnap.data === 'function' ? (docSnap.data() || {}) : {};
+      const docCategory = String(data.categoryId || data.requestPayload?.categoryId || '').trim().toLowerCase();
+      return !docCategory || docCategory === normalizedCategoryId;
+    }).length;
+
+    const supplyCount = (onlineHelpersSnap?.docs || []).filter((docSnap) => {
+      const data = typeof docSnap.data === 'function' ? (docSnap.data() || {}) : {};
+      const activeRole = String(data.activeRole || '').trim().toLowerCase();
+      if (activeRole && activeRole !== 'helper') return false;
+      if (data.suspended === true || data.blocked === true || String(data.accountStatus || '').trim().toLowerCase() === 'pending_deletion') {
+        return false;
+      }
+      if (!normalizedCategoryId || !Array.isArray(data.categoryIds) || !data.categoryIds.length) {
+        return true;
+      }
+      return data.categoryIds.some((id) => String(id || '').trim().toLowerCase() === normalizedCategoryId);
+    }).length;
+
+    return {
+      ...baseContext,
+      ...(hasExplicitDemand ? {} : { demand: demandCount, activeRequests: demandCount }),
+      ...(hasExplicitSupply ? {} : { supply: supplyCount, onlineHelpers: supplyCount }),
+    };
+  } catch {
+    return baseContext;
+  }
+}
+
 async function quoteFromFirestore({ db, ...input }) {
   const packageId = String(input.selectedPackageId || '').trim().toLowerCase();
   let requestedServiceIds = Array.isArray(input.serviceIds) ? input.serviceIds : [];
@@ -474,10 +556,21 @@ async function quoteFromFirestore({ db, ...input }) {
   const entries = snapshots
     .filter((snapshot) => snapshot.exists)
     .map((snapshot) => ({ id: snapshot.id, ...snapshot.data() }));
-  return quoteFromCatalogEntries({ ...input, serviceIds, entries });
+  const resolvedSignalContext = await resolveMarketplaceSignalContext({
+    db,
+    categoryId: input.categoryId,
+    signalContext: input.signalContext,
+  });
+  return quoteFromCatalogEntries({
+    ...input,
+    serviceIds,
+    entries,
+    signalContext: resolvedSignalContext,
+  });
 }
 
 module.exports = {
+  LIVE_DEMAND_REQUEST_STATUSES,
   buildQuestionnaireHash,
   buildSavedQuestionAnswersSnapshot,
   getQuestionnaireForSelection,
@@ -485,5 +578,6 @@ module.exports = {
   normalizeAndValidateAnswers,
   quoteFromCatalogEntries,
   quoteFromFirestore,
+  resolveMarketplaceSignalContext,
   validateAndResolveOptionSelection,
 };

@@ -392,3 +392,37 @@ test('minimum discounted rate is respected', () => {
   assert.equal(quote.effectiveRatePerMinute, 2);
   assert.equal(quote.totalAmount, 158);
 });
+
+test('includes demand/supply multiplier capped between 1 and 1.35 when demand exceeds supply', () => {
+  const flatConfig = createFlatPricingConfig({
+    multiplierCaps: { min: 0.9, max: 1.35 },
+  });
+
+  const balanced = computePricingQuote({
+    minutes: 10,
+    subject: 'english',
+    signalContext: { ...createFlatSignalContext(), demand: 3, supply: 4 },
+    config: flatConfig,
+  });
+  assert.equal(balanced.demandSupplyMultiplier, 1);
+  assert.equal(balanced.combinedMultiplier, 1);
+
+  const moderateSurge = computePricingQuote({
+    minutes: 10,
+    subject: 'english',
+    signalContext: { ...createFlatSignalContext(), activeRequests: 6, onlineTutors: 5 },
+    config: flatConfig,
+  });
+  assert.equal(moderateSurge.demandSupplyMultiplier, 1.2);
+  assert.equal(moderateSurge.combinedMultiplier, 1.2);
+
+  const cappedSurge = computePricingQuote({
+    minutes: 10,
+    subject: 'english',
+    signalContext: { ...createFlatSignalContext(), demand: 10, supply: 2 },
+    config: flatConfig,
+  });
+  assert.equal(cappedSurge.demandSupplyMultiplier, 1.35);
+  assert.equal(cappedSurge.combinedMultiplier, 1.35);
+});
+

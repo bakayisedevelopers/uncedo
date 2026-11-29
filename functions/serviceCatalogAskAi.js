@@ -43,6 +43,7 @@ function buildServiceCatalogContext({
   serviceId = '',
   optionId = '',
   optionTitle = '',
+  variationSummary = '',
   categoryName = '',
   priceLabel = '',
 } = {}) {
@@ -120,10 +121,11 @@ function buildServiceCatalogContext({
     .filter(Boolean);
 
   return {
-    selectedTitle: selectedTitle || 'Uncedo Service',
+    selectedTitle: cleanText(optionTitle, 140) || selectedTitle || 'Uncedo Service',
     serviceTitle,
     category: category || 'Service',
-    selectedPrice,
+    selectedPrice: cleanText(priceLabel, 60) || selectedPrice,
+    variationSummary: cleanText(variationSummary, 400),
     selectedDesc,
     serviceDesc,
     pricingDetails,
@@ -146,6 +148,7 @@ function buildAskSystemInstruction(context) {
       : '',
     `- Category: ${context.category}`,
     `- Displayed Price: ${context.selectedPrice}`,
+    context.variationSummary ? `- Pre-selected Variation Options: ${context.variationSummary}` : '',
     context.selectedDesc ? `- Description: ${context.selectedDesc}` : '',
     context.serviceDesc && context.serviceDesc !== context.selectedDesc
       ? `- Service Overview: ${context.serviceDesc}`
@@ -301,6 +304,7 @@ async function runServiceCatalogAskAi({
   serviceId = '',
   optionId = '',
   optionTitle = '',
+  variationSummary = '',
   categoryName = '',
   priceLabel = '',
   message = '',
@@ -327,6 +331,7 @@ async function runServiceCatalogAskAi({
     serviceId,
     optionId,
     optionTitle,
+    variationSummary,
     categoryName,
     priceLabel,
   });

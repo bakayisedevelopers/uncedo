@@ -18,6 +18,7 @@ import {
   askServiceOptionAi,
   buildShareServiceUrl,
   buildWhatsAppQuestionUrl,
+  createFeedBookingLock,
   filterBrowseServiceOptions,
   loadServiceAiChats,
   saveServiceAiChats,
@@ -48,7 +49,6 @@ export default function ServiceReelsView({
 }) {
   const scrollerRef = useRef(null);
   const chatMessagesEndRef = useRef(null);
-  const scrollSettleTimerRef = useRef(0);
   const loadedIdsRef = useRef(new Set());
 
   const initialIndex = useMemo(() => {
@@ -58,9 +58,6 @@ export default function ServiceReelsView({
   }, [initialItemId, items]);
 
   const [snappedIndex, setSnappedIndex] = useState(initialIndex);
-  const [scrollSettled, setScrollSettled] = useState(true);
-  const [loadedImageIds, setLoadedImageIds] = useState(() => new Set());
-  const [displayItem, setDisplayItem] = useState(() => items[initialIndex] || items[0] || null);
   const [expandedIds, setExpandedIds] = useState(() => new Set());
   const [copiedId, setCopiedId] = useState('');
   const [pulseHeartId, setPulseHeartId] = useState('');
@@ -72,14 +69,13 @@ export default function ServiceReelsView({
 
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchDraft, setSearchDraft] = useState(activeSearchQuery);
+  const [lockingBookingId, setLockingBookingId] = useState('');
 
-  const targetItem = items[snappedIndex] || items[0] || null;
-  const currentItem = displayItem || targetItem;
+  const currentItem = items[snappedIndex] || items[0] || null;
 
   const markImageLoaded = useCallback((id) => {
     if (!id || loadedIdsRef.current.has(id)) return;
     loadedIdsRef.current.add(id);
-    setLoadedImageIds(new Set(loadedIdsRef.current));
   }, []);
 
   // Lock body scroll in modal mode or full-screen reels page
@@ -101,11 +97,6 @@ export default function ServiceReelsView({
       behavior: 'auto',
     });
     setSnappedIndex(initialIndex);
-    setScrollSettled(true);
-    const nextTarget = items[initialIndex] || items[0] || null;
-    if (nextTarget) {
-      setDisplayItem(nextTarget);
-    }
   }, [feedVersion, initialIndex]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Keep snappedIndex valid if items array shrinks
@@ -121,22 +112,21 @@ export default function ServiceReelsView({
     }
   }, [items.length, mode, onClose, snappedIndex]);
 
-  // Preload target image and adjacent images; update details ONLY after target image loads & scroll settles
+  // Preload active image and adjacent slides so swiping feels instantaneous
   useEffect(() => {
-    if (!targetItem) return undefined;
+    if (!currentItem) return;
 
-    if (!loadedIdsRef.current.has(targetItem.id)) {
+    if (!loadedIdsRef.current.has(currentItem.id)) {
       const preloader = new window.Image();
       preloader.referrerPolicy = 'no-referrer';
-      preloader.onload = () => markImageLoaded(targetItem.id);
-      preloader.onerror = () => onImageError?.(targetItem.id);
-      preloader.src = targetItem.imageUrl;
+      preloader.onload = () => markImageLoaded(currentItem.id);
+      preloader.onerror = () => onImageError?.(currentItem.id);
+      preloader.src = currentItem.imageUrl;
       if (preloader.complete && preloader.naturalWidth > 0) {
-        markImageLoaded(targetItem.id);
+        markImageLoaded(currentItem.id);
       }
     }
 
-    // Warm adjacent slides so swiping feels instantaneous
     [items[snappedIndex + 1], items[snappedIndex - 1]].forEach((adjacent) => {
       if (!adjacent || loadedIdsRef.current.has(adjacent.id)) return;
       const warm = new window.Image();
@@ -144,12 +134,7 @@ export default function ServiceReelsView({
       warm.onload = () => markImageLoaded(adjacent.id);
       warm.src = adjacent.imageUrl;
     });
-
-    if (scrollSettled && loadedIdsRef.current.has(targetItem.id)) {
-      setDisplayItem(targetItem);
-    }
-    return undefined;
-  }, [items, loadedImageIds, markImageLoaded, onImageError, scrollSettled, snappedIndex, targetItem]);
+  }, [currentItem, items, markImageLoaded, onImageError, snappedIndex]);
 
   useEffect(() => {
     if (currentItem?.id) {
@@ -163,16 +148,11 @@ export default function ServiceReelsView({
       if (!scroller || !items.length) return;
       const clamped = Math.max(0, Math.min(nextIndex, items.length - 1));
       const slideHeight = scroller.clientHeight || window.innerHeight;
-      setScrollSettled(false);
       scroller.scrollTo({
         top: clamped * slideHeight,
         behavior: 'smooth',
       });
       setSnappedIndex(clamped);
-      window.clearTimeout(scrollSettleTimerRef.current);
-      scrollSettleTimerRef.current = window.setTimeout(() => {
-        setScrollSettled(true);
-      }, 220);
     },
     [items.length],
   );
@@ -210,28 +190,7 @@ export default function ServiceReelsView({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [commentsItem, mode, onClose, scrollToSlide, searchOpen, snappedIndex]);
 
-  // Listen for native scrollend when available so snap settle is immediate
-  useEffect(() => {
-    const scroller = scrollerRef.current;
-    if (!scroller) return undefined;
-    const onScrollEnd = () => {
-      window.clearTimeout(scrollSettleTimerRef.current);
-      const height = scroller.clientHeight || window.innerHeight;
-      if (height > 0 && items.length) {
-        const finalIndex = Math.max(
-          0,
-          Math.min(items.length - 1, Math.round(scroller.scrollTop / height)),
-        );
-        setSnappedIndex(finalIndex);
-      }
-      setScrollSettled(true);
-    };
-    scroller.addEventListener('scrollend', onScrollEnd);
-    return () => scroller.removeEventListener('scrollend', onScrollEnd);
-  }, [items.length]);
-
   const handleScroll = () => {
-    setScrollSettled(false);
     const scroller = scrollerRef.current;
     if (!scroller) return;
     const slideHeight = scroller.clientHeight || window.innerHeight;
@@ -244,26 +203,7 @@ export default function ServiceReelsView({
         setSnappedIndex(nextIndex);
       }
     }
-
-    window.clearTimeout(scrollSettleTimerRef.current);
-    scrollSettleTimerRef.current = window.setTimeout(() => {
-      const currentScroller = scrollerRef.current;
-      if (!currentScroller) return;
-      const height = currentScroller.clientHeight || window.innerHeight;
-      if (height > 0) {
-        const finalIndex = Math.max(
-          0,
-          Math.min(items.length - 1, Math.round(currentScroller.scrollTop / height)),
-        );
-        setSnappedIndex(finalIndex);
-      }
-      setScrollSettled(true);
-    }, 130);
   };
-
-  useEffect(() => () => {
-    window.clearTimeout(scrollSettleTimerRef.current);
-  }, []);
 
   const handleShare = async (item, event) => {
     event?.stopPropagation?.();
@@ -318,6 +258,36 @@ export default function ServiceReelsView({
       setPulseHeartId((curr) => (curr === item.id ? '' : curr));
     }, 650);
   };
+
+  const handleBookOnWhatsApp = useCallback(async (item, event) => {
+    event?.stopPropagation?.();
+    if (!item || lockingBookingId) return;
+
+    const expiresAtMs = Number(item.quoteExpiresAtMs || 0);
+    const hasFreshBatchLock = Boolean(
+      item.quoteLockRef
+      && item.whatsappUrl
+      && (!expiresAtMs || Date.now() < expiresAtMs - 60_000),
+    );
+    if (hasFreshBatchLock) {
+      if (typeof window !== 'undefined') {
+        window.location.assign(item.whatsappUrl);
+      }
+      return;
+    }
+
+    const itemId = item.id || 'booking';
+    setLockingBookingId(itemId);
+    try {
+      const result = await createFeedBookingLock(item);
+      const targetUrl = result?.whatsappUrl || item.whatsappUrl;
+      if (targetUrl && typeof window !== 'undefined') {
+        window.location.assign(targetUrl);
+      }
+    } finally {
+      setLockingBookingId((curr) => (curr === itemId ? '' : curr));
+    }
+  }, [lockingBookingId]);
 
   const sendAskQuestion = useCallback(async (questionText, { appendUserTurn = true } = {}) => {
     const target = commentsItem;
@@ -465,14 +435,6 @@ export default function ServiceReelsView({
   const showParentName =
     currentItem?.parentServiceLabel
     && currentItem.parentServiceLabel.toLowerCase() !== currentItem.title.toLowerCase();
-  const overlaysVisible =
-    Boolean(currentItem)
-    && Boolean(targetItem)
-    && scrollSettled
-    && currentItem.id === targetItem.id;
-  const overlayFadeClass = `transition-opacity duration-200 ease-out ${
-    overlaysVisible ? 'opacity-100' : 'pointer-events-none opacity-0'
-  }`;
 
   return (
     <div
@@ -507,14 +469,14 @@ export default function ServiceReelsView({
           ))}
         </div>
 
-        {/* LAYER 2: Fixed Contrast Scrims (fade out during swipe, fade back in on settle) */}
+        {/* LAYER 2: Fixed Contrast Scrims */}
         <div
           aria-hidden="true"
-          className={`pointer-events-none absolute inset-x-0 top-0 z-10 h-24 bg-gradient-to-b from-black/45 via-black/15 to-transparent ${overlayFadeClass}`}
+          className="pointer-events-none absolute inset-x-0 top-0 z-10 h-24 bg-gradient-to-b from-black/45 via-black/15 to-transparent"
         />
         <div
           aria-hidden="true"
-          className={`pointer-events-none absolute inset-x-0 bottom-0 z-10 h-[62%] bg-gradient-to-t from-black/95 via-black/60 to-transparent ${overlayFadeClass}`}
+          className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-[62%] bg-gradient-to-t from-black/95 via-black/60 to-transparent"
         />
 
         {/* Double-tap heart burst */}
@@ -528,9 +490,7 @@ export default function ServiceReelsView({
         )}
 
         {/* LAYER 3: Fixed Top Overlay (Top-Right Refresh & Search in page mode, Category + Close in modal mode) */}
-        <div
-          className={`pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-3 p-4 sm:p-5 ${overlayFadeClass}`}
-        >
+        <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-3 p-4 sm:p-5">
           {mode === 'page' ? (
             <div aria-hidden="true" />
           ) : (
@@ -543,11 +503,7 @@ export default function ServiceReelsView({
             </div>
           )}
 
-          <div
-            className={`flex items-center gap-2 ${
-              overlaysVisible ? 'pointer-events-auto' : 'pointer-events-none'
-            }`}
-          >
+          <div className="pointer-events-auto flex items-center gap-2">
             {activeSearchQuery && mode === 'page' && (
               <button
                 type="button"
@@ -555,7 +511,7 @@ export default function ServiceReelsView({
                   setSearchDraft('');
                   onRefreshFeed?.(currentItem?.id);
                 }}
-                className="inline-flex min-h-[36px] items-center gap-1 rounded-full bg-black/50 px-3 py-1 text-xs font-semibold text-white backdrop-blur-md transition-colors hover:bg-black/75"
+                className="inline-flex min-h-[36px] items-center gap-1 px-2 py-1 text-xs font-semibold text-white drop-shadow-[0_2px_6px_rgba(0,0,0,0.75)] transition-colors hover:text-emerald-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
               >
                 <span className="max-w-[110px] truncate">“{activeSearchQuery}”</span>
                 <X className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -569,9 +525,9 @@ export default function ServiceReelsView({
                   onClick={() => onRefreshFeed?.(currentItem?.id)}
                   aria-label="Refresh services feed"
                   title="Refresh services feed"
-                  className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-md transition-colors hover:bg-black/75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+                  className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-white drop-shadow-[0_2px_6px_rgba(0,0,0,0.75)] transition-transform duration-150 hover:scale-110 active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
                 >
-                  <RotateCcw className="h-4 w-4" aria-hidden="true" />
+                  <RotateCcw className="h-5 w-5" aria-hidden="true" />
                 </button>
                 <button
                   type="button"
@@ -580,7 +536,7 @@ export default function ServiceReelsView({
                     setSearchOpen(true);
                   }}
                   aria-label="Search services"
-                  className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-md transition-colors hover:bg-black/75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+                  className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-white drop-shadow-[0_2px_6px_rgba(0,0,0,0.75)] transition-transform duration-150 hover:scale-110 active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
                 >
                   <Search className="h-5 w-5" aria-hidden="true" />
                 </button>
@@ -590,9 +546,9 @@ export default function ServiceReelsView({
                 type="button"
                 onClick={onClose}
                 aria-label="Close service viewer"
-                className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-md transition-colors hover:bg-black/75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+                className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-white drop-shadow-[0_2px_6px_rgba(0,0,0,0.75)] transition-transform duration-150 hover:scale-110 active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
               >
-                <X className="h-5 w-5" aria-hidden="true" />
+                <X className="h-6 w-6" aria-hidden="true" />
               </button>
             )}
           </div>
@@ -620,7 +576,7 @@ export default function ServiceReelsView({
               mode === 'page'
                 ? 'bottom-[calc(1.25rem+env(safe-area-inset-bottom))]'
                 : 'bottom-[calc(1rem+env(safe-area-inset-bottom))]'
-            } ${overlayFadeClass}`}
+            }`}
           >
             {/* 1. Like */}
             <button
@@ -630,18 +586,12 @@ export default function ServiceReelsView({
               aria-label={isLiked ? `Unlike ${currentItem.title}` : `Like ${currentItem.title}`}
               className="group flex min-h-[44px] min-w-[44px] flex-col items-center justify-center gap-1 text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
             >
-              <span
-                className={`inline-flex h-11 w-11 items-center justify-center rounded-full backdrop-blur-md transition-transform duration-150 group-active:scale-90 ${
-                  isLiked
-                    ? 'bg-emerald-600 text-white shadow-lg shadow-emerald-950/50'
-                    : 'bg-black/40 text-white hover:bg-black/65'
+              <Heart
+                className={`h-7 w-7 drop-shadow-[0_2px_6px_rgba(0,0,0,0.75)] transition-transform duration-150 group-hover:scale-110 group-active:scale-90 ${
+                  isLiked ? 'fill-emerald-500 text-emerald-500' : 'text-white'
                 }`}
-              >
-                <Heart
-                  className={`h-5 w-5 ${isLiked ? 'fill-current' : ''}`}
-                  aria-hidden="true"
-                />
-              </span>
+                aria-hidden="true"
+              />
               <span className="text-[11px] font-semibold tracking-tight text-white drop-shadow">
                 {isLiked ? 'Liked' : 'Like'}
               </span>
@@ -654,9 +604,10 @@ export default function ServiceReelsView({
               aria-label={`Share ${currentItem.title}`}
               className="group flex min-h-[44px] min-w-[44px] flex-col items-center justify-center gap-1 text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
             >
-              <span className="inline-flex h-11 w-11 items-center justify-center rounded-full bg-black/40 text-white backdrop-blur-md transition-transform duration-150 hover:bg-black/65 group-active:scale-90">
-                <Share2 className="h-5 w-5" aria-hidden="true" />
-              </span>
+              <Share2
+                className="h-6 w-6 text-white drop-shadow-[0_2px_6px_rgba(0,0,0,0.75)] transition-transform duration-150 group-hover:scale-110 group-active:scale-90"
+                aria-hidden="true"
+              />
               <span className="text-[11px] font-semibold tracking-tight text-white drop-shadow">
                 {isCopied ? 'Copied' : 'Share'}
               </span>
@@ -673,9 +624,10 @@ export default function ServiceReelsView({
               aria-label={`Ask about ${currentItem.title}`}
               className="group flex min-h-[44px] min-w-[44px] flex-col items-center justify-center gap-1 text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
             >
-              <span className="inline-flex h-11 w-11 items-center justify-center rounded-full bg-black/40 text-white backdrop-blur-md transition-transform duration-150 hover:bg-black/65 group-active:scale-90">
-                <MessageCircle className="h-5 w-5" aria-hidden="true" />
-              </span>
+              <MessageCircle
+                className="h-6 w-6 text-white drop-shadow-[0_2px_6px_rgba(0,0,0,0.75)] transition-transform duration-150 group-hover:scale-110 group-active:scale-90"
+                aria-hidden="true"
+              />
               <span className="text-[11px] font-semibold tabular-nums tracking-tight text-white drop-shadow">
                 {chatCount > 0 ? `Ask (${chatCount})` : 'Ask'}
               </span>
@@ -689,15 +641,12 @@ export default function ServiceReelsView({
               aria-label={isExpanded ? 'Show fewer details' : 'Show full details'}
               className="group flex min-h-[44px] min-w-[44px] flex-col items-center justify-center gap-1 text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
             >
-              <span
-                className={`inline-flex h-11 w-11 items-center justify-center rounded-full backdrop-blur-md transition-transform duration-150 group-active:scale-90 ${
-                  isExpanded
-                    ? 'bg-white text-zinc-950'
-                    : 'bg-black/40 text-white hover:bg-black/65'
+              <MoreHorizontal
+                className={`h-6 w-6 drop-shadow-[0_2px_6px_rgba(0,0,0,0.75)] transition-transform duration-150 group-hover:scale-110 group-active:scale-90 ${
+                  isExpanded ? 'text-emerald-300' : 'text-white'
                 }`}
-              >
-                <MoreHorizontal className="h-5 w-5" aria-hidden="true" />
-              </span>
+                aria-hidden="true"
+              />
               <span className="text-[11px] font-semibold tracking-tight text-white drop-shadow">
                 {isExpanded ? 'Less' : 'Details'}
               </span>
@@ -712,7 +661,7 @@ export default function ServiceReelsView({
               mode === 'page'
                 ? 'bottom-[calc(2.35rem+env(safe-area-inset-bottom))]'
                 : 'bottom-[calc(1rem+env(safe-area-inset-bottom))]'
-            } ${overlayFadeClass}`}
+            }`}
           >
             <p className="truncate text-xs font-semibold text-emerald-300 drop-shadow">
               {currentItem.categoryName}
@@ -730,37 +679,72 @@ export default function ServiceReelsView({
 
             <p
               onClick={(event) => toggleExpanded(currentItem.id, event)}
-              className={`text-sm leading-relaxed text-zinc-100/95 drop-shadow ${
-                overlaysVisible ? 'pointer-events-auto cursor-pointer' : 'pointer-events-none'
-              } ${isExpanded ? '' : 'line-clamp-2'}`}
+              className={`pointer-events-auto cursor-pointer text-sm leading-relaxed text-zinc-100/95 drop-shadow ${
+                isExpanded ? '' : 'line-clamp-2'
+              }`}
             >
               {currentItem.description}
             </p>
 
-            <div className={`pt-1 ${overlaysVisible ? 'pointer-events-auto' : 'pointer-events-none'}`}>
-              <a
-                href={currentItem.whatsappUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex min-h-[46px] w-full max-w-xs items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-brand-dark px-5 py-2.5 text-sm font-bold text-white shadow-lg transition-colors hover:bg-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+            {Array.isArray(currentItem.answeredQuestions) && currentItem.answeredQuestions.length > 0 && !isExpanded && (
+              <p className="truncate text-xs font-medium text-zinc-200/90 drop-shadow">
+                {currentItem.answeredQuestions
+                  .map((ans) => `${ans.label || ans.value}`)
+                  .filter(Boolean)
+                  .join(' · ')}
+                {Number(currentItem.travelFee || 0) > 0
+                  ? ` · Incl. R${Math.round(Number(currentItem.travelFee))} travel`
+                  : ''}
+              </p>
+            )}
+
+            {isExpanded && (
+              <div className="space-y-1 text-xs leading-relaxed text-zinc-200/95 drop-shadow">
+                {Array.isArray(currentItem.answeredQuestions) && currentItem.answeredQuestions.length > 0 && (
+                  <ul className="space-y-0.5">
+                    {currentItem.answeredQuestions.map((ans) => (
+                      <li key={ans.questionId} className="truncate">
+                        <span className="text-white/75">{ans.prompt}:</span>{' '}
+                        <span className="font-semibold text-white">{ans.label || ans.value}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {Number(currentItem.travelFee || 0) > 0 && (
+                  <p className="text-emerald-200/95 tabular-nums">
+                    Includes R{Math.round(Number(currentItem.travelFee))} travel fee (live pricing)
+                  </p>
+                )}
+              </div>
+            )}
+
+            <div className="pointer-events-auto pt-1">
+              <button
+                type="button"
+                disabled={lockingBookingId === currentItem.id}
+                onClick={(event) => handleBookOnWhatsApp(currentItem, event)}
+                className="inline-flex min-h-[46px] w-full max-w-xs items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-brand-dark px-5 py-2.5 text-sm font-bold text-white shadow-lg transition-colors hover:bg-emerald-700 disabled:cursor-wait disabled:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
               >
-                <WhatsAppIcon className="h-4 w-4 shrink-0" />
-                <span>Book on WhatsApp</span>
-              </a>
+                {lockingBookingId === currentItem.id ? (
+                  <>
+                    <Loader2 className="h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />
+                    <span>Locking quote...</span>
+                  </>
+                ) : (
+                  <>
+                    <WhatsAppIcon className="h-4 w-4 shrink-0" />
+                    <span>Book on WhatsApp</span>
+                  </>
+                )}
+              </button>
             </div>
           </div>
         )}
 
         {/* LAYER 4C: Centered About · Policies Text Links at Bottom */}
         {mode === 'page' && (
-          <div
-            className={`pointer-events-none absolute inset-x-0 bottom-[calc(0.4rem+env(safe-area-inset-bottom))] z-20 flex items-center justify-center ${overlayFadeClass}`}
-          >
-            <div
-              className={`flex items-center gap-2.5 text-xs font-semibold text-white/85 drop-shadow ${
-                overlaysVisible ? 'pointer-events-auto' : 'pointer-events-none'
-              }`}
-            >
+          <div className="pointer-events-none absolute inset-x-0 bottom-[calc(0.4rem+env(safe-area-inset-bottom))] z-20 flex items-center justify-center">
+            <div className="pointer-events-auto flex items-center gap-2.5 text-xs font-semibold text-white/85 drop-shadow">
               <Link
                 to="/about"
                 className="py-0.5 transition-colors hover:text-white hover:underline hover:underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
@@ -787,18 +771,18 @@ export default function ServiceReelsView({
             disabled={snappedIndex <= 0}
             onClick={() => scrollToSlide(snappedIndex - 1)}
             aria-label="Previous service"
-            className="pointer-events-auto inline-flex h-11 w-11 items-center justify-center rounded-full border border-white/15 bg-zinc-900/80 text-white backdrop-blur-md transition-colors hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-35"
+            className="pointer-events-auto inline-flex h-11 w-11 items-center justify-center rounded-full text-white/85 transition-all hover:scale-110 hover:text-white disabled:cursor-not-allowed disabled:opacity-30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
           >
-            <ChevronUp className="h-5 w-5" aria-hidden="true" />
+            <ChevronUp className="h-6 w-6" aria-hidden="true" />
           </button>
           <button
             type="button"
             disabled={snappedIndex >= items.length - 1}
             onClick={() => scrollToSlide(snappedIndex + 1)}
             aria-label="Next service"
-            className="pointer-events-auto inline-flex h-11 w-11 items-center justify-center rounded-full border border-white/15 bg-zinc-900/80 text-white backdrop-blur-md transition-colors hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-35"
+            className="pointer-events-auto inline-flex h-11 w-11 items-center justify-center rounded-full text-white/85 transition-all hover:scale-110 hover:text-white disabled:cursor-not-allowed disabled:opacity-30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
           >
-            <ChevronDown className="h-5 w-5" aria-hidden="true" />
+            <ChevronDown className="h-6 w-6" aria-hidden="true" />
           </button>
         </div>
       )}
@@ -1072,14 +1056,14 @@ export default function ServiceReelsView({
                   <span>Continue on WhatsApp</span>
                 </a>
 
-                <a
-                  href={commentsItem.whatsappUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="font-bold text-brand-dark transition-colors hover:text-emerald-800"
+                <button
+                  type="button"
+                  disabled={lockingBookingId === commentsItem.id}
+                  onClick={(event) => handleBookOnWhatsApp(commentsItem, event)}
+                  className="font-bold text-brand-dark transition-colors hover:text-emerald-800 disabled:opacity-60"
                 >
-                  Book now →
-                </a>
+                  {lockingBookingId === commentsItem.id ? 'Locking quote...' : 'Book now →'}
+                </button>
               </div>
             </form>
           </div>

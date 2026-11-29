@@ -114,16 +114,19 @@ async function createAndConfirm(operationsDb, operations, {
 }
 
 test('customer and WhatsApp requests share quote calculation and submitted request semantics', async () => {
-  const operationsDb = createFirestoreMock({
+  const seed = {
     ...catalog,
     'users/customer-1': { uid: 'customer-1', role: 'customer', whatsappGuestPrincipalIds: [] },
-  });
-  const operations = createMarketplaceRequestOperations({
-    db: operationsDb,
-    admin: { firestore: { FieldValue: { serverTimestamp: () => 'server-time' } } },
-  });
-  const customer = await createAndConfirm(operationsDb, operations, { requestId: 'customer-request-1', principalId: 'customer-1', channel: 'app' });
-  const guest = await createAndConfirm(operationsDb, operations, { requestId: 'wa-request-0001', principalId: 'guest_identity-1', channel: 'whatsapp' });
+    'helperDispatchIndex/helper-1': { activeRole: 'helper', online: true, categoryIds: ['car_wash'] },
+    'helperDispatchIndex/helper-2': { activeRole: 'helper', online: true, categoryIds: ['car_wash'] },
+  };
+  const customerDb = createFirestoreMock(seed);
+  const guestDb = createFirestoreMock(seed);
+  const mockAdmin = { firestore: { FieldValue: { serverTimestamp: () => 'server-time' } } };
+  const customerOperations = createMarketplaceRequestOperations({ db: customerDb, admin: mockAdmin });
+  const guestOperations = createMarketplaceRequestOperations({ db: guestDb, admin: mockAdmin });
+  const customer = await createAndConfirm(customerDb, customerOperations, { requestId: 'customer-request-1', principalId: 'customer-1', channel: 'app' });
+  const guest = await createAndConfirm(guestDb, guestOperations, { requestId: 'wa-request-0001', principalId: 'guest_identity-1', channel: 'whatsapp' });
   assert.equal(customer.quote.total, guest.quote.total);
   assert.deepEqual(customer.quote.serviceBreakdown, guest.quote.serviceBreakdown);
   assert.equal(customer.request.status, guest.request.status);
@@ -708,5 +711,65 @@ test('address-only and null coordinates never coerce to Null Island (0, 0) acros
   assert.equal(afterConfirm.serviceAddress, '17 Iris Street Witbank Mpumalanga 1035');
 });
 
+test('quoteDraft computes live demand/supply multiplier capped 1..1.35 and confirmDraft locks it until quote expiry', async () => {
+  const operationsDb = createFirestoreMock({
+    ...catalog,
+    'users/cust-surge-1': { uid: 'cust-surge-1', role: 'customer', whatsappGuestPrincipalIds: [] },
+    'serviceRequests/active-req-1': { customerId: 'other-1', categoryId: 'car_wash', status: 'matching' },
+    'serviceRequests/active-req-2': { customerId: 'other-2', categoryId: 'car_wash', status: 'work_started' },
+    'serviceRequests/active-req-3': { customerId: 'other-3', categoryId: 'car_wash', status: 'accepted' },
+    'serviceRequests/active-req-4': { customerId: 'other-4', categoryId: 'car_wash', status: 'arrived' },
+    'serviceRequests/active-req-5': { customerId: 'other-5', categoryId: 'car_wash', status: 'en_route' },
+    'helperDispatchIndex/helper-1': { activeRole: 'helper', online: true, categoryIds: ['car_wash'] },
+    'helperDispatchIndex/helper-2': { activeRole: 'helper', online: true, categoryIds: ['car_wash'] },
+    'helperDispatchIndex/helper-3': { activeRole: 'helper', online: true, categoryIds: ['car_wash'] },
+    'helperDispatchIndex/helper-4': { activeRole: 'helper', online: true, categoryIds: ['car_wash'] },
+  });
+  const ops = createMarketplaceRequestOperations({
+    db: operationsDb,
+    admin: { firestore: { FieldValue: { serverTimestamp: () => 'server-time' } } },
+  });
+  // Tuesday 2026-04-14 10:00 SAST (weekday=1, morning=1, autumn=1)
+  const tuesdayNow = Date.parse('2026-04-14T08:00:00Z');
+  const created = await ops.createDraft({
+    requestId: 'surge-req-1',
+    principalId: 'cust-surge-1',
+    categoryId: 'car_wash',
+    serviceIds: ['full_body_wash'],
+    structuredAnswers: answers,
+    now: tuesdayNow,
+  });
+  assert.equal(created.code, 'created');
 
+  // 5 active car_wash requests / 4 online car_wash helpers = 1.25x on service labor subtotal (282 * 1.25 = 353)
+  const quoted = await ops.quoteDraft({
+    requestId: 'surge-req-1',
+    principalId: 'cust-surge-1',
+    now: tuesdayNow + 1000,
+  });
+  assert.equal(quoted.code, 'quoted');
+  assert.equal(quoted.quote.schedulePricing.demand, 5);
+  assert.equal(quoted.quote.schedulePricing.supply, 4);
+  assert.equal(quoted.quote.schedulePricing.demandSupplyMultiplier, 1.25);
+  assert.equal(quoted.quote.schedulePricing.combinedMultiplier, 1.25);
+  assert.equal(quoted.quote.subtotal, Math.round(282 * 1.25));
+  assert.equal(quoted.quote.travelFee, 35);
 
+  // Another helper comes online before customer confirms; locked quote still confirms cleanly
+  operationsDb.documents.set('helperDispatchIndex/helper-5', {
+    activeRole: 'helper',
+    online: true,
+    categoryIds: ['car_wash'],
+  });
+  const confirmed = await ops.confirmDraft({
+    requestId: 'surge-req-1',
+    principalId: 'cust-surge-1',
+    approvedQuote: quoted.quote,
+    quoteExpiresAtMs: quoted.quoteExpiresAtMs,
+    now: tuesdayNow + 5000,
+  });
+  assert.equal(confirmed.code, 'submitted');
+  const submittedDoc = operationsDb.documents.get('serviceRequests/surge-req-1');
+  assert.equal(submittedDoc.totalAmount, quoted.quote.total);
+  assert.equal(submittedDoc.pricingSnapshot.schedulePricing.demandSupplyMultiplier, 1.25);
+});
