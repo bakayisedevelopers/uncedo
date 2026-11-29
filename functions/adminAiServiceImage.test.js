@@ -64,7 +64,7 @@ test('buildOptionImagePrompt builds strict consistency edit prompts vs unique sc
   });
 
   assert.match(uniquePrompt, /Event & Function/);
-  assert.match(uniquePrompt, /TOP-LEFT WHITE LOGO VISIBILITY/i);
+  assert.match(uniquePrompt, /FULL-BLEED 9:16 VERTICAL PORTRAIT PHOTOGRAPH/i);
   assert.match(uniquePrompt, /SERVICE PROVIDER CLOTHING BRANDING/i);
   assert.doesNotMatch(uniquePrompt, /STRICT CONSISTENCY IMAGE EDIT/i);
 });
@@ -212,7 +212,6 @@ test('generateAdminOptionImage supports single service_image gallery generation 
   assert.match(capturedRequests[0].contents[0].parts[1].text, /gallery photograph \(#1\)/i);
   assert.match(capturedRequests[1].contents[0].parts[1].text, /gallery photograph \(#2\)/i);
   assert.match(capturedRequests[0].contents[0].parts[1].text, /FULL-BLEED EDGE-TO-EDGE PHOTOGRAPH/i);
-  assert.match(capturedRequests[0].contents[0].parts[1].text, /BOTTOM-RIGHT WHITE LOGO VISIBILITY/i);
   assert.match(capturedRequests[0].contents[0].parts[1].text, /STRICT BAN ON CORNER OR SCENE LOGOS ANYWHERE IN THE IMAGE/i);
   assert.match(capturedRequests[0].contents[0].parts[1].text, /NO blank margin or footer strips/i);
   assert.doesNotMatch(capturedRequests[0].contents[0].parts[1].text, /booking gallery card/i);

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Check, ChevronDown, ChevronRight, CornerDownRight, GitBranch, Image as ImageIcon, ListPlus, Loader2, Pencil, Plus, RotateCcw, Sparkles, Trash2, X, ZoomIn } from 'lucide-react';
+import { ArrowLeft, Check, ChevronDown, ChevronRight, Copy, CornerDownRight, GitBranch, Image as ImageIcon, ListPlus, Loader2, Pencil, Plus, RotateCcw, Sparkles, Trash2, X, ZoomIn } from 'lucide-react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { Badge, Card, ConfirmDialog, EmptyState, LoadingState, SectionTitle } from '../components/ui';
 import { getAdminCatalogCategories } from '../constants/serviceCatalog';
@@ -192,6 +192,7 @@ function createQuestionDraft(question = {}, index = 0, required = true) {
     answerHint: String(question.answerHint || '').trim(),
     required,
     enabled: question.enabled !== false,
+    includeInFeed: question.includeInFeed !== false,
     dependencyRule: {
       dependsOnQuestionId: depQuestionId,
       dependsOnOptionValue: depOptionValues[0] || '',
@@ -246,6 +247,7 @@ function normalizeQuestionDrafts(questions = [], required = true) {
         answerType: question.answerType === 'text' ? 'text' : 'enum',
         answerHint: String(question.answerHint || '').trim(),
         required,
+        includeInFeed: question.includeInFeed !== false,
         dependencyRule: hasDep
           ? {
               dependsOnQuestionId: depQuestionId,
@@ -360,6 +362,7 @@ function getQuestionHighlight(question = {}, baselineQuestions = []) {
   if (String(question?.type || 'option-specific') !== String(baseline?.type || 'option-specific')) changedFields.add('type');
   if (String(question?.answerType || 'enum') !== String(baseline?.answerType || 'enum')) changedFields.add('answerType');
   if (String(question?.answerHint || '').trim() !== String(baseline?.answerHint || '').trim()) changedFields.add('answerHint');
+  if ((question?.includeInFeed !== false) !== (baseline?.includeInFeed !== false)) changedFields.add('includeInFeed');
 
   const curDepQ = String(question?.dependencyRule?.dependsOnQuestionId || '').trim().toLowerCase();
   const baseDepQ = String(baseline?.dependencyRule?.dependsOnQuestionId || '').trim().toLowerCase();
@@ -1783,6 +1786,34 @@ function QuestionEditor({
 
                         <button
                           type="button"
+                          onClick={() => {
+                            const source = questions[index];
+                            if (!source) return;
+                            const duplicated = {
+                              ...structuredClone(source),
+                              draftKey: createDraftKey('question'),
+                              id: `${source.id || 'question'}_copy_${Date.now().toString().slice(-4)}`,
+                              prompt: `${source.prompt || 'Question'} (Copy)`,
+                              options: (Array.isArray(source.options) ? source.options : []).map((opt) => ({
+                                ...opt,
+                                draftKey: createDraftKey('option'),
+                              })),
+                            };
+                            const next = [...questions];
+                            next.splice(index + 1, 0, duplicated);
+                            onChange(next);
+                            const newKey = getQuestionNodeKey(duplicated, index + 1);
+                            setExpandedQuestionKey(newKey);
+                          }}
+                          title="Duplicate question"
+                          aria-label="Duplicate question"
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-white/10 bg-white/5 text-ink-200 transition hover:bg-white/10 hover:text-white shrink-0"
+                        >
+                          <Copy className="h-4 w-4" />
+                        </button>
+
+                        <button
+                          type="button"
                           onClick={() => removeQuestion(index)}
                           title="Remove question"
                           aria-label="Remove question"
@@ -1796,14 +1827,26 @@ function QuestionEditor({
 
                   {isExpanded ? (
                     <div className="mt-4 min-w-0 w-full space-y-4 pt-4 border-t border-white/10">
-                      <label className="flex items-center gap-2 text-sm text-ink-200">
-                        <input
-                          type="checkbox"
-                          checked={question.enabled !== false}
-                          onChange={(event) => updateQuestion(index, { ...question, enabled: event.target.checked })}
-                        />
-                        Enabled
-                      </label>
+                      <div className="flex flex-wrap items-center gap-6">
+                        <label className="flex items-center gap-2 text-sm text-ink-200">
+                          <input
+                            type="checkbox"
+                            checked={question.enabled !== false}
+                            onChange={(event) => updateQuestion(index, { ...question, enabled: event.target.checked })}
+                          />
+                          Enabled
+                        </label>
+                        {question.answerType !== 'text' ? (
+                          <label className="flex items-center gap-2 text-sm text-ink-200">
+                            <input
+                              type="checkbox"
+                              checked={question.includeInFeed !== false}
+                              onChange={(event) => updateQuestion(index, { ...question, includeInFeed: event.target.checked })}
+                            />
+                            Include in Reels feed variations
+                          </label>
+                        ) : null}
+                      </div>
 
                       <div className="grid grid-cols-1 gap-4 md:grid-cols-[minmax(0,1.2fr)_minmax(0,0.8fr)_minmax(0,0.8fr)]">
                         <input
@@ -3787,6 +3830,29 @@ export default function ServiceDetailsPage() {
                                 <Pencil className="h-4 w-4" />
                               </button>
                             )}
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const source = draftOptions[optIndex];
+                                if (!source) return;
+                                const duplicated = {
+                                  ...structuredClone(source),
+                                  draftKey: createDraftKey('service_option'),
+                                  id: `${source.id || 'option'}_copy_${Date.now().toString().slice(-4)}`,
+                                  title: `${source.title || 'Option'} (Copy)`,
+                                };
+                                const next = [...draftOptions];
+                                next.splice(optIndex + 1, 0, duplicated);
+                                setDraftOptions(next);
+                                setExpandedOptionIndex(optIndex + 1);
+                              }}
+                              title="Duplicate option"
+                              aria-label="Duplicate option"
+                              className="inline-flex items-center justify-center rounded-xl border border-white/10 bg-white/5 p-2 text-ink-200 transition hover:bg-white/10 hover:text-white"
+                            >
+                              <Copy className="h-4 w-4" />
+                            </button>
 
                             <button
                               type="button"

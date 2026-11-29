@@ -12,6 +12,7 @@ import {
   buildWhatsAppQuestionUrl,
   extractPicturedServiceOptions,
   filterBrowseServiceOptions,
+  findMatchingServiceOptionId,
   formatOptionPriceLabel,
   shuffleServiceOptions,
 } from './serviceCatalogModel';
@@ -25,6 +26,7 @@ export {
   buildWhatsAppQuestionUrl,
   extractPicturedServiceOptions,
   filterBrowseServiceOptions,
+  findMatchingServiceOptionId,
   formatOptionPriceLabel,
   shuffleServiceOptions,
 };
@@ -158,3 +160,87 @@ export function subscribeToPicturedServiceOptions(onData, onError) {
   );
 }
 
+export async function fetchLiveServiceFeed({ timeoutMs = 6000 } = {}) {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller && typeof window !== 'undefined'
+    ? window.setTimeout(() => controller.abort(), timeoutMs)
+    : null;
+
+  try {
+    const response = await fetch(`${functionsBase()}/getPublicServiceFeed`, {
+      method: 'GET',
+      cache: 'default',
+      credentials: 'omit',
+      referrerPolicy: 'no-referrer',
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+    const data = await response.json().catch(() => null);
+    if (!response.ok || !data || data.success === false || !Array.isArray(data.items)) {
+      throw new Error(data?.message || 'Unable to load live feed pricing.');
+    }
+
+    const items = data.items
+      .filter((item) => item && typeof item === 'object' && item.imageUrl && item.title)
+      .map((item) => ({
+        ...item,
+        whatsappUrl: item.whatsappUrl || buildWhatsAppOptionBookingUrl(item),
+      }));
+
+    return {
+      items,
+      generatedAtMs: Number(data.generatedAtMs || Date.now()),
+    };
+  } finally {
+    if (timer && typeof window !== 'undefined') {
+      window.clearTimeout(timer);
+    }
+  }
+}
+
+export async function createFeedBookingLock(item, { timeoutMs = 2500 } = {}) {
+  const fallbackUrl = item?.whatsappUrl || buildWhatsAppOptionBookingUrl(item || {});
+  const serviceId = String(item?.serviceId || '').trim();
+  if (!serviceId) {
+    return { locked: false, whatsappUrl: fallbackUrl };
+  }
+
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller && typeof window !== 'undefined'
+    ? window.setTimeout(() => controller.abort(), timeoutMs)
+    : null;
+
+  try {
+    const response = await fetch(`${functionsBase()}/createWebFeedBookingLock`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        serviceId,
+        selectedOptionId: String(item?.optionId || '').trim(),
+        structuredAnswers: item?.structuredAnswers && typeof item.structuredAnswers === 'object'
+          ? item.structuredAnswers
+          : {},
+      }),
+      cache: 'no-store',
+      credentials: 'omit',
+      referrerPolicy: 'no-referrer',
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+    const data = await response.json().catch(() => null);
+    if (!response.ok || !data || data.success === false || !data.whatsappUrl) {
+      return { locked: false, whatsappUrl: fallbackUrl };
+    }
+    return {
+      locked: true,
+      lockCode: String(data.lockCode || '').trim(),
+      expiresAtMs: Number(data.expiresAtMs || 0),
+      quote: data.quote || null,
+      whatsappUrl: String(data.whatsappUrl),
+    };
+  } catch {
+    return { locked: false, whatsappUrl: fallbackUrl };
+  } finally {
+    if (timer && typeof window !== 'undefined') {
+      window.clearTimeout(timer);
+    }
+  }
+}

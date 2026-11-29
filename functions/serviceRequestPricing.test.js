@@ -762,5 +762,140 @@ test('parseScheduledSastDate parses natural-language and timezone-less SAST stri
   assert.equal(quote.schedulePricing.dayBucket, 'weekday');
 });
 
+test('applies demand/supply multiplier capped between 1 and 1.35 when demand exceeds supply without scaling travelFee', () => {
+  const { computeMarketplaceQuote } = require('./serviceMarketplacePricing');
+  const { computeDemandSupplyMultiplier } = require('./shared/categoryPricingEngineFactory.cjs');
+  const catalog = [{
+    id: 'deep_sofa_clean',
+    categoryId: 'cleaning',
+    categoryName: 'Cleaning',
+    label: 'Sofa Clean',
+    active: true,
+    approved: true,
+    pricing: { basePrice: 200, travelFee: 35, bookingFee: 0 },
+    questionnaire: { required: [], optional: [] },
+  }];
+  // Baseline Tue 2026-04-14 10:00 SAST (weekday=1, morning=1, autumn=1)
+  const baselineNow = new Date('2026-04-14T08:00:00Z');
 
+  // Demand <= Supply -> multiplier is 1
+  assert.equal(computeDemandSupplyMultiplier({ demand: 4, supply: 4 }).demandSupplyMultiplier, 1);
+  assert.equal(computeDemandSupplyMultiplier({ demand: 2, supply: 5 }).demandSupplyMultiplier, 1);
+  assert.equal(computeDemandSupplyMultiplier({ demand: 0, supply: 0 }).demandSupplyMultiplier, 1);
 
+  const balancedQuote = quoteFromCatalogEntries({
+    entries: catalog,
+    categoryId: 'cleaning',
+    serviceIds: ['deep_sofa_clean'],
+    structuredAnswers: {},
+    signalContext: { now: baselineNow, demand: 3, supply: 5 },
+  });
+  assert.equal(balancedQuote.schedulePricing.demandSupplyMultiplier, 1);
+  assert.equal(balancedQuote.schedulePricing.combinedMultiplier, 1);
+  assert.equal(balancedQuote.subtotal, 200);
+  assert.equal(balancedQuote.travelFee, 35);
+
+  // Moderate surge: demand=6, supply=5 -> 6/5 = 1.2
+  const surgeQuote = quoteFromCatalogEntries({
+    entries: catalog,
+    categoryId: 'cleaning',
+    serviceIds: ['deep_sofa_clean'],
+    structuredAnswers: {},
+    signalContext: { now: baselineNow, demand: 6, supply: 5 },
+  });
+  assert.equal(surgeQuote.schedulePricing.demandSupplyMultiplier, 1.2);
+  assert.equal(surgeQuote.schedulePricing.combinedMultiplier, 1.2);
+  assert.equal(surgeQuote.subtotal, 240);
+  assert.equal(surgeQuote.travelFee, 35);
+  assert.equal(surgeQuote.lines.reduce((sum, line) => sum + Number(line.amount || 0), 0), surgeQuote.total);
+
+  // High ratio capped at 1.35: demand=10, supply=2 -> 5 -> 1.35
+  const cappedQuote = quoteFromCatalogEntries({
+    entries: catalog,
+    categoryId: 'cleaning',
+    serviceIds: ['deep_sofa_clean'],
+    structuredAnswers: {},
+    signalContext: { now: baselineNow, demand: 10, supply: 2 },
+  });
+  assert.equal(cappedQuote.schedulePricing.demandSupplyMultiplier, 1.35);
+  assert.equal(cappedQuote.schedulePricing.combinedMultiplier, 1.35);
+  assert.equal(cappedQuote.subtotal, 270);
+  assert.equal(cappedQuote.travelFee, 35);
+  assert.equal(cappedQuote.lines.reduce((sum, line) => sum + Number(line.amount || 0), 0), cappedQuote.total);
+
+  // Zero supply with positive demand -> capped at 1.35
+  assert.equal(computeDemandSupplyMultiplier({ demand: 3, supply: 0 }).demandSupplyMultiplier, 1.35);
+
+  // Marketplace quote helper aligns on capped demand/supply multiplier
+  const marketplaceQuote = computeMarketplaceQuote({
+    categoryId: 'cleaning',
+    serviceIds: ['deep_sofa_clean'],
+    catalogEntries: catalog,
+    signalContext: { now: baselineNow, activeRequests: 6, onlineHelpers: 5 },
+  });
+  assert.equal(marketplaceQuote.demandSupplyMultiplier, 1.2);
+  assert.equal(marketplaceQuote.travelFee, 35);
+});
+
+test('quoteFromFirestore resolves live Firestore active request demand and online helper supply counts', async () => {
+  const serviceDoc = {
+    id: 'deep_sofa_clean',
+    categoryId: 'cleaning',
+    categoryName: 'Cleaning',
+    label: 'Sofa Clean',
+    active: true,
+    approved: true,
+    pricing: { basePrice: 200, travelFee: 35, bookingFee: 0 },
+    questionnaire: { required: [], optional: [] },
+  };
+  const activeRequests = [
+    { id: 'req-1', status: 'matching', categoryId: 'cleaning' },
+    { id: 'req-2', status: 'work_started', categoryId: 'cleaning' },
+    { id: 'req-3', status: 'accepted', categoryId: 'cleaning' },
+    { id: 'req-other', status: 'matching', categoryId: 'beauty' },
+  ];
+  const onlineHelpers = [
+    { id: 'h-1', online: true, activeRole: 'helper', categoryIds: ['cleaning'] },
+    { id: 'h-2', online: true, activeRole: 'helper', categoryIds: ['cleaning', 'yard_maintenance'] },
+  ];
+  const db = {
+    collection: (name) => ({
+      doc: (id) => ({
+        id,
+        get: async () => ({
+          exists: name === 'serviceCatalog' && id === 'deep_sofa_clean',
+          data: () => serviceDoc,
+        }),
+      }),
+      where: () => ({
+        get: async () => {
+          if (name === 'serviceRequests') {
+            return { docs: activeRequests.map((item) => ({ id: item.id, data: () => item })) };
+          }
+          if (name === 'helperDispatchIndex') {
+            return { docs: onlineHelpers.map((item) => ({ id: item.id, data: () => item })) };
+          }
+          return { docs: [] };
+        },
+      }),
+    }),
+    getAll: async (...refs) => refs.map((ref) => ({
+      id: ref.id,
+      exists: ref.id === 'deep_sofa_clean',
+      data: () => serviceDoc,
+    })),
+  };
+
+  // 3 cleaning demand / 2 cleaning supply => 1.5 capped to 1.35
+  const quote = await quoteFromFirestore({
+    db,
+    categoryId: 'cleaning',
+    serviceIds: ['deep_sofa_clean'],
+    structuredAnswers: {},
+    signalContext: { now: new Date('2026-04-14T08:00:00Z') },
+  });
+  assert.equal(quote.schedulePricing.demand, 3);
+  assert.equal(quote.schedulePricing.supply, 2);
+  assert.equal(quote.schedulePricing.demandSupplyMultiplier, 1.35);
+  assert.equal(quote.subtotal, 270);
+});

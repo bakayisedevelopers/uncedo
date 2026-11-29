@@ -1,4 +1,7 @@
-const { parseScheduledSastDate } = require('./shared/categoryPricingEngineFactory.cjs');
+const {
+  computeDemandSupplyMultiplier,
+  parseScheduledSastDate,
+} = require('./shared/categoryPricingEngineFactory.cjs');
 
 const DEFAULT_TRAVEL_FEE = 35;
 const DEFAULT_BOOKING_FEE = 0;
@@ -132,6 +135,7 @@ function normalizeQuestion(question = {}) {
     answerType: String(question.answerType || 'text').trim().toLowerCase(),
     required: normalizeBoolean(question.required, false),
     type: effectiveType,
+    includeInFeed: normalizeBoolean(question.includeInFeed, true),
     answerHint: String(question.answerHint || '').trim(),
     dependsOn: depQuestionId ? {
       questionId: depQuestionId,
@@ -391,6 +395,8 @@ function getScheduleMultiplier(pricing = {}, signalContext = {}, structuredAnswe
           ? Number(pricing.autumnSeasonMultiplier ?? 1)
           : Number(pricing.springSeasonMultiplier ?? 1);
 
+  const demandSupply = computeDemandSupplyMultiplier(signalContext);
+
   return {
     timezone: 'Africa/Johannesburg',
     effectiveAtMs: effectiveDate.getTime(),
@@ -400,7 +406,16 @@ function getScheduleMultiplier(pricing = {}, signalContext = {}, structuredAnswe
     timeMultiplier,
     dayMultiplier,
     seasonMultiplier,
+    demand: demandSupply.demand,
+    supply: demandSupply.supply,
+    demandSupplyMultiplier: demandSupply.demandSupplyMultiplier,
     multiplier: Number((timeMultiplier * dayMultiplier * seasonMultiplier).toFixed(6)),
+    combinedMultiplier: Number((
+      timeMultiplier
+      * dayMultiplier
+      * seasonMultiplier
+      * demandSupply.demandSupplyMultiplier
+    ).toFixed(6)),
   };
 }
 
@@ -504,9 +519,10 @@ function createLeafQuote(service, structuredAnswers = {}, signalContext = {}, se
   const questionAdjustments = getQuestionAdjustments(service, structuredAnswers, selectedOption);
   const schedule = getScheduleMultiplier(pricing, signalContext, structuredAnswers);
   const signalMultiplier = getSignalMultiplier(pricing, signalContext);
+  const demandSupplyMultiplier = Number(schedule.demandSupplyMultiplier || 1);
   const baseLabor = baseOptionPrice + questionAdjustments.subtotalAdder;
   const questionScaledLabor = roundCurrency(baseLabor * questionAdjustments.multiplier);
-  const combinedMultiplier = schedule.multiplier * signalMultiplier * questionAdjustments.multiplier;
+  const combinedMultiplier = schedule.multiplier * signalMultiplier * demandSupplyMultiplier * questionAdjustments.multiplier;
   const materialFee = pricing.materialFee + questionAdjustments.materialAdder;
   const laborTotal = roundCurrency(baseLabor * combinedMultiplier);
   const scheduleAndSignalDelta = roundCurrency(laborTotal - questionScaledLabor);
@@ -534,8 +550,11 @@ function createLeafQuote(service, structuredAnswers = {}, signalContext = {}, se
   }
 
   if (scheduleAndSignalDelta !== 0) {
+    const demandSuffix = demandSupplyMultiplier > 1
+      ? `, demand/supply ×${demandSupplyMultiplier.toFixed(2)}`
+      : '';
     lines.push({
-      label: `${service.label}: ${schedule.dayBucket}, ${schedule.timeBucket}, ${schedule.seasonBucket} multiplier`,
+      label: `${service.label}: ${schedule.dayBucket}, ${schedule.timeBucket}, ${schedule.seasonBucket}${demandSuffix} multiplier`,
       amount: scheduleAndSignalDelta,
     });
   }
@@ -563,6 +582,7 @@ function createLeafQuote(service, structuredAnswers = {}, signalContext = {}, se
     estimatedDurationMinutes: pricing.durationMinutes || 0,
     lines,
     schedulePricing: schedule,
+    demandSupplyMultiplier,
     pricingMode: pricing.pricingMode,
   };
 }
@@ -718,6 +738,7 @@ function computeMarketplaceQuote({
     estimatedDurationMinutes: serviceBreakdown.reduce((sum, item) => sum + Number(item.estimatedDurationMinutes || 0), 0),
     demandLevel: normalizedSignals.demandLevel,
     availabilityLevel: normalizedSignals.availabilityLevel,
+    demandSupplyMultiplier: Number(schedulePricing?.demandSupplyMultiplier || 1),
     schedulePricing,
     quotedAt: new Date().toISOString(),
   };

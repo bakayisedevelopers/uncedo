@@ -3,6 +3,22 @@ export const LIKED_SERVICES_STORAGE_KEY = 'uncedo_web_liked_service_options_v1';
 export const SERVICE_NOTES_STORAGE_KEY = 'uncedo_web_service_notes_v1';
 export const SERVICE_AI_CHATS_STORAGE_KEY = 'uncedo_web_service_ai_chats_v1';
 
+function formatAnsweredQuestionsSummary(item = null) {
+  const answers = Array.isArray(item?.answeredQuestions) ? item.answeredQuestions : [];
+  if (answers.length) {
+    return answers
+      .map((entry) => {
+        const prompt = String(entry?.prompt || entry?.questionId || '').trim();
+        const label = String(entry?.label || entry?.value || '').trim();
+        if (!label) return '';
+        return prompt ? `${prompt}: ${label}` : label;
+      })
+      .filter(Boolean)
+      .join(' · ');
+  }
+  return String(item?.variationLabel || '').trim();
+}
+
 export function buildAskAiRequestPayload({ item = null, message = '', history = [] } = {}) {
   const cleanHistory = (Array.isArray(history) ? history : [])
     .map((turn) => {
@@ -20,7 +36,8 @@ export function buildAskAiRequestPayload({ item = null, message = '', history = 
   return {
     serviceId: String(item?.serviceId || '').trim(),
     optionId: String(item?.optionId || '').trim(),
-    optionTitle: String(item?.title || '').trim(),
+    optionTitle: String(item?.title || item?.optionTitle || '').trim(),
+    variationSummary: formatAnsweredQuestionsSummary(item).slice(0, 400),
     categoryName: String(item?.categoryName || '').trim(),
     priceLabel: String(item?.priceLabel || '').trim(),
     message: String(message || '').trim().slice(0, 1000),
@@ -45,15 +62,40 @@ function isValidImageUrl(url = '') {
   return /^(https?:\/\/|\/)/i.test(clean);
 }
 
-export function buildWhatsAppOptionBookingUrl({ title = '', parentServiceLabel = '' } = {}) {
+export function buildWhatsAppOptionBookingUrl({
+  title = '',
+  parentServiceLabel = '',
+  answeredQuestions = [],
+  priceLabel = '',
+  travelFee = 0,
+} = {}) {
   const cleanTitle = String(title || '').trim();
   const cleanParent = String(parentServiceLabel || '').trim();
   const includeParent = cleanParent && cleanParent.toLowerCase() !== cleanTitle.toLowerCase();
   const servicePhrase = includeParent ? `${cleanTitle} (${cleanParent})` : cleanTitle;
-  const message = servicePhrase
-    ? `Hi Uncedo, I'd like to book ${servicePhrase}`
-    : "Hi Uncedo, I'd like to book a service";
-  return `https://wa.me/${WHATSAPP_BOOK_PHONE}?text=${encodeURIComponent(message)}`;
+  const lines = [
+    servicePhrase
+      ? `Hi Uncedo, I'd like to book ${servicePhrase}`
+      : "Hi Uncedo, I'd like to book a service",
+  ];
+
+  (Array.isArray(answeredQuestions) ? answeredQuestions : []).forEach((answer) => {
+    const prompt = String(answer?.prompt || answer?.questionId || '').trim();
+    const label = String(answer?.label || answer?.value || '').trim();
+    if (prompt && label) {
+      lines.push(`• ${prompt}: ${label}`);
+    } else if (label) {
+      lines.push(`• ${label}`);
+    }
+  });
+
+  if (priceLabel && /^R\d+/i.test(String(priceLabel).trim())) {
+    const roundedTravel = Math.round(Number(travelFee || 0));
+    const travelSuffix = roundedTravel > 0 ? ` (incl. R${roundedTravel} travel)` : '';
+    lines.push(`Live quote: ${String(priceLabel).trim()}${travelSuffix}`);
+  }
+
+  return `https://wa.me/${WHATSAPP_BOOK_PHONE}?text=${encodeURIComponent(lines.join('\n'))}`;
 }
 
 export function buildWhatsAppQuestionUrl({
@@ -83,6 +125,25 @@ export function buildShareServiceUrl(origin = '', serviceOptionId = '', basePath
   return cleanOrigin ? `${cleanOrigin}${path}` : path;
 }
 
+export function findMatchingServiceOptionId(items = [], requestedId = '') {
+  const cleanRequested = String(requestedId || '').trim();
+  if (!cleanRequested || !Array.isArray(items) || !items.length) return '';
+
+  const exact = items.find((entry) => entry?.id === cleanRequested);
+  if (exact) return exact.id;
+
+  const baseMatch = items.find((entry) => entry?.baseOptionCardId === cleanRequested);
+  if (baseMatch) return baseMatch.id;
+
+  const normalizedReq = cleanRequested.toLowerCase();
+  const optionPrefixMatch = items.find((entry) => {
+    const svc = String(entry?.serviceId || '').trim().toLowerCase();
+    const opt = String(entry?.optionId || '').trim().toLowerCase();
+    return Boolean(svc && opt && normalizedReq.startsWith(`${svc}__${opt}`));
+  });
+  return optionPrefixMatch ? optionPrefixMatch.id : '';
+}
+
 export function shuffleServiceOptions(items = [], { priorityId = '', excludeFirstId = '' } = {}) {
   const list = Array.isArray(items) ? [...items] : [];
   for (let idx = list.length - 1; idx > 0; idx -= 1) {
@@ -90,9 +151,9 @@ export function shuffleServiceOptions(items = [], { priorityId = '', excludeFirs
     [list[idx], list[swapIdx]] = [list[swapIdx], list[idx]];
   }
 
-  const cleanPriority = String(priorityId || '').trim();
-  if (cleanPriority) {
-    const targetIdx = list.findIndex((entry) => entry?.id === cleanPriority);
+  const matchedPriorityId = findMatchingServiceOptionId(list, priorityId);
+  if (matchedPriorityId) {
+    const targetIdx = list.findIndex((entry) => entry?.id === matchedPriorityId);
     if (targetIdx > 0) {
       const [match] = list.splice(targetIdx, 1);
       list.unshift(match);
@@ -136,6 +197,8 @@ export function extractPicturedServiceOptions(catalogEntries = []) {
     const categoryId = String(entry.categoryId || '').trim().toLowerCase() || 'general';
     const categoryName = formatCategoryLabel(entry.categoryName || categoryId);
     const pricingMode = String(entry.pricing?.pricingMode || '').trim().toLowerCase();
+    const rawTravel = Number(entry.pricing?.travelFee);
+    const travelFee = Number.isFinite(rawTravel) && rawTravel >= 0 ? Math.round(rawTravel) : 35;
     const options = Array.isArray(entry.options) ? entry.options : [];
 
     options.forEach((option, index) => {
@@ -152,25 +215,38 @@ export function extractPicturedServiceOptions(catalogEntries = []) {
       seenKeys.add(uniqueKey);
 
       const rawPrice = Number(option.price ?? option.priceAdder ?? entry.pricing?.basePrice ?? 0);
-      const priceValue = Number.isFinite(rawPrice) && rawPrice > 0 ? Math.round(rawPrice) : 0;
+      const priceValue = Number.isFinite(rawPrice) && rawPrice > 0 ? Math.round(rawPrice + travelFee) : 0;
+      const priceLabel = formatOptionPriceLabel(priceValue, pricingMode);
       const description =
         String(option.description || '').trim()
         || String(entry.description || '').trim()
         || `${title} service available directly on WhatsApp.`;
+      const baseCardId = `${serviceId}__${optionId}_${index}`;
 
       items.push({
-        id: `${serviceId}__${optionId}_${index}`,
+        id: baseCardId,
+        baseOptionCardId: baseCardId,
         serviceId,
         optionId,
+        optionTitle: title,
         title,
+        variationLabel: '',
+        answeredQuestions: [],
+        structuredAnswers: {},
         parentServiceLabel,
         categoryId,
         categoryName,
         description,
         priceValue,
-        priceLabel: formatOptionPriceLabel(priceValue, pricingMode),
+        travelFee,
+        priceLabel,
         imageUrl,
-        whatsappUrl: buildWhatsAppOptionBookingUrl({ title, parentServiceLabel }),
+        whatsappUrl: buildWhatsAppOptionBookingUrl({
+          title,
+          parentServiceLabel,
+          priceLabel,
+          travelFee,
+        }),
       });
     });
   });
@@ -218,8 +294,15 @@ export function filterBrowseServiceOptions(
     }
     if (!normalizedQuery) return true;
 
+    const answersText = (Array.isArray(item.answeredQuestions) ? item.answeredQuestions : [])
+      .map((answer) => `${answer?.prompt || ''} ${answer?.label || ''} ${answer?.value || ''}`)
+      .join(' ');
+
     const haystack = [
       item.title,
+      item.optionTitle,
+      item.variationLabel,
+      answersText,
       item.parentServiceLabel,
       item.categoryName,
       item.description,

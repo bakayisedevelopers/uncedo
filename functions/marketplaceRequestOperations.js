@@ -8,6 +8,7 @@ const {
   getQuestionnaireForSelection,
   normalizeAndValidateAnswers,
   quoteFromCatalogEntries,
+  resolveMarketplaceSignalContext,
   validateAndResolveOptionSelection,
 } = require('./serviceRequestPricing');
 const {
@@ -569,8 +570,20 @@ function createMarketplaceRequestOperations({ db, admin }) {
   }
 
   async function quoteDraft({ requestId, principalId, signalContext = null, expiresInMs = 15 * 60 * 1000, now = Date.now() } = {}) {
-    const requestRef = db.collection('serviceRequests').doc(String(requestId || '').trim());
+    const cleanRequestId = String(requestId || '').trim();
+    const requestRef = db.collection('serviceRequests').doc(cleanRequestId);
     const ownerId = String(principalId || '').trim();
+    const preReadSnap = await requestRef.get().catch(() => null);
+    const preReadCategoryId = preReadSnap?.exists
+      ? String(preReadSnap.data()?.categoryId || preReadSnap.data()?.requestPayload?.categoryId || '').trim().toLowerCase()
+      : '';
+    const resolvedDemandSupplySignals = await resolveMarketplaceSignalContext({
+      db,
+      categoryId: preReadCategoryId,
+      excludeRequestId: cleanRequestId,
+      signalContext: signalContext && typeof signalContext === 'object' ? signalContext : {},
+    });
+
     return db.runTransaction(async (transaction) => {
       const requestSnap = await transaction.get(requestRef);
       if (!requestSnap.exists) return { code: 'request-not-found' };
@@ -588,11 +601,12 @@ function createMarketplaceRequestOperations({ db, admin }) {
       const scheduledAtMs = Number(request.scheduledForAtMs || request.requestPayload?.scheduledForAtMs || 0)
         || (parsedScheduledDate ? parsedScheduledDate.getTime() : 0);
       const timingPref = String(request.timingPreference || request.requestPayload?.timingPreference || answers?.timing_preference || '').trim().toLowerCase();
+      const baseSignalTime = timingPref === 'later' && scheduledAtMs > 0
+        ? { now: new Date(scheduledAtMs) }
+        : (now > 1_000_000_000_000 ? { now: new Date(now) } : {});
       const effectiveSignalContext = signalContext && typeof signalContext === 'object'
-        ? signalContext
-        : (timingPref === 'later' && scheduledAtMs > 0
-          ? { now: new Date(scheduledAtMs) }
-          : (now > 1_000_000_000_000 ? { now: new Date(now) } : {}));
+        ? { ...resolvedDemandSupplySignals, ...signalContext }
+        : { ...resolvedDemandSupplySignals, ...baseSignalTime };
       let quote;
       try {
         quote = quoteFromCatalogEntries({
@@ -650,18 +664,29 @@ function createMarketplaceRequestOperations({ db, admin }) {
       const scheduledAtMs = Number(request.scheduledForAtMs || request.requestPayload?.scheduledForAtMs || 0)
         || (parsedScheduledConfirmDate ? parsedScheduledConfirmDate.getTime() : 0);
       const timingPref = String(request.timingPreference || request.requestPayload?.timingPreference || answers?.timing_preference || '').trim().toLowerCase();
-      const quotedScheduleMs = Number(
-        request.pricingSnapshot?.schedulePricing?.effectiveAtMs
-        || approvedQuote?.schedulePricing?.effectiveAtMs
-        || 0,
-      );
+      const quotedSchedule = request.pricingSnapshot?.schedulePricing || approvedQuote?.schedulePricing || {};
+      const quotedScheduleMs = Number(quotedSchedule.effectiveAtMs || 0);
+      const lockedDemandSupply = Number.isFinite(Number(quotedSchedule.demand))
+        && quotedSchedule.demand !== null
+        && Number.isFinite(Number(quotedSchedule.supply))
+        && quotedSchedule.supply !== null
+        ? {
+          demand: Number(quotedSchedule.demand),
+          supply: Number(quotedSchedule.supply),
+        }
+        : (Number.isFinite(Number(quotedSchedule.demandSupplyMultiplier))
+          ? { demandSupplyMultiplier: Number(quotedSchedule.demandSupplyMultiplier) }
+          : {});
       const effectiveSignalContext = signalContext && typeof signalContext === 'object'
-        ? signalContext
-        : (timingPref === 'later' && scheduledAtMs > 0
-          ? { now: new Date(scheduledAtMs) }
-          : (quotedScheduleMs > 0
-            ? { now: new Date(quotedScheduleMs) }
-            : (now > 1_000_000_000_000 ? { now: new Date(now) } : {})));
+        ? { ...lockedDemandSupply, ...signalContext }
+        : {
+          ...lockedDemandSupply,
+          ...(timingPref === 'later' && scheduledAtMs > 0
+            ? { now: new Date(scheduledAtMs) }
+            : (quotedScheduleMs > 0
+              ? { now: new Date(quotedScheduleMs) }
+              : (now > 1_000_000_000_000 ? { now: new Date(now) } : {}))),
+        };
       let quote;
       try {
         quote = quoteFromCatalogEntries({

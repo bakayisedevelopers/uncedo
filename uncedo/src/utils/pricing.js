@@ -44,6 +44,7 @@ export function normalizePricingSnapshot(snapshot) {
     timeOfDayMultiplier: Number(snapshot.timeOfDayMultiplier || 1),
     demandMultiplier: Number(snapshot.demandMultiplier || 1),
     availabilityMultiplier: Number(snapshot.availabilityMultiplier || 1),
+    demandSupplyMultiplier: Number(snapshot.demandSupplyMultiplier || 1),
     seasonMultiplier: Number(snapshot.seasonMultiplier || 1),
     durationAdjustment: snapshot.durationAdjustment || { multiplier: 1, label: 'legacy' },
     totalAmount,

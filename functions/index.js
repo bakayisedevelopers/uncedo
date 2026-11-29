@@ -128,11 +128,22 @@ const {
   normalizeAndValidateAnswers,
   quoteFromCatalogEntries,
   quoteFromFirestore,
+  resolveMarketplaceSignalContext,
 } = require('./serviceRequestPricing');
 const {
   createMarketplaceRequestOperations,
   findUnpaidCompletedRequest,
 } = require('./marketplaceRequestOperations');
+const {
+  buildFeedWhatsAppBookingUrl,
+  buildLiveServiceFeed,
+  extractWebFeedQuoteRef,
+  generateWebFeedLockCode,
+  persistWebFeedQuoteBatch,
+  resolveWebFeedQuoteLock,
+  validateAndQuoteWebFeedSelection,
+  webLockMatchesBookingSelection,
+} = require('./serviceFeedVariations');
 const { createServiceRequestOfferOperations } = require('./serviceRequestOfferOperations');
 const {
   getHelperPayoutVerificationStatus,
@@ -2000,6 +2011,195 @@ exports.getCustomerServicePricingQuote = onRequest({ cors: true, maxInstances: 5
       code: error.code || 'quote-failed',
       message: error.message || 'Unable to quote this service.',
       missingQuestionIds: error.missingQuestionIds || [],
+    });
+  }
+});
+
+const PUBLIC_FEED_SIGNAL_CACHE_TTL_MS = 30 * 1000;
+let publicFeedSignalCache = new Map();
+
+async function getCachedCategorySignalContext(categoryId) {
+  const cleanCategoryId = String(categoryId || '').trim().toLowerCase() || 'general';
+  const now = Date.now();
+  const cached = publicFeedSignalCache.get(cleanCategoryId);
+  if (cached && (now - cached.loadedAtMs) < PUBLIC_FEED_SIGNAL_CACHE_TTL_MS) {
+    return cached.signals;
+  }
+  const signals = await resolveMarketplaceSignalContext({
+    db,
+    categoryId: cleanCategoryId,
+  }).catch(() => ({}));
+  publicFeedSignalCache.set(cleanCategoryId, {
+    loadedAtMs: now,
+    signals,
+  });
+  return signals;
+}
+
+const PUBLIC_FEED_RESPONSE_CACHE_TTL_MS = 45 * 1000;
+let publicFeedResponseCache = null;
+
+exports.getPublicServiceFeed = onRequest({ cors: true, invoker: 'public', maxInstances: 5, ...HALF_CPU_OPTIONS, timeoutSeconds: 20 }, async (req, res) => {
+  if (!['GET', 'POST'].includes(req.method)) {
+    res.status(405).json({ success: false, message: 'Method not allowed.' });
+    return;
+  }
+  try {
+    const nowMs = Date.now();
+    if (
+      publicFeedResponseCache
+      && (nowMs - publicFeedResponseCache.generatedAtMs) < PUBLIC_FEED_RESPONSE_CACHE_TTL_MS
+      && Array.isArray(publicFeedResponseCache.items)
+      && publicFeedResponseCache.items.length > 0
+    ) {
+      res.set('Cache-Control', 'public, max-age=15, s-maxage=30');
+      res.status(200).json({
+        success: true,
+        generatedAtMs: publicFeedResponseCache.generatedAtMs,
+        batchId: publicFeedResponseCache.batchId || '',
+        quoteExpiresAtMs: publicFeedResponseCache.expiresAtMs || 0,
+        items: publicFeedResponseCache.items,
+      });
+      return;
+    }
+
+    const catalogEntries = await loadServiceCatalogEntries();
+    const activeEntries = catalogEntries.filter((entry) => entry && entry.active !== false && entry.approved !== false);
+    const categories = [...new Set(
+      activeEntries
+        .map((entry) => String(entry.categoryId || '').trim().toLowerCase())
+        .filter(Boolean),
+    )];
+    const signalPairs = await Promise.all(
+      categories.map(async (catId) => [catId, await getCachedCategorySignalContext(catId)]),
+    );
+    const signalContextByCategory = Object.fromEntries(signalPairs);
+    const baseItems = buildLiveServiceFeed({
+      entries: activeEntries,
+      signalContextByCategory,
+      nowMs,
+    });
+    const persistedBatch = await persistWebFeedQuoteBatch({
+      db,
+      items: baseItems,
+      signalContextByCategory,
+      nowMs,
+    }).catch(() => ({ batchId: '', expiresAtMs: 0, items: baseItems }));
+    const items = Array.isArray(persistedBatch?.items) ? persistedBatch.items : baseItems;
+    const responsePayload = {
+      generatedAtMs: nowMs,
+      batchId: persistedBatch?.batchId || '',
+      expiresAtMs: Number(persistedBatch?.expiresAtMs || 0),
+      items,
+    };
+    publicFeedResponseCache = responsePayload;
+
+    res.set('Cache-Control', 'public, max-age=15, s-maxage=30');
+    res.status(200).json({
+      success: true,
+      generatedAtMs: responsePayload.generatedAtMs,
+      batchId: responsePayload.batchId,
+      quoteExpiresAtMs: responsePayload.expiresAtMs,
+      items: responsePayload.items,
+    });
+  } catch (error) {
+    logger.error('get_public_service_feed_failed', { error: error?.message || String(error) });
+    res.status(500).json({ success: false, message: 'Unable to load live service feed right now.' });
+  }
+});
+
+exports.createWebFeedBookingLock = onRequest({ cors: true, invoker: 'public', maxInstances: 5, ...HALF_CPU_OPTIONS, timeoutSeconds: 15 }, async (req, res) => {
+  if (req.method !== 'POST') {
+    res.status(405).json({ success: false, message: 'Method not allowed.' });
+    return;
+  }
+  try {
+    const serviceId = String(req.body?.serviceId || '').trim().toLowerCase();
+    const selectedOptionId = String(req.body?.selectedOptionId || req.body?.optionId || '').trim().toLowerCase();
+    const structuredAnswers = req.body?.structuredAnswers && typeof req.body.structuredAnswers === 'object' && !Array.isArray(req.body.structuredAnswers)
+      ? req.body.structuredAnswers
+      : {};
+    if (!serviceId) {
+      res.status(400).json({ success: false, message: 'A serviceId is required.' });
+      return;
+    }
+
+    const catalogEntries = await loadServiceCatalogEntries();
+    const matchedService = catalogEntries.find((entry) => String(entry?.id || '').trim().toLowerCase() === serviceId);
+    if (!matchedService) {
+      res.status(404).json({ success: false, message: 'Selected service was not found.' });
+      return;
+    }
+
+    const now = Date.now();
+    const liveSignals = await resolveMarketplaceSignalContext({
+      db,
+      categoryId: matchedService.categoryId,
+      signalContext: { now: new Date(now) },
+    });
+    const validated = validateAndQuoteWebFeedSelection({
+      entries: catalogEntries,
+      serviceId,
+      selectedOptionId,
+      structuredAnswers,
+      signalContext: liveSignals,
+    });
+
+    const lockCode = generateWebFeedLockCode();
+    const expiresAtMs = now + (20 * 60 * 1000);
+    const lockedSignalContext = {
+      effectiveAtMs: Number(validated.quote?.schedulePricing?.effectiveAtMs || now),
+      ...(Number.isFinite(Number(liveSignals?.demand)) ? { demand: Number(liveSignals.demand), activeRequests: Number(liveSignals.demand) } : {}),
+      ...(Number.isFinite(Number(liveSignals?.supply)) ? { supply: Number(liveSignals.supply), onlineHelpers: Number(liveSignals.supply) } : {}),
+      ...(Number.isFinite(Number(validated.quote?.demandSupplyMultiplier))
+        ? { demandSupplyMultiplier: Number(validated.quote.demandSupplyMultiplier) }
+        : {}),
+    };
+
+    const lockPayload = {
+      lockCode,
+      serviceId: validated.service.id,
+      categoryId: validated.service.categoryId,
+      serviceIds: validated.service.includedServiceIds?.length ? validated.service.includedServiceIds : [validated.service.id],
+      selectedOptionId: validated.selectedOption?.id || '',
+      selectedOptionTitle: validated.selectedOption?.title || '',
+      title: validated.title,
+      variationLabel: validated.variationLabel || '',
+      structuredAnswers: validated.structuredAnswers,
+      answeredQuestions: validated.answeredQuestions,
+      lockedSignalContext,
+      quotedTotal: Math.round(Number(validated.quote?.total || 0)),
+      subtotal: Math.round(Number(validated.quote?.subtotal || 0)),
+      travelFee: Math.round(Number(validated.quote?.travelFee || 0)),
+      quoteSnapshot: validated.quote,
+      createdAtMs: now,
+      expiresAtMs,
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    };
+
+    await db.collection('webFeedQuotes').doc(lockCode).set(lockPayload);
+
+    const whatsappUrl = buildFeedWhatsAppBookingUrl({
+      title: validated.title,
+      parentServiceLabel: validated.service.label,
+      answeredQuestions: validated.answeredQuestions,
+      quotedTotal: lockPayload.quotedTotal,
+      travelFee: lockPayload.travelFee,
+      lockCode,
+    });
+
+    res.status(200).json({
+      success: true,
+      lockCode,
+      expiresAtMs,
+      quote: validated.quote,
+      whatsappUrl,
+    });
+  } catch (error) {
+    res.status(400).json({
+      success: false,
+      code: error?.code || 'booking-lock-failed',
+      message: error?.message || 'Unable to lock booking quote right now.',
     });
   }
 });
@@ -11765,10 +11965,33 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
         return;
       }
     }
-    const selectedService = activeDraft ? catalog.find((service) => service.id === activeDraft.serviceId) : null;
+    const webFeedQuoteRefCode = inbound.type === 'text' ? extractWebFeedQuoteRef(originalUserText) : '';
+    let resolvedWebFeedQuote = null;
+    if (webFeedQuoteRefCode) {
+      if (/^wfq_/i.test(webFeedQuoteRefCode)) {
+        const batchLock = await resolveWebFeedQuoteLock({ db, text: webFeedQuoteRefCode }).catch(() => null);
+        if (batchLock && catalog.some((service) => service.id === String(batchLock.serviceId || '').trim().toLowerCase())) {
+          resolvedWebFeedQuote = {
+            lockCode: batchLock.fullRef || webFeedQuoteRefCode,
+            ...batchLock,
+          };
+        }
+      } else {
+        const feedQuoteSnap = await db.collection('webFeedQuotes').doc(webFeedQuoteRefCode).get().catch(() => null);
+        if (feedQuoteSnap?.exists) {
+          const candidateLock = feedQuoteSnap.data() || {};
+          if (catalog.some((service) => service.id === String(candidateLock.serviceId || '').trim().toLowerCase())) {
+            resolvedWebFeedQuote = { lockCode: webFeedQuoteRefCode, ...candidateLock };
+          }
+        }
+      }
+    }
+    const selectedService = activeDraft
+      ? catalog.find((service) => service.id === activeDraft.serviceId)
+      : (resolvedWebFeedQuote ? catalog.find((service) => service.id === String(resolvedWebFeedQuote.serviceId || '').trim().toLowerCase()) : null);
     const draftSelectedOption = selectedService
       ? resolveWhatsAppServiceOption(selectedService, {
-          optionId: activeDraft?.selectedOptionId || '',
+          optionId: activeDraft?.selectedOptionId || resolvedWebFeedQuote?.selectedOptionId || '',
           text: inbound.actionChoice?.type === 'booking_option' ? '' : originalUserText,
           actionChoice: inbound.actionChoice,
         })
@@ -11950,7 +12173,11 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
       },
     });
     const intentResult = agentOutcome.final || {};
-    if (inbound.actionChoice?.type === 'service_booking') {
+    if (resolvedWebFeedQuote) {
+      intentResult.intent = 'service_booking';
+      intentResult.serviceId = resolvedWebFeedQuote.serviceId;
+      intentResult.confidence = 1.0;
+    } else if (inbound.actionChoice?.type === 'service_booking') {
       intentResult.intent = 'service_booking';
       intentResult.serviceId = inbound.actionChoice.serviceId;
       intentResult.confidence = 1.0;
@@ -12554,13 +12781,18 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
     }
 
     const serviceHasOptions = Array.isArray(service.options) && service.options.length > 0;
+    const webLockOptionId = resolvedWebFeedQuote && String(resolvedWebFeedQuote.serviceId || '').trim().toLowerCase() === service.id
+      ? String(resolvedWebFeedQuote.selectedOptionId || '').trim()
+      : '';
     const priorOptionId = activeDraft?.serviceId === service.id ? String(activeDraft?.selectedOptionId || '').trim() : '';
+    const resolvedOptionFromWebLock = webLockOptionId ? resolveSelectedServiceOption(service, webLockOptionId) : null;
     const resolvedOptionFromTurn = resolveWhatsAppServiceOption(service, {
       optionId: inbound.actionChoice?.type === 'booking_option' ? inbound.actionChoice.optionId : '',
       text: inbound.actionChoice?.type === 'booking_option' ? '' : originalUserText,
       actionChoice: inbound.actionChoice,
     });
-    const selectedOption = resolvedOptionFromTurn
+    const selectedOption = resolvedOptionFromWebLock
+      || resolvedOptionFromTurn
       || (priorOptionId ? resolveSelectedServiceOption(service, priorOptionId) : null);
 
     const serviceIds = getWhatsAppServiceIds(service);
@@ -12707,8 +12939,14 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
         };
       }
     }
-    const baseAnswers = activeDraft?.serviceId === service.id && activeDraft?.structuredAnswers
+    const baseAnswers = activeDraft?.serviceId === service.id && activeDraft?.structuredAnswers && !resolvedWebFeedQuote
       ? Object.fromEntries(Object.entries(activeDraft.structuredAnswers).filter(([key]) => allowedQuestionIds.has(key)))
+      : {};
+    const webLockPreFilledAnswers = resolvedWebFeedQuote
+      && String(resolvedWebFeedQuote.serviceId || '').trim().toLowerCase() === service.id
+      && (!resolvedWebFeedQuote.selectedOptionId || String(resolvedWebFeedQuote.selectedOptionId).trim().toLowerCase() === String(selectedOption?.id || '').trim().toLowerCase())
+      && resolvedWebFeedQuote.structuredAnswers && typeof resolvedWebFeedQuote.structuredAnswers === 'object'
+      ? Object.fromEntries(Object.entries(resolvedWebFeedQuote.structuredAnswers).filter(([key]) => allowedQuestionIds.has(key)))
       : {};
     if (
       inbound.type === 'text'
@@ -12762,7 +13000,7 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
     let validation;
     try {
       validation = normalizeAndValidateAnswers({
-        answers: { ...baseAnswers, ...incomingAnswers },
+        answers: { ...baseAnswers, ...webLockPreFilledAnswers, ...incomingAnswers },
         questions: serviceQuestions,
         strictUnknown: true,
       });
@@ -12891,6 +13129,30 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
       && !normalizeGeoCoordinates(effectiveLocation);
     const awaitingAddressOrPin = needsAddressInput || needsSavedAddressConfirmation || locationPinRequired;
 
+    const candidateWebFeedLock = resolvedWebFeedQuote
+      ? {
+          lockCode: resolvedWebFeedQuote.lockCode,
+          serviceId: resolvedWebFeedQuote.serviceId,
+          selectedOptionId: resolvedWebFeedQuote.selectedOptionId || '',
+          structuredAnswers: resolvedWebFeedQuote.structuredAnswers || {},
+          lockedSignalContext: resolvedWebFeedQuote.lockedSignalContext || null,
+          expiresAtMs: Number(resolvedWebFeedQuote.expiresAtMs || 0),
+        }
+      : (activeDraft?.webFeedQuoteLock || null);
+    const webFeedLockCheck = webLockMatchesBookingSelection({
+      lock: candidateWebFeedLock,
+      serviceId: service.id,
+      selectedOptionId: selectedOption?.id || '',
+      answers: validation.answers,
+      now,
+    });
+    const activeWebLockSignalContext = webFeedLockCheck.matched && candidateWebFeedLock?.lockedSignalContext
+      ? {
+          ...candidateWebFeedLock.lockedSignalContext,
+          now: new Date(Number(candidateWebFeedLock.lockedSignalContext.effectiveAtMs || now)),
+        }
+      : null;
+
     if (validation.missingRequired.length || awaitingAddressOrPin) {
       const canonicalRequestId = activeDraft?.serviceId === service.id
         ? String(activeDraft.requestId || '').trim()
@@ -12910,6 +13172,9 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
           awaitingServiceOption: false,
           requestId: canonicalRequestId || null,
           structuredAnswers: structuredAnswersUpdate,
+          webFeedQuoteLock: webFeedLockCheck.matched
+            ? candidateWebFeedLock
+            : admin.firestore.FieldValue.delete(),
           ...(currentMediaAssetId ? { mediaAssetIds: admin.firestore.FieldValue.arrayUnion(currentMediaAssetId) } : {}),
           missingQuestionIds: validation.missingRequired,
           locationPinRequired,
@@ -12994,6 +13259,12 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
       return;
     }
 
+    const whatsappSignalContext = activeWebLockSignalContext
+      || await resolveMarketplaceSignalContext({
+        db,
+        categoryId: service.categoryId,
+        excludeRequestId: String(activeDraft?.requestId || '').trim(),
+      });
     let quote = quoteFromCatalogEntries({
       entries: catalog,
       categoryId: service.categoryId,
@@ -13002,7 +13273,9 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
       selectedOptionId: selectedOption?.id || '',
       structuredAnswers: validation.answers,
       strictUnknownAnswers: true,
+      signalContext: whatsappSignalContext,
     });
+    const webLockExpiredNotice = Boolean(resolvedWebFeedQuote && webFeedLockCheck.reason === 'expired');
     const isBooking = intentResult.intent === 'service_booking';
     let bookingConfirmation = isBooking
       ? formatWhatsAppBookingConfirmation({ service, selectedOption, questions: applicableQuestions, answers: validation.answers, quote })
@@ -13044,6 +13317,7 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
       const canonicalQuote = await marketplaceRequestOperations.quoteDraft({
         requestId: canonicalRequestId,
         principalId: String(activeDraft?.principalId || identity.linkedFirebaseUid || identity.guestPrincipalId || '').trim(),
+        ...(activeWebLockSignalContext ? { signalContext: activeWebLockSignalContext } : {}),
       });
       if (canonicalQuote.code !== 'quoted') {
         await reply(canonicalQuote.code === 'invalid-service-answers'
@@ -13071,6 +13345,16 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
         cards: preBookingCardCtx.cards || [],
       });
     }
+    if (webLockExpiredNotice) {
+      const noticePrefix = 'Your earlier website quote lock expired, so I updated your quote to current live pricing.\n\n';
+      replyText = `${noticePrefix}${replyText}`;
+      if (preBookingPaymentPrompt) {
+        preBookingPaymentPrompt = {
+          ...preBookingPaymentPrompt,
+          text: `${noticePrefix}${preBookingPaymentPrompt.text}`,
+        };
+      }
+    }
     await db.runTransaction(async (transaction) => {
       transaction.set(draftRef, {
         identityId,
@@ -13086,6 +13370,9 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
         awaitingServiceOption: false,
         requestId: canonicalRequestId || null,
         structuredAnswers: structuredAnswersUpdate,
+        webFeedQuoteLock: webFeedLockCheck.matched
+          ? candidateWebFeedLock
+          : admin.firestore.FieldValue.delete(),
         ...(isBooking ? {
           paymentSelectionStatus: 'pending',
           preSelectedPaymentType: null,
@@ -26147,6 +26434,7 @@ exports.askServiceCatalogAi = onRequest({
   const serviceId = String(body.serviceId || '').trim().slice(0, 120);
   const optionId = String(body.optionId || '').trim().slice(0, 120);
   const optionTitle = String(body.optionTitle || '').trim().slice(0, 140);
+  const variationSummary = String(body.variationSummary || '').trim().slice(0, 400);
   const categoryName = String(body.categoryName || '').trim().slice(0, 80);
   const priceLabel = String(body.priceLabel || '').trim().slice(0, 60);
   const message = String(body.message || '').trim();
@@ -26184,6 +26472,7 @@ exports.askServiceCatalogAi = onRequest({
       serviceId,
       optionId,
       optionTitle,
+      variationSummary,
       categoryName,
       priceLabel,
       message,

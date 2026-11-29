@@ -1007,6 +1007,52 @@ function resolveMultiplierNumber(value, fallback = 1) {
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
 }
 
+const DEMAND_SUPPLY_MULTIPLIER_MIN = 1;
+const DEMAND_SUPPLY_MULTIPLIER_MAX = 1.35;
+
+function resolveSignalCount(value) {
+  if (value === null || value === undefined || value === '' || typeof value === 'boolean' || typeof value === 'object') {
+    return null;
+  }
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+}
+
+function computeDemandSupplyMultiplier(signalContext = {}) {
+  const demand = resolveSignalCount(signalContext?.demand ?? signalContext?.activeRequests);
+  const supply = resolveSignalCount(signalContext?.supply ?? signalContext?.onlineHelpers ?? signalContext?.onlineTutors);
+  let demandSupplyMultiplier = DEMAND_SUPPLY_MULTIPLIER_MIN;
+
+  if (demand !== null && supply !== null) {
+    if (demand > supply) {
+      const rawRatio = supply > 0 ? demand / supply : DEMAND_SUPPLY_MULTIPLIER_MAX;
+      demandSupplyMultiplier = Number(
+        clamp(rawRatio, DEMAND_SUPPLY_MULTIPLIER_MIN, DEMAND_SUPPLY_MULTIPLIER_MAX).toFixed(6),
+      );
+    }
+  } else {
+    const explicitMultiplier = Number(signalContext?.demandSupplyMultiplier);
+    if (Number.isFinite(explicitMultiplier) && explicitMultiplier > 0) {
+      demandSupplyMultiplier = Number(
+        clamp(explicitMultiplier, DEMAND_SUPPLY_MULTIPLIER_MIN, DEMAND_SUPPLY_MULTIPLIER_MAX).toFixed(6),
+      );
+    }
+  }
+
+  return {
+    demand,
+    supply,
+    demandSupplyMultiplier,
+  };
+}
+
+function formatScheduleAdjustmentLineLabel(serviceLabel, schedule) {
+  const demandSuffix = Number(schedule?.demandSupplyMultiplier || 1) > 1
+    ? `, demand/supply ×${Number(schedule.demandSupplyMultiplier).toFixed(2)}`
+    : '';
+  return `${serviceLabel}: schedule adjustment (${schedule.dayBucket}, ${schedule.timeBucket}, ${schedule.seasonBucket}${demandSuffix} ×${schedule.combinedMultiplier.toFixed(2)})`;
+}
+
 function parseScheduledSastDate(rawScheduled, referenceNowMs = Date.now()) {
   if (rawScheduled instanceof Date) {
     return Number.isNaN(rawScheduled.getTime()) ? null : rawScheduled;
@@ -1144,7 +1190,13 @@ function getSchedulePricingDetails(pricing = {}, signalContext = {}, structuredA
           ? resolveMultiplierNumber(pricing?.autumnSeasonMultiplier ?? seasonMultipliers.autumn ?? seasonMultipliers.normal, 1)
           : resolveMultiplierNumber(pricing?.springSeasonMultiplier ?? seasonMultipliers.spring ?? seasonMultipliers.normal, 1);
 
-  const combinedMultiplier = Number((dayMultiplier * timeMultiplier * seasonMultiplier).toFixed(6));
+  const demandSupply = computeDemandSupplyMultiplier(signalContext);
+  const combinedMultiplier = Number((
+    dayMultiplier
+    * timeMultiplier
+    * seasonMultiplier
+    * demandSupply.demandSupplyMultiplier
+  ).toFixed(6));
 
   return {
     timezone: 'Africa/Johannesburg',
@@ -1155,6 +1207,9 @@ function getSchedulePricingDetails(pricing = {}, signalContext = {}, structuredA
     dayMultiplier,
     timeMultiplier,
     seasonMultiplier,
+    demand: demandSupply.demand,
+    supply: demandSupply.supply,
+    demandSupplyMultiplier: demandSupply.demandSupplyMultiplier,
     combinedMultiplier,
   };
 }
@@ -1200,7 +1255,7 @@ function createCategoryPricingEngine(categoryId, catalogue = {}) {
           ...optionAdjustments.lines.map((l) => buildLine(`${service.label}: ${l.label}`, l.amount, { questionId: l.questionId })),
           ...(scheduleDelta !== 0
             ? [buildLine(
-              `${service.label}: schedule adjustment (${schedule.dayBucket}, ${schedule.timeBucket}, ${schedule.seasonBucket} ×${schedule.combinedMultiplier.toFixed(2)})`,
+              formatScheduleAdjustmentLineLabel(service.label, schedule),
               scheduleDelta,
             )]
             : []),
@@ -1227,7 +1282,7 @@ function createCategoryPricingEngine(categoryId, catalogue = {}) {
         ...optionAdjustments.lines.map((l) => buildLine(`${service.label}: ${l.label}`, l.amount, { questionId: l.questionId })),
         ...(scheduleDelta !== 0
           ? [buildLine(
-            `${service.label}: schedule adjustment (${schedule.dayBucket}, ${schedule.timeBucket}, ${schedule.seasonBucket} ×${schedule.combinedMultiplier.toFixed(2)})`,
+            formatScheduleAdjustmentLineLabel(service.label, schedule),
             scheduleDelta,
           )]
           : []),
@@ -1284,6 +1339,9 @@ function createCategoryPricingEngine(categoryId, catalogue = {}) {
 }
 
 module.exports = {
+  DEMAND_SUPPLY_MULTIPLIER_MAX,
+  DEMAND_SUPPLY_MULTIPLIER_MIN,
+  computeDemandSupplyMultiplier,
   createCategoryPricingEngine,
   getSchedulePricingDetails,
   parseScheduledSastDate,

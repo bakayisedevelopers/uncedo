@@ -161,12 +161,10 @@ const SERVICE_IMAGE_DIRECTIONS = [
 
 const SERVICE_GALLERY_FULL_BLEED_RULES = [
   'FULL-BLEED EDGE-TO-EDGE PHOTOGRAPH: The photo scene MUST fill 100% of the entire 1:1 canvas from edge to edge and corner to corner. Strictly NO white, cream, or colored borders, NO Polaroid or picture frames, NO UI card layouts, NO blank margin or footer strips at the bottom, NO text overlays, NO price tags, NO corner logos or watermarks, and NO split-screen collages.',
-  'BOTTOM-RIGHT WHITE LOGO VISIBILITY & CONTRAST RULE: Because a pure white brand logo will be stamped onto the bottom-right corner afterward, compose the scene with rich, medium-to-dark, or deep contrasting colors, natural shadows, dark wood, dark stone, deep foliage, or shaded surfaces in the bottom-right corner. Strictly AVOID white, off-white, bright cream, bright beige, pale yellow, pale gray, or bright blown-out highlights in the bottom-right corner so the white logo never becomes invisible or suffers contrast issues.',
 ].join('\n');
 
 const OPTION_PORTRAIT_FULL_BLEED_RULES = [
   'FULL-BLEED 9:16 VERTICAL PORTRAIT PHOTOGRAPH: The photo scene MUST fill 100% of the entire vertical 9:16 canvas from edge to edge and corner to corner so it fits cleanly inside a full-screen mobile reel viewer. Strictly NO white, cream, or colored borders, NO Polaroid or picture frames, NO UI card layouts, NO blank margin or footer strips, NO text overlays, NO price tags, NO corner logos or watermarks, and NO split-screen collages.',
-  'TOP-LEFT WHITE LOGO VISIBILITY & CONTRAST RULE: Because a pure white brand logo will be stamped onto the top-left corner afterward, compose the vertical scene with rich, medium-to-dark, or deep contrasting colors, natural shadows, dark walls, dark foliage, shaded timber, or deep background tones in the top-left corner. Keep the main subject framed slightly below the top-left edge so the top-left corner stays clean, uncluttered, and dark enough that the white logo remains sharp and readable—strictly AVOID white, off-white, bright sky, bright window glare, pale cream, or blown-out highlights in the top-left corner.',
 ].join('\n');
 
 const REMOVE_REFERENCE_LOGO_RULE =

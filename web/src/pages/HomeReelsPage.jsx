@@ -4,7 +4,9 @@ import ServiceReelsView from '../components/ServiceReelsView';
 import WhatsAppIcon from '../components/WhatsAppIcon';
 import { UNCEDO_WHATSAPP_BOOK_URL } from '../components/Navbar';
 import {
+  fetchLiveServiceFeed,
   filterBrowseServiceOptions,
+  findMatchingServiceOptionId,
   loadLikedServiceOptionIds,
   saveLikedServiceOptionIds,
   shuffleServiceOptions,
@@ -25,21 +27,68 @@ export default function HomeReelsPage() {
 
   const initializedFeedRef = useRef(false);
   const statusTimerRef = useRef(0);
+  const usingLiveFeedRef = useRef(false);
 
   useEffect(() => {
+    let active = true;
+    let liveResolved = false;
+    let fallbackResolved = false;
+    let latestFallbackItems = [];
+    let latestFallbackError = '';
+
     setLoading(true);
     setErrorMessage('');
+
+    const syncFromSources = () => {
+      if (!active || usingLiveFeedRef.current) return;
+      if (liveResolved && fallbackResolved) {
+        setOptions(latestFallbackItems);
+        setErrorMessage(latestFallbackItems.length ? '' : latestFallbackError);
+        setLoading(false);
+      }
+    };
+
+    fetchLiveServiceFeed()
+      .then((result) => {
+        if (!active) return;
+        liveResolved = true;
+        if (result?.items?.length) {
+          usingLiveFeedRef.current = true;
+          setOptions(result.items);
+          setErrorMessage('');
+          setLoading(false);
+          return;
+        }
+        syncFromSources();
+      })
+      .catch(() => {
+        if (!active) return;
+        liveResolved = true;
+        syncFromSources();
+      });
+
     const unsubscribe = subscribeToPicturedServiceOptions(
       (items) => {
-        setOptions(items);
-        setLoading(false);
+        if (!active) return;
+        fallbackResolved = true;
+        latestFallbackItems = items;
+        if (usingLiveFeedRef.current) {
+          return;
+        }
+        syncFromSources();
       },
       (err) => {
-        setErrorMessage(err?.message || 'Unable to load services right now.');
-        setLoading(false);
+        if (!active) return;
+        fallbackResolved = true;
+        latestFallbackError = err?.message || 'Unable to load services right now.';
+        syncFromSources();
       },
     );
-    return () => unsubscribe?.();
+
+    return () => {
+      active = false;
+      unsubscribe?.();
+    };
   }, []);
 
   useEffect(() => () => {
@@ -51,7 +100,7 @@ export default function HomeReelsPage() {
     [brokenImageIds, options],
   );
 
-  // Sync live Firestore catalog updates without jolting active order once initialized
+  // Sync catalog updates without jolting active order once initialized
   useEffect(() => {
     if (loading) return;
     if (!validOptions.length) {
@@ -62,7 +111,8 @@ export default function HomeReelsPage() {
     if (!initializedFeedRef.current) {
       initializedFeedRef.current = true;
       const requestedId = String(searchParams.get('service') || '').trim();
-      setFeedItems(shuffleServiceOptions(validOptions, { priorityId: requestedId }));
+      const matchedId = findMatchingServiceOptionId(validOptions, requestedId);
+      setFeedItems(shuffleServiceOptions(validOptions, { priorityId: matchedId || requestedId }));
       setFeedVersion((v) => v + 1);
       return;
     }
@@ -122,6 +172,17 @@ export default function HomeReelsPage() {
       if (nextList[0]?.id) {
         syncServiceParam(nextList[0].id);
       }
+
+      fetchLiveServiceFeed()
+        .then((result) => {
+          if (result?.items?.length) {
+            usingLiveFeedRef.current = true;
+            setOptions(result.items);
+          }
+        })
+        .catch(() => {
+          // Keep current options on transient refresh error
+        });
     },
     [syncServiceParam, validOptions],
   );

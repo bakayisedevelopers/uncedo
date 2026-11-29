@@ -1,4 +1,5 @@
 const { logger } = require('firebase-functions');
+const { computeDemandSupplyMultiplier } = require('./shared/categoryPricingEngineFactory.cjs');
 
 const PRICING_CONFIG_VERSION = 'pricing-v2.1.0';
 
@@ -33,7 +34,7 @@ const DEFAULT_PRICING_CONFIG = {
   },
   multiplierCaps: {
     min: 0.9,
-    max: 1.25,
+    max: 1.35,
   },
   timeOfDayMultipliers: {
     overnight: 0.96,
@@ -120,7 +121,7 @@ function chooseBand({ demandLevel, availabilityLevel, timeBucket, seasonBucket }
 
 function clampMultiplier(value, caps = {}) {
   const min = Number(caps.min || 0.9);
-  const max = Number(caps.max || 1.25);
+  const max = Number(caps.max || 1.35);
   return Math.min(max, Math.max(min, Number(value || 1)));
 }
 
@@ -325,7 +326,16 @@ function computePricingQuote({ minutes, subject, signalContext = {}, config = DE
   const availabilityMultiplier = Number(config.availabilityMultipliers[availabilityKey] || 1);
   const seasonMultiplier = Number(config.seasonMultipliers[seasonBucket] || 1);
 
+  const demandSupply = computeDemandSupplyMultiplier(signalContext);
+  const demandSupplyMultiplier = demandSupply.demandSupplyMultiplier;
   const durationAdjustment = getDurationAdjustment(duration, config);
+
+  const effectiveCaps = {
+    ...(config.multiplierCaps || {}),
+    max: demandSupplyMultiplier > 1
+      ? Math.max(Number(config.multiplierCaps?.max || 1.35), demandSupplyMultiplier)
+      : Number(config.multiplierCaps?.max || 1.35),
+  };
 
   const combinedMultiplier = clampMultiplier(
     subjectMultiplier
@@ -333,8 +343,9 @@ function computePricingQuote({ minutes, subject, signalContext = {}, config = DE
     * demandMultiplier
     * availabilityMultiplier
     * seasonMultiplier
+    * demandSupplyMultiplier
     * Number(durationAdjustment.multiplier || 1),
-    config.multiplierCaps,
+    effectiveCaps,
   );
 
   const adjustedBase = roundCurrency(Number(bandConfig.base || 0) * combinedMultiplier);
@@ -357,6 +368,9 @@ function computePricingQuote({ minutes, subject, signalContext = {}, config = DE
     demandMultiplier,
     availabilityLevel,
     availabilityMultiplier,
+    demand: demandSupply.demand,
+    supply: demandSupply.supply,
+    demandSupplyMultiplier,
     seasonBucket,
     seasonMultiplier,
     durationAdjustment,
@@ -421,6 +435,7 @@ function sanitizePricingSnapshot(snapshot = {}) {
     timeOfDayMultiplier: Number(snapshot.timeOfDayMultiplier || 1),
     demandMultiplier: Number(snapshot.demandMultiplier || 1),
     availabilityMultiplier: Number(snapshot.availabilityMultiplier || 1),
+    demandSupplyMultiplier: Number(snapshot.demandSupplyMultiplier || 1),
     seasonMultiplier: Number(snapshot.seasonMultiplier || 1),
     durationAdjustment: snapshot.durationAdjustment || { multiplier: 1, label: 'legacy' },
     combinedMultiplier: Number(snapshot.combinedMultiplier || 1),
