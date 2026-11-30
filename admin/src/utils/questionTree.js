@@ -333,3 +333,244 @@ export function buildQuestionImageGenerationContext({
     contextImages,
   };
 }
+
+function createUniqueCopyId(baseId = '', usedIds = new Set(), suffixToken = '', fallbackPrefix = 'item') {
+  const cleanBase = cleanId(baseId)
+    .replace(/_copy_[a-z0-9_]+$/i, '')
+    || fallbackPrefix;
+  const rawToken = cleanId(suffixToken) || Date.now().toString().slice(-4);
+  let candidate = `${cleanBase}_copy_${rawToken}`;
+  let counter = 2;
+  while (usedIds.has(candidate)) {
+    candidate = `${cleanBase}_copy_${rawToken}_${counter}`;
+    counter += 1;
+  }
+  usedIds.add(candidate);
+  return candidate;
+}
+
+function defaultCreateDraftKey(prefix = 'draft') {
+  return `${prefix}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export function cloneQuestionSubtree({
+  sourceQuestion = null,
+  sourceIndex = -1,
+  allQuestions = [],
+  includeDependents = true,
+  existingIds = null,
+  createDraftKeyFn = defaultCreateDraftKey,
+  suffixToken = '',
+} = {}) {
+  const list = Array.isArray(allQuestions) ? allQuestions : [];
+  const resolvedIndex = sourceIndex >= 0 && sourceIndex < list.length
+    ? sourceIndex
+    : list.findIndex((item) => (
+      (sourceQuestion?.draftKey && item?.draftKey === sourceQuestion.draftKey)
+      || (cleanId(sourceQuestion?.id) && cleanId(item?.id) === cleanId(sourceQuestion.id))
+    ));
+  const source = sourceQuestion || (resolvedIndex >= 0 ? list[resolvedIndex] : null);
+  if (!source) {
+    return {
+      clonedQuestions: [],
+      rootClonedQuestion: null,
+      idMap: new Map(),
+      insertIndex: list.length,
+    };
+  }
+
+  const usedIds = existingIds instanceof Set
+    ? existingIds
+    : new Set(list.map((q) => cleanId(q?.id)).filter(Boolean));
+
+  const childrenByParentId = new Map();
+  list.forEach((item, idx) => {
+    const parentId = getQuestionDependencyParentId(item);
+    if (!parentId) return;
+    if (!childrenByParentId.has(parentId)) {
+      childrenByParentId.set(parentId, []);
+    }
+    childrenByParentId.get(parentId).push({ question: item, arrayIndex: idx });
+  });
+
+  const collectedEntries = [];
+  const visitedKeys = new Set();
+  const rootKey = getQuestionNodeKey(source, resolvedIndex >= 0 ? resolvedIndex : 0);
+  visitedKeys.add(rootKey);
+  collectedEntries.push({ question: source, arrayIndex: resolvedIndex, isRoot: true });
+
+  if (includeDependents) {
+    const queue = [source];
+    while (queue.length > 0) {
+      const current = queue.shift();
+      const currentId = cleanId(current?.id);
+      if (!currentId) continue;
+      const directChildren = childrenByParentId.get(currentId) || [];
+      directChildren.forEach(({ question: child, arrayIndex: childIdx }) => {
+        const childKey = getQuestionNodeKey(child, childIdx);
+        if (visitedKeys.has(childKey)) return;
+        visitedKeys.add(childKey);
+        collectedEntries.push({ question: child, arrayIndex: childIdx, isRoot: false });
+        queue.push(child);
+      });
+    }
+  }
+
+  const token = cleanId(suffixToken) || Date.now().toString().slice(-4);
+  const idMap = new Map();
+  const assignedIds = collectedEntries.map(({ question: q }) => {
+    const oldId = cleanId(q?.id);
+    const nextId = createUniqueCopyId(oldId || 'question', usedIds, token, 'question');
+    if (oldId && !idMap.has(oldId)) {
+      idMap.set(oldId, nextId);
+    }
+    return nextId;
+  });
+
+  const makeKey = typeof createDraftKeyFn === 'function' ? createDraftKeyFn : defaultCreateDraftKey;
+
+  const clonedQuestions = collectedEntries.map(({ question: q, isRoot }, entryIdx) => {
+    const cloned = structuredClone(q);
+    const newId = assignedIds[entryIdx];
+    const oldParentId = getQuestionDependencyParentId(q);
+    const remappedParentId = oldParentId && idMap.has(oldParentId) ? idMap.get(oldParentId) : oldParentId;
+    const rawPrompt = String(q?.prompt || q?.label || '').trim();
+
+    let nextDependencyRule = cloned.dependencyRule && typeof cloned.dependencyRule === 'object'
+      ? { ...cloned.dependencyRule }
+      : cloned.dependencyRule;
+
+    if (remappedParentId && oldParentId && remappedParentId !== oldParentId) {
+      nextDependencyRule = {
+        ...(nextDependencyRule && typeof nextDependencyRule === 'object' ? nextDependencyRule : {}),
+        dependsOnQuestionId: remappedParentId,
+      };
+      if (cloned.dependsOn && typeof cloned.dependsOn === 'object') {
+        cloned.dependsOn = {
+          ...cloned.dependsOn,
+          questionId: remappedParentId,
+        };
+      }
+    }
+
+    return {
+      ...cloned,
+      draftKey: makeKey('question'),
+      id: newId,
+      prompt: isRoot ? `${rawPrompt || 'Question'} (Copy)` : rawPrompt,
+      dependencyRule: nextDependencyRule,
+      options: (Array.isArray(q?.options) ? q.options : []).map((opt) => ({
+        ...structuredClone(opt),
+        draftKey: makeKey('option'),
+      })),
+    };
+  });
+
+  const validIndices = collectedEntries
+    .map((entry) => entry.arrayIndex)
+    .filter((idx) => Number.isInteger(idx) && idx >= 0);
+  const insertIndex = validIndices.length > 0 ? Math.max(...validIndices) + 1 : list.length;
+
+  return {
+    clonedQuestions,
+    rootClonedQuestion: clonedQuestions[0] || null,
+    idMap,
+    insertIndex,
+  };
+}
+
+export function duplicateServiceOptionWithQuestions({
+  sourceOption = null,
+  allOptions = [],
+  allQuestions = [],
+  includeQuestions = false,
+  createDraftKeyFn = defaultCreateDraftKey,
+  suffixToken = '',
+} = {}) {
+  if (!sourceOption) {
+    return {
+      duplicatedOption: null,
+      appendedQuestions: [],
+    };
+  }
+
+  const makeKey = typeof createDraftKeyFn === 'function' ? createDraftKeyFn : defaultCreateDraftKey;
+  const token = cleanId(suffixToken) || Date.now().toString().slice(-4);
+  const usedOptionIds = new Set(
+    (Array.isArray(allOptions) ? allOptions : [])
+      .map((opt) => cleanId(opt?.id))
+      .filter(Boolean),
+  );
+  const newOptionId = createUniqueCopyId(sourceOption.id || 'option', usedOptionIds, token, 'option');
+  const clonedBase = structuredClone(sourceOption);
+
+  const rawSelectedIds = Array.isArray(sourceOption.selectedQuestionIds)
+    ? sourceOption.selectedQuestionIds.map((id) => cleanId(id)).filter(Boolean)
+    : [];
+
+  if (!includeQuestions || sourceOption.requiresNoOptionSpecificQuestions || rawSelectedIds.length === 0) {
+    return {
+      duplicatedOption: {
+        ...clonedBase,
+        draftKey: makeKey('service_option'),
+        id: newOptionId,
+        title: `${String(sourceOption.title || 'Option').trim()} (Copy)`,
+        selectedQuestionIds: [],
+      },
+      appendedQuestions: [],
+    };
+  }
+
+  const questionList = Array.isArray(allQuestions) ? allQuestions : [];
+  const usedQuestionIds = new Set(
+    questionList.map((q) => cleanId(q?.id)).filter(Boolean),
+  );
+  const clonedIdByOldId = new Map();
+  const appendedQuestions = [];
+  const nextSelectedQuestionIds = [];
+
+  rawSelectedIds.forEach((qid) => {
+    if (clonedIdByOldId.has(qid)) {
+      nextSelectedQuestionIds.push(clonedIdByOldId.get(qid));
+      return;
+    }
+
+    const sourceIndex = questionList.findIndex((q) => cleanId(q?.id) === qid);
+    if (sourceIndex < 0) return;
+
+    const { clonedQuestions, rootClonedQuestion, idMap } = cloneQuestionSubtree({
+      sourceQuestion: questionList[sourceIndex],
+      sourceIndex,
+      allQuestions: questionList,
+      includeDependents: true,
+      existingIds: usedQuestionIds,
+      createDraftKeyFn: makeKey,
+      suffixToken: token,
+    });
+
+    idMap.forEach((nextId, oldId) => {
+      if (!clonedIdByOldId.has(oldId)) {
+        clonedIdByOldId.set(oldId, nextId);
+      }
+    });
+
+    if (clonedQuestions.length > 0) {
+      appendedQuestions.push(...clonedQuestions);
+    }
+    if (rootClonedQuestion?.id) {
+      nextSelectedQuestionIds.push(rootClonedQuestion.id);
+    }
+  });
+
+  return {
+    duplicatedOption: {
+      ...clonedBase,
+      draftKey: makeKey('service_option'),
+      id: newOptionId,
+      title: `${String(sourceOption.title || 'Option').trim()} (Copy)`,
+      selectedQuestionIds: nextSelectedQuestionIds,
+    },
+    appendedQuestions,
+  };
+}
+

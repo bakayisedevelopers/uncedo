@@ -26,6 +26,8 @@ import { groupRowsByHelper, isPendingServiceOfferingStatus, matchesCatalogItem }
 import {
   buildQuestionImageGenerationContext,
   buildQuestionTree,
+  cloneQuestionSubtree,
+  duplicateServiceOptionWithQuestions,
   enforceExclusiveServiceOptionQuestions,
   getPreferredDefaultTriggerValues,
   getQuestionNodeKey,
@@ -471,10 +473,9 @@ function ServiceOptionEditor({
     setIsUploading(true);
     setImageError('');
     try {
-      const brandedFile = await finalizeUploadedImageFile(file);
       const uploads = await uploadServiceCatalogImages({
         serviceId: option.draftKey || 'service_option',
-        files: [brandedFile],
+        files: [file],
       });
       if (uploads && uploads[0]?.uri) {
         onChange({ ...option, imageUrl: uploads[0].uri });
@@ -510,8 +511,7 @@ function ServiceOptionEditor({
         referenceImageDataUrl: isDataUrlImage(refUrl) ? refUrl : '',
         referenceImageUrl: !isDataUrlImage(refUrl) && /^https:\/\//i.test(refUrl) ? refUrl : '',
       });
-      const stampedUrl = await finalizeAiGeneratedImage(result.imageDataUrl);
-      onChange({ ...option, imageUrl: stampedUrl });
+      onChange({ ...option, imageUrl: result.imageDataUrl });
     } catch (err) {
       setImageError(err?.message || 'Unable to generate option picture right now.');
     } finally {
@@ -831,7 +831,7 @@ function SliderField({
 }
 
 async function prepareQuestionOptionImageFile(file) {
-  return finalizeUploadedImageFile(file);
+  return file;
 }
 
 function QuestionOptionEditor({
@@ -935,8 +935,7 @@ function QuestionOptionEditor({
         referenceImageDataUrl: isDataUrlImage(cleanRefUrl) ? cleanRefUrl : '',
         referenceImageUrl: !isDataUrlImage(cleanRefUrl) && /^https:\/\//i.test(cleanRefUrl) ? cleanRefUrl : '',
       });
-      const stampedUrl = await finalizeAiGeneratedImage(result.imageDataUrl);
-      onChange({ ...option, imageUrl: stampedUrl });
+      onChange({ ...option, imageUrl: result.imageDataUrl });
     } catch (error) {
       setUploadError(error?.message || 'Unable to generate AI picture.');
     } finally {
@@ -1247,6 +1246,7 @@ function QuestionEditor({
 }) {
   const [expandedQuestionKey, setExpandedQuestionKey] = useState('');
   const [collapsedSubtreeByKey, setCollapsedSubtreeByKey] = useState({});
+  const [includeDependentsOnCopy, setIncludeDependentsOnCopy] = useState(true);
   const [questionStatusMessage, setQuestionStatusMessage] = useState('');
   const [consistencyModeByQuestion, setConsistencyModeByQuestion] = useState({});
   const [batchImageStateByQuestion, setBatchImageStateByQuestion] = useState({});
@@ -1345,8 +1345,7 @@ function QuestionEditor({
       if (mode === 'consistent') {
         const firstEntry = labeledEntries[0];
         const rawAnchorUrl = await generateRawForEntry(firstEntry, '');
-        const stampedAnchorUrl = await finalizeAiGeneratedImage(rawAnchorUrl);
-        assignOptionImage(firstEntry.opt.draftKey, firstEntry.idx, stampedAnchorUrl);
+        assignOptionImage(firstEntry.opt.draftKey, firstEntry.idx, rawAnchorUrl);
         completedCount += 1;
 
         const remaining = labeledEntries.slice(1);
@@ -1356,8 +1355,7 @@ function QuestionEditor({
           await Promise.all(
             chunk.map(async (entry) => {
               const rawOptionUrl = await generateRawForEntry(entry, rawAnchorUrl);
-              const compactUrl = await finalizeAiGeneratedImage(rawOptionUrl);
-              assignOptionImage(entry.opt.draftKey, entry.idx, compactUrl);
+              assignOptionImage(entry.opt.draftKey, entry.idx, rawOptionUrl);
               completedCount += 1;
             }),
           );
@@ -1369,8 +1367,7 @@ function QuestionEditor({
           await Promise.all(
             chunk.map(async (entry) => {
               const rawOptionUrl = await generateRawForEntry(entry, '');
-              const compactUrl = await finalizeAiGeneratedImage(rawOptionUrl);
-              assignOptionImage(entry.opt.draftKey, entry.idx, compactUrl);
+              assignOptionImage(entry.opt.draftKey, entry.idx, rawOptionUrl);
               completedCount += 1;
             }),
           );
@@ -1512,15 +1509,26 @@ function QuestionEditor({
           <p className="font-bold text-white">{title}</p>
           <p className="mt-1 text-sm leading-6 text-ink-200">{description}</p>
         </div>
-        <button
-          type="button"
-          onClick={addQuestion}
-          disabled={isMutating}
-          className="inline-flex shrink-0 items-center gap-2 rounded-2xl bg-brand px-4 py-3 text-sm font-bold text-white disabled:opacity-60"
-        >
-          <Plus className="h-4 w-4" />
-          Add question
-        </button>
+        <div className="flex flex-wrap items-center gap-3">
+          <label className="inline-flex cursor-pointer items-center gap-2 rounded-2xl border border-white/10 bg-ink-950/40 px-3 py-2.5 text-xs font-semibold text-ink-100 hover:border-white/20">
+            <input
+              type="checkbox"
+              checked={includeDependentsOnCopy}
+              onChange={(event) => setIncludeDependentsOnCopy(event.target.checked)}
+              className="h-4 w-4 rounded accent-[#ff7a59]"
+            />
+            <span>Copy dependent questions</span>
+          </label>
+          <button
+            type="button"
+            onClick={addQuestion}
+            disabled={isMutating}
+            className="inline-flex shrink-0 items-center gap-2 rounded-2xl bg-brand px-4 py-3 text-sm font-bold text-white disabled:opacity-60"
+          >
+            <Plus className="h-4 w-4" />
+            Add question
+          </button>
+        </div>
       </div>
 
       {questionStatusMessage ? (
@@ -1789,21 +1797,35 @@ function QuestionEditor({
                           onClick={() => {
                             const source = questions[index];
                             if (!source) return;
-                            const duplicated = {
-                              ...structuredClone(source),
-                              draftKey: createDraftKey('question'),
-                              id: `${source.id || 'question'}_copy_${Date.now().toString().slice(-4)}`,
-                              prompt: `${source.prompt || 'Question'} (Copy)`,
-                              options: (Array.isArray(source.options) ? source.options : []).map((opt) => ({
-                                ...opt,
-                                draftKey: createDraftKey('option'),
-                              })),
-                            };
+                            const {
+                              clonedQuestions,
+                              rootClonedQuestion,
+                              insertIndex,
+                            } = cloneQuestionSubtree({
+                              sourceQuestion: source,
+                              sourceIndex: index,
+                              allQuestions: questions,
+                              includeDependents: includeDependentsOnCopy,
+                              createDraftKeyFn: createDraftKey,
+                            });
+                            if (!rootClonedQuestion || clonedQuestions.length === 0) return;
                             const next = [...questions];
-                            next.splice(index + 1, 0, duplicated);
+                            next.splice(insertIndex, 0, ...clonedQuestions);
                             onChange(next);
-                            const newKey = getQuestionNodeKey(duplicated, index + 1);
+                            const newKey = getQuestionNodeKey(rootClonedQuestion, insertIndex);
                             setExpandedQuestionKey(newKey);
+                            if (clonedQuestions.length > 1) {
+                              setCollapsedSubtreeByKey((prev) => ({
+                                ...prev,
+                                [newKey]: false,
+                              }));
+                              const depCount = clonedQuestions.length - 1;
+                              setQuestionStatusMessage(
+                                `Duplicated question with ${depCount} dependent sub-question${depCount === 1 ? '' : 's'}.`,
+                              );
+                            } else {
+                              setQuestionStatusMessage('Question duplicated.');
+                            }
                           }}
                           title="Duplicate question"
                           aria-label="Duplicate question"
@@ -2180,6 +2202,7 @@ export default function ServiceDetailsPage() {
   const [draftQuestions, setDraftQuestions] = useState([]);
   const [draftOptions, setDraftOptions] = useState([]);
   const [expandedOptionIndex, setExpandedOptionIndex] = useState(-1);
+  const [includeQuestionsOnOptionCopy, setIncludeQuestionsOnOptionCopy] = useState(true);
   const [optionStatusMessage, setOptionStatusMessage] = useState('');
   const [questionSaveVersion, setQuestionSaveVersion] = useState(0);
   const [aiInstructions, setAiInstructions] = useState('');
@@ -3746,14 +3769,25 @@ export default function ServiceDetailsPage() {
                     </div>
                     <p className="mt-1 text-sm text-ink-200">Configure distinct options/packages for this service, each with title, description, image, price, and associated questions.</p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={handleAddServiceOption}
-                    className="inline-flex shrink-0 items-center gap-2 rounded-2xl bg-brand px-4 py-3 text-sm font-bold text-white"
-                  >
-                    <Plus className="h-4 w-4" />
-                    Add service option
-                  </button>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <label className="inline-flex cursor-pointer items-center gap-2 rounded-2xl border border-white/10 bg-ink-950/40 px-3 py-2.5 text-xs font-semibold text-ink-100 hover:border-white/20">
+                      <input
+                        type="checkbox"
+                        checked={includeQuestionsOnOptionCopy}
+                        onChange={(event) => setIncludeQuestionsOnOptionCopy(event.target.checked)}
+                        className="h-4 w-4 rounded accent-[#ff7a59]"
+                      />
+                      <span>Include questions when copying</span>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={handleAddServiceOption}
+                      className="inline-flex shrink-0 items-center gap-2 rounded-2xl bg-brand px-4 py-3 text-sm font-bold text-white"
+                    >
+                      <Plus className="h-4 w-4" />
+                      Add service option
+                    </button>
+                  </div>
                 </div>
 
                 {optionStatusMessage ? (
@@ -3836,15 +3870,33 @@ export default function ServiceDetailsPage() {
                               onClick={() => {
                                 const source = draftOptions[optIndex];
                                 if (!source) return;
-                                const duplicated = {
-                                  ...structuredClone(source),
-                                  draftKey: createDraftKey('service_option'),
-                                  id: `${source.id || 'option'}_copy_${Date.now().toString().slice(-4)}`,
-                                  title: `${source.title || 'Option'} (Copy)`,
-                                };
+                                const {
+                                  duplicatedOption,
+                                  appendedQuestions,
+                                } = duplicateServiceOptionWithQuestions({
+                                  sourceOption: source,
+                                  allOptions: draftOptions,
+                                  allQuestions: draftQuestions,
+                                  includeQuestions: includeQuestionsOnOptionCopy,
+                                  createDraftKeyFn: createDraftKey,
+                                });
+                                if (!duplicatedOption) return;
                                 const next = [...draftOptions];
-                                next.splice(optIndex + 1, 0, duplicated);
+                                next.splice(optIndex + 1, 0, duplicatedOption);
                                 setDraftOptions(next);
+                                if (appendedQuestions.length > 0) {
+                                  setDraftQuestions((current) => [...current, ...appendedQuestions]);
+                                  const rootCount = duplicatedOption.selectedQuestionIds.length;
+                                  setOptionStatusMessage(
+                                    `Duplicated option with ${rootCount} linked question${rootCount === 1 ? '' : 's'}${appendedQuestions.length > rootCount ? ` (${appendedQuestions.length} total including sub-questions)` : ''}.`,
+                                  );
+                                } else {
+                                  setOptionStatusMessage(
+                                    includeQuestionsOnOptionCopy
+                                      ? 'Option duplicated.'
+                                      : 'Option duplicated without linked questions.',
+                                  );
+                                }
                                 setExpandedOptionIndex(optIndex + 1);
                               }}
                               title="Duplicate option"

@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {
   buildQuestionImageGenerationContext,
   buildQuestionTree,
+  cloneQuestionSubtree,
+  duplicateServiceOptionWithQuestions,
   enforceExclusiveServiceOptionQuestions,
   getPreferredDefaultTriggerValues,
   unlinkDirectDependentsOfQuestion,
@@ -234,3 +236,140 @@ test('buildQuestionImageGenerationContext walks ancestor chain up to top linked 
   assert.equal(ctx.contextImages[1].imageUrl, 'https://firebasestorage.googleapis.com/v0/b/app/o/buzz_cut.jpg');
   assert.equal(ctx.contextImages[2].imageDataUrl, 'data:image/jpeg;base64,WUVTX1BJQw==');
 });
+
+test('cloneQuestionSubtree respects includeDependents toggle and remaps cloned dependency links', () => {
+  const allQuestions = [
+    {
+      draftKey: 'dk_1',
+      id: 'want_dye',
+      type: 'option-specific',
+      prompt: 'Do you want dye?',
+      options: [{ draftKey: 'ok_1', value: 'yes', label: 'Yes' }, { draftKey: 'ok_2', value: 'no', label: 'No' }],
+    },
+    {
+      draftKey: 'dk_2',
+      id: 'dye_color',
+      type: 'dependent',
+      prompt: 'What dye color?',
+      dependencyRule: { dependsOnQuestionId: 'want_dye', dependsOnOptionValue: 'yes', dependsOnOptionValues: ['yes'] },
+      options: [{ draftKey: 'ok_3', value: 'blonde', label: 'Blonde' }],
+    },
+    {
+      draftKey: 'dk_3',
+      id: 'blonde_tone',
+      type: 'dependent',
+      prompt: 'Which blonde tone?',
+      dependencyRule: { dependsOnQuestionId: 'dye_color', dependsOnOptionValue: 'blonde', dependsOnOptionValues: ['blonde'] },
+      options: [{ draftKey: 'ok_4', value: 'ash', label: 'Ash Blonde' }],
+    },
+  ];
+
+  // With dependents OFF: only clones the single root question
+  const singleOnly = cloneQuestionSubtree({
+    sourceQuestion: allQuestions[0],
+    sourceIndex: 0,
+    allQuestions,
+    includeDependents: false,
+    suffixToken: '9999',
+  });
+  assert.equal(singleOnly.clonedQuestions.length, 1);
+  assert.equal(singleOnly.rootClonedQuestion.id, 'want_dye_copy_9999');
+  assert.equal(singleOnly.rootClonedQuestion.prompt, 'Do you want dye? (Copy)');
+  assert.equal(singleOnly.insertIndex, 1);
+
+  // With dependents ON: clones root + full subtree and remaps parent links to cloned IDs
+  const withSubtree = cloneQuestionSubtree({
+    sourceQuestion: allQuestions[0],
+    sourceIndex: 0,
+    allQuestions,
+    includeDependents: true,
+    suffixToken: '8888',
+  });
+  assert.equal(withSubtree.clonedQuestions.length, 3);
+  assert.equal(withSubtree.clonedQuestions[0].id, 'want_dye_copy_8888');
+  assert.equal(withSubtree.clonedQuestions[0].prompt, 'Do you want dye? (Copy)');
+  assert.equal(withSubtree.clonedQuestions[1].id, 'dye_color_copy_8888');
+  assert.equal(withSubtree.clonedQuestions[1].prompt, 'What dye color?');
+  assert.equal(withSubtree.clonedQuestions[1].dependencyRule.dependsOnQuestionId, 'want_dye_copy_8888');
+  assert.equal(withSubtree.clonedQuestions[2].id, 'blonde_tone_copy_8888');
+  assert.equal(withSubtree.clonedQuestions[2].dependencyRule.dependsOnQuestionId, 'dye_color_copy_8888');
+  assert.equal(withSubtree.insertIndex, 3);
+
+  // Cloning a dependent sub-question directly keeps its external parent when cloning without parent
+  const subQuestionCopy = cloneQuestionSubtree({
+    sourceQuestion: allQuestions[1],
+    sourceIndex: 1,
+    allQuestions,
+    includeDependents: true,
+    suffixToken: '7777',
+  });
+  assert.equal(subQuestionCopy.clonedQuestions.length, 2);
+  assert.equal(subQuestionCopy.clonedQuestions[0].dependencyRule.dependsOnQuestionId, 'want_dye');
+  assert.equal(subQuestionCopy.clonedQuestions[1].dependencyRule.dependsOnQuestionId, 'dye_color_copy_7777');
+});
+
+test('duplicateServiceOptionWithQuestions respects includeQuestions toggle and clones linked questions plus dependents', () => {
+  const allQuestions = [
+    {
+      draftKey: 'q1',
+      id: 'want_dye',
+      type: 'option-specific',
+      prompt: 'Do you want dye?',
+      options: [{ draftKey: 'o1', value: 'yes', label: 'Yes' }],
+    },
+    {
+      draftKey: 'q2',
+      id: 'dye_color',
+      type: 'dependent',
+      prompt: 'What dye color?',
+      dependencyRule: { dependsOnQuestionId: 'want_dye', dependsOnOptionValue: 'yes', dependsOnOptionValues: ['yes'] },
+      options: [{ draftKey: 'o2', value: 'blonde', label: 'Blonde' }],
+    },
+  ];
+  const sourceOption = {
+    draftKey: 'opt_dk_1',
+    id: 'buzz_cut',
+    title: 'Buzz Cut',
+    description: 'Clean buzz cut',
+    price: 150,
+    requiresNoOptionSpecificQuestions: false,
+    selectedQuestionIds: ['want_dye'],
+  };
+
+  // With includeQuestions OFF: clears selectedQuestionIds and appends no questions
+  const withoutQuestions = duplicateServiceOptionWithQuestions({
+    sourceOption,
+    allOptions: [sourceOption],
+    allQuestions,
+    includeQuestions: false,
+    suffixToken: '1111',
+  });
+  assert.equal(withoutQuestions.duplicatedOption.id, 'buzz_cut_copy_1111');
+  assert.equal(withoutQuestions.duplicatedOption.title, 'Buzz Cut (Copy)');
+  assert.deepEqual(withoutQuestions.duplicatedOption.selectedQuestionIds, []);
+  assert.equal(withoutQuestions.appendedQuestions.length, 0);
+
+  // With includeQuestions ON: duplicates linked root question and its dependent sub-questions, linking the new IDs
+  const withQuestions = duplicateServiceOptionWithQuestions({
+    sourceOption,
+    allOptions: [sourceOption],
+    allQuestions,
+    includeQuestions: true,
+    suffixToken: '2222',
+  });
+  assert.equal(withQuestions.duplicatedOption.id, 'buzz_cut_copy_2222');
+  assert.deepEqual(withQuestions.duplicatedOption.selectedQuestionIds, ['want_dye_copy_2222']);
+  assert.equal(withQuestions.appendedQuestions.length, 2);
+  assert.equal(withQuestions.appendedQuestions[0].id, 'want_dye_copy_2222');
+  assert.equal(withQuestions.appendedQuestions[1].id, 'dye_color_copy_2222');
+  assert.equal(withQuestions.appendedQuestions[1].dependencyRule.dependsOnQuestionId, 'want_dye_copy_2222');
+
+  // Exclusivity check still preserves both options independently
+  const exclusive = enforceExclusiveServiceOptionQuestions(
+    [sourceOption, withQuestions.duplicatedOption],
+    new Set(['want_dye', 'want_dye_copy_2222']),
+  );
+  assert.deepEqual(exclusive[0].selectedQuestionIds, ['want_dye']);
+  assert.deepEqual(exclusive[1].selectedQuestionIds, ['want_dye_copy_2222']);
+});
+
