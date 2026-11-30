@@ -234,7 +234,7 @@ async function resolveGeoWithRace(coords, timeoutMs = 2400) {
 export function HelperSessionProvider({ user, onNavigate, children }) {
   const [profile, setProfile] = useState(user?.profile || {});
   const [offerings, setOfferings] = useState([]);
-  const [catalog, setCatalog] = useState([]);
+  const [allCatalog, setAllCatalog] = useState([]);
   const [offers, setOffers] = useState([]);
   const [jobHistory, setJobHistory] = useState([]);
   const [activeRequest, setActiveRequest] = useState(null);
@@ -446,7 +446,7 @@ export function HelperSessionProvider({ user, onNavigate, children }) {
       if (nextProfile) setProfile(nextProfile);
     });
     const unsubOfferings = subscribeToHelperOfferings(user.uid, setOfferings);
-    const unsubCatalog = subscribeToServiceCatalog(setCatalog);
+    const unsubCatalog = subscribeToServiceCatalog(setAllCatalog, undefined, { includeUnpublished: true });
     const unsubOffers = subscribeToPendingHelperOffers(user.uid, setOffers);
     const unsubHistory = subscribeToHelperServiceRequests(user.uid, setJobHistory);
     const unsubWallet = subscribeToHelperWallet(user.uid, setLiveWalletState);
@@ -1368,16 +1368,21 @@ export function HelperSessionProvider({ user, onNavigate, children }) {
     return syncMyHelperVerificationStatus();
   }, []);
 
+  const catalog = useMemo(
+    () => allCatalog.filter((entry) => entry.active !== false && entry.approved !== false && entry.published !== false),
+    [allCatalog],
+  );
+
   const evaluation = useMemo(
     () =>
       evaluateHelperOnboarding({
         profile,
         offerings,
-        catalog,
+        catalog: allCatalog,
         clearanceReview,
         activeAgreement,
       }),
-    [activeAgreement, catalog, clearanceReview, offerings, profile],
+    [activeAgreement, allCatalog, clearanceReview, offerings, profile],
   );
   latestEvaluationRef.current = evaluation;
 
@@ -1458,6 +1463,7 @@ export function HelperSessionProvider({ user, onNavigate, children }) {
       profile,
       offerings,
       catalog,
+      allCatalog,
       offers,
       jobHistory,
       activeRequest,
@@ -1514,6 +1520,7 @@ export function HelperSessionProvider({ user, onNavigate, children }) {
       profile,
       offerings,
       catalog,
+      allCatalog,
       offers,
       jobHistory,
       activeRequest,

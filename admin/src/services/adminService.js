@@ -457,3 +457,170 @@ async function loadHelperServiceRows(profiles = []) {
 export function flattenProviderServices(profiles = []) {
   return (Array.isArray(profiles) ? profiles : []).flatMap((profile) => Array.isArray(profile.helperServiceRows) ? profile.helperServiceRows : []);
 }
+
+function normalizeTimestampValue(value) {
+  if (!value) return 0;
+  if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
+  if (typeof value?.toMillis === 'function') return value.toMillis();
+  if (typeof value?.seconds === 'number') return value.seconds * 1000;
+  const parsed = Date.parse(String(value || '').trim());
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+export async function listRecentServiceRequests(maxResults = 150) {
+  const clients = await getFirebaseClients();
+  if (!clients) return [];
+  const { db, firestoreModule } = clients;
+  const { collection, getDocs, limit, orderBy, query } = firestoreModule;
+  const safeLimit = Math.max(10, Math.min(250, Number(maxResults) || 150));
+
+  let snapshot;
+  try {
+    snapshot = await getDocs(
+      query(collection(db, 'serviceRequests'), orderBy('updatedAt', 'desc'), limit(safeLimit)),
+    );
+  } catch {
+    snapshot = await getDocs(query(collection(db, 'serviceRequests'), limit(safeLimit)));
+  }
+
+  return snapshot.docs
+    .map((docSnap) => {
+      const data = docSnap.data() || {};
+      const totalAmount = Number(
+        data.totalAmount
+        ?? data.finalTotal
+        ?? data.quotedTotal
+        ?? data.pricingSnapshot?.total
+        ?? 0,
+      );
+      return {
+        id: docSnap.id,
+        customerId: String(data.customerId || data.customerUid || '').trim(),
+        customerName: String(data.customerName || data.customerDisplayName || '').trim(),
+        helperId: String(data.helperAssignment?.helperId || data.acceptedHelperId || data.helperId || '').trim(),
+        helperName: String(data.helperAssignment?.helperName || data.helperName || '').trim(),
+        serviceId: String(data.selectedPackageId || data.serviceIds?.[0] || data.serviceId || '').trim(),
+        categoryId: String(data.categoryId || '').trim(),
+        serviceName: String(data.serviceName || data.pricingSnapshot?.serviceLabel || data.categoryName || data.categoryId || 'Service request').trim(),
+        selectedOptionTitle: String(data.selectedOptionTitle || data.optionTitle || '').trim(),
+        status: String(data.status || 'unknown').trim().toLowerCase(),
+        paymentStatus: String(data.paymentStatus || '').trim().toLowerCase(),
+        totalAmount: Number.isFinite(totalAmount) ? totalAmount : 0,
+        serviceAddress: String(data.serviceAddress || data.location?.address || '').trim(),
+        createdAtMs: normalizeTimestampValue(data.createdAtMs || data.createdAt),
+        updatedAtMs: normalizeTimestampValue(data.updatedAtMs || data.updatedAt || data.createdAt),
+      };
+    })
+    .sort((left, right) => (right.updatedAtMs || right.createdAtMs) - (left.updatedAtMs || left.createdAtMs));
+}
+
+export async function listHelperWalletSummaries() {
+  const clients = await getFirebaseClients();
+  if (!clients) return new Map();
+  const { db, firestoreModule } = clients;
+  const { collection, getDocs } = firestoreModule;
+  const snapshot = await getDocs(collection(db, 'helperWallets'));
+  const byId = new Map();
+  snapshot.docs.forEach((docSnap) => {
+    const data = docSnap.data() || {};
+    const balanceMinor = Number(data.balanceMinor);
+    const balance = Number.isFinite(balanceMinor)
+      ? Number((balanceMinor / 100).toFixed(2))
+      : Number(data.balance || 0);
+    byId.set(docSnap.id, {
+      helperId: docSnap.id,
+      balance: Number.isFinite(balance) ? balance : 0,
+      balanceMinor: Number.isFinite(balanceMinor) ? balanceMinor : Math.round((Number(data.balance || 0)) * 100),
+      currency: String(data.currency || 'ZAR').trim() || 'ZAR',
+      reconciliationBlocked: data.reconciliationBlocked === true,
+      updatedAtMs: normalizeTimestampValue(data.updatedAtMs || data.updatedAt),
+    });
+  });
+  return byId;
+}
+
+export async function listRatingAccountSummaries() {
+  const clients = await getFirebaseClients();
+  if (!clients) return new Map();
+  const { db, firestoreModule } = clients;
+  const { collection, getDocs } = firestoreModule;
+  const snapshot = await getDocs(collection(db, 'ratingAccounts'));
+  const byId = new Map();
+  snapshot.docs.forEach((docSnap) => {
+    const data = docSnap.data() || {};
+    const overallAverage = Number(data.overallAverage || 0);
+    const overallCount = Number(data.overallCount || 0);
+    byId.set(docSnap.id, {
+      overallAverage: Number.isFinite(overallAverage) ? overallAverage : 0,
+      overallCount: Number.isFinite(overallCount) ? overallCount : 0,
+    });
+  });
+  return byId;
+}
+
+export async function listRewardAccountSummaries() {
+  const clients = await getFirebaseClients();
+  if (!clients) return new Map();
+  const { db, firestoreModule } = clients;
+  const { collection, getDocs } = firestoreModule;
+  const snapshot = await getDocs(collection(db, 'rewardAccounts'));
+  const byId = new Map();
+  snapshot.docs.forEach((docSnap) => {
+    const data = docSnap.data() || {};
+    byId.set(docSnap.id, {
+      pointsBalance: Number(data.pointsBalance ?? data.points ?? 0) || 0,
+      membershipLevel: String(data.membership?.currentLevel || '').trim(),
+      eligibleCompletedPaidBookings: Number(data.eligibleCompletedPaidBookings || 0) || 0,
+      eligibleCompletedPaidJobs: Number(data.eligibleCompletedPaidJobs || 0) || 0,
+    });
+  });
+  return byId;
+}
+
+export async function listSupportTicketSummaries(maxResults = 60) {
+  const clients = await getFirebaseClients();
+  if (!clients) return [];
+  const { db, firestoreModule } = clients;
+  const { collection, getDocs, limit, orderBy, query } = firestoreModule;
+  const safeLimit = Math.max(10, Math.min(100, Number(maxResults) || 60));
+  let snapshot;
+  try {
+    snapshot = await getDocs(
+      query(collection(db, 'supportTickets'), orderBy('updatedAt', 'desc'), limit(safeLimit)),
+    );
+  } catch {
+    snapshot = await getDocs(query(collection(db, 'supportTickets'), limit(safeLimit)));
+  }
+  return snapshot.docs.map((docSnap) => {
+    const data = docSnap.data() || {};
+    return {
+      id: docSnap.id,
+      status: String(data.status || 'open').trim().toLowerCase(),
+      subject: String(data.subject || data.lastMessagePreview || 'Support ticket').trim(),
+      customerName: String(data.customerName || data.phoneNumber || data.identityId || 'Customer').trim(),
+      updatedAtMs: normalizeTimestampValue(data.updatedAtMs || data.updatedAt || data.createdAt),
+    };
+  });
+}
+
+export async function listServiceCatalogSummaries() {
+  const clients = await getFirebaseClients();
+  if (!clients) return { total: 0, active: 0, approved: 0, pendingApproval: 0, optionCount: 0 };
+  const { db, firestoreModule } = clients;
+  const { collection, getDocs } = firestoreModule;
+  const snapshot = await getDocs(collection(db, 'serviceCatalog'));
+  let total = 0;
+  let active = 0;
+  let approved = 0;
+  let pendingApproval = 0;
+  let optionCount = 0;
+  snapshot.docs.forEach((docSnap) => {
+    const data = docSnap.data() || {};
+    total += 1;
+    if (data.active !== false) active += 1;
+    if (data.approved !== false) approved += 1;
+    else pendingApproval += 1;
+    if (Array.isArray(data.options)) optionCount += data.options.length;
+  });
+  return { total, active, approved, pendingApproval, optionCount };
+}

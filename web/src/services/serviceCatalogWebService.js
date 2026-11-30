@@ -138,9 +138,10 @@ export async function askServiceOptionAi({ item, message, history = [] } = {}) {
   return data;
 }
 
-export function subscribeToPicturedServiceOptions(onData, onError) {
+export function subscribeToPicturedServiceOptions(onData, onError, onPublishedIds) {
   if (!firebaseConfigured || !db) {
     onData([]);
+    onPublishedIds?.(new Set());
     return () => {};
   }
 
@@ -152,6 +153,13 @@ export function subscribeToPicturedServiceOptions(onData, onError) {
         id: docSnap.id,
         ...docSnap.data(),
       }));
+      const publishedIds = new Set(
+        entries
+          .filter((entry) => entry && entry.active !== false && entry.approved !== false)
+          .map((entry) => String(entry.id || entry.serviceId || entry.catalogId || '').trim().toLowerCase())
+          .filter(Boolean),
+      );
+      onPublishedIds?.(publishedIds);
       onData(extractPicturedServiceOptions(entries));
     },
     (error) => {
@@ -226,6 +234,19 @@ export async function createFeedBookingLock(item, { timeoutMs = 2500 } = {}) {
       ...(controller ? { signal: controller.signal } : {}),
     });
     const data = await response.json().catch(() => null);
+    const isExplicitUnavailable = data?.code === 'service-unavailable'
+      || (!response.ok && (response.status === 404 || response.status === 400));
+    if (isExplicitUnavailable) {
+      return {
+        locked: false,
+        unavailable: true,
+        code: String(data?.code || 'service-unavailable'),
+        message: String(
+          data?.message || 'This service is currently unpublished and unavailable to book.',
+        ),
+        whatsappUrl: '',
+      };
+    }
     if (!response.ok || !data || data.success === false || !data.whatsappUrl) {
       return { locked: false, whatsappUrl: fallbackUrl };
     }

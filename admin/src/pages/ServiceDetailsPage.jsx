@@ -5,7 +5,7 @@ import { Badge, Card, ConfirmDialog, EmptyState, LoadingState, SectionTitle } fr
 import { getAdminCatalogCategories } from '../constants/serviceCatalog';
 import { getAdminQuestionPreset } from '../constants/serviceQuestionPresets';
 import { getAdminServiceSuggestionMatch, getAdminServiceSuggestionsByCategory } from '../constants/serviceTemplateSuggestions';
-import { generateAdminOptionImage, generateAdminServiceDraft } from '../services/adminAiService';
+import { generateAdminFeedCopy, generateAdminOptionImage, generateAdminServiceDraft } from '../services/adminAiService';
 import { flattenProviderServices, listHelperProfiles } from '../services/adminService';
 import {
   buildServiceCatalogView,
@@ -24,6 +24,7 @@ import {
 } from '../utils/aiImageBranding';
 import { groupRowsByHelper, isPendingServiceOfferingStatus, matchesCatalogItem } from '../utils/moderationView';
 import {
+  buildQuestionFeedCopyContext,
   buildQuestionImageGenerationContext,
   buildQuestionTree,
   cloneQuestionSubtree,
@@ -63,6 +64,8 @@ function createServiceOptionDraft(option = {}, index = 0) {
     id: String(option.id || `option_${index + 1}`).trim(),
     title: String(option.title || option.label || '').trim(),
     description: String(option.description || '').trim(),
+    feedTitle: String(option.feedTitle || '').trim(),
+    feedDescription: String(option.feedDescription || '').trim(),
     imageUrl: String(option.imageUrl || '').trim(),
     price: Number(option.price ?? option.priceAdder ?? 0),
     selectedQuestionIds: Array.isArray(option.selectedQuestionIds) ? option.selectedQuestionIds : [],
@@ -106,6 +109,8 @@ function normalizeServiceOptions(options = [], questions = null) {
       id: String(option.id || slugify(option.title) || `option_${index + 1}`).trim(),
       title: String(option.title || '').trim(),
       description: String(option.description || '').trim(),
+      feedTitle: String(option.feedTitle || '').trim(),
+      feedDescription: String(option.feedDescription || '').trim(),
       imageUrl: String(option.imageUrl || '').trim(),
       price: Number(option.price || 0),
       selectedQuestionIds: (Array.isArray(option.selectedQuestionIds) ? option.selectedQuestionIds : [])
@@ -163,6 +168,8 @@ function createOptionDraft(option = {}, index = 0) {
     draftKey: String(option.draftKey || option.clientId || '').trim() || createDraftKey('option'),
     value,
     label: String(option.label ?? value).trim(),
+    feedTitle: String(option.feedTitle || '').trim(),
+    feedDescription: String(option.feedDescription || '').trim(),
     imageUrl: String(option.imageUrl || option.imageUri || '').trim(),
     priceAdder: Number(option.priceAdder || 0),
     materialAdder: Number(option.materialAdder || 0),
@@ -233,6 +240,8 @@ function normalizeQuestionDrafts(questions = [], required = true) {
           return {
             value: getQuestionOptionSlug(option, optionIndex),
             label: String(option.label || '').trim(),
+            feedTitle: String(option.feedTitle || '').trim(),
+            feedDescription: String(option.feedDescription || '').trim(),
             imageUrl: String(option.imageUrl || '').trim(),
             priceAdder: Number(option.priceAdder || 0),
             materialAdder: Number(option.materialAdder || 0),
@@ -427,7 +436,9 @@ function ServiceOptionEditor({
 }) {
   const [isUploading, setIsUploading] = useState(false);
   const [isGeneratingAi, setIsGeneratingAi] = useState(false);
+  const [isGeneratingCopy, setIsGeneratingCopy] = useState(false);
   const [imageError, setImageError] = useState('');
+  const [copyError, setCopyError] = useState('');
   const [matchSiblingStyle, setMatchSiblingStyle] = useState(true);
   const changed = highlight?.changedFields || new Set();
 
@@ -519,6 +530,52 @@ function ServiceOptionEditor({
     }
   };
 
+  const handleGenerateFeedCopy = async () => {
+    if (!String(option.title || '').trim()) {
+      setCopyError('Enter an option title first so AI can write natural-language reel copy.');
+      return;
+    }
+    setIsGeneratingCopy(true);
+    setCopyError('');
+    try {
+      const flowContext = buildQuestionFeedCopyContext({
+        question: null,
+        allQuestions,
+        serviceOption: option,
+      });
+      const optionKey = String(option.draftKey || option.id || 'service_option').trim();
+      const result = await generateAdminFeedCopy({
+        targetType: 'service_option',
+        serviceContext,
+        serviceOptionContext: flowContext.serviceOption,
+        dependencyChain: [],
+        precedingQuestions: flowContext.precedingQuestions,
+        targetQuestion: null,
+        targetOptions: [
+          {
+            optionKey,
+            value: option.id || optionKey,
+            label: option.title,
+            description: option.description,
+            priceAdder: Number(option.price || 0),
+          },
+        ],
+      });
+      const generated = result.items?.[0];
+      if (generated) {
+        onChange({
+          ...option,
+          feedTitle: generated.feedTitle,
+          feedDescription: generated.feedDescription,
+        });
+      }
+    } catch (err) {
+      setCopyError(err?.message || 'Unable to generate reel copy right now.');
+    } finally {
+      setIsGeneratingCopy(false);
+    }
+  };
+
   const toggleQuestionId = (questionId) => {
     const cleanQid = String(questionId || '').trim();
     if (!cleanQid) return;
@@ -587,6 +644,52 @@ function ServiceOptionEditor({
           }`}
         />
       </label>
+
+      <div className="min-w-0 rounded-[20px] border border-white/10 bg-ink-950/35 p-3 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <p className="text-xs font-bold uppercase tracking-[0.18em] text-ink-300">Reels feed copy (Optional · Natural language)</p>
+            <p className="mt-0.5 text-xs text-ink-300">Shown on the public Reels card when this option has no extra variation choices.</p>
+          </div>
+          <button
+            type="button"
+            onClick={handleGenerateFeedCopy}
+            disabled={isGeneratingCopy || isGeneratingAi || isUploading}
+            className="inline-flex items-center gap-2 rounded-xl border border-brand/40 bg-brand/20 px-3 py-2 text-xs font-bold text-white transition hover:bg-brand/30 disabled:opacity-60"
+          >
+            {isGeneratingCopy ? (
+              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+            ) : (
+              <Sparkles className="h-3.5 w-3.5 shrink-0 text-brand-soft" />
+            )}
+            <span>{isGeneratingCopy ? 'Generating copy...' : 'Generate reel copy'}</span>
+          </button>
+        </div>
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+          <label className="block min-w-0 space-y-1.5">
+            <span className="text-[11px] font-bold uppercase tracking-[0.16em] text-ink-300">Reel title</span>
+            <input
+              value={option.feedTitle || ''}
+              onChange={(event) => onChange({ ...option, feedTitle: event.target.value })}
+              placeholder="e.g. Classic Brush Cut"
+              className="w-full min-w-0 rounded-2xl border border-white/10 bg-ink-950/60 px-3.5 py-2.5 text-sm text-white outline-none"
+            />
+          </label>
+          <label className="block min-w-0 space-y-1.5">
+            <span className="text-[11px] font-bold uppercase tracking-[0.16em] text-ink-300">Reel description</span>
+            <textarea
+              value={option.feedDescription || ''}
+              onChange={(event) => onChange({ ...option, feedDescription: event.target.value })}
+              rows={2}
+              placeholder="e.g. A crisp, even brush cut shaped cleanly at your place."
+              className="w-full min-w-0 rounded-2xl border border-white/10 bg-ink-950/60 px-3.5 py-2 text-sm text-white outline-none"
+            />
+          </label>
+        </div>
+        {copyError ? (
+          <p className="text-xs font-bold text-rose-300">{copyError}</p>
+        ) : null}
+      </div>
 
       <div className="min-w-0 space-y-2">
         <div className="flex flex-wrap items-center gap-2">
@@ -845,13 +948,16 @@ function QuestionOptionEditor({
   storageScope = 'question_option',
   aiStatus = '',
   isBatchGenerating = false,
+  isBatchCopyGenerating = false,
   onChange,
   onPreviewImage,
   onRemove,
 }) {
   const [isUploading, setIsUploading] = useState(false);
   const [isGeneratingAi, setIsGeneratingAi] = useState(false);
+  const [isGeneratingCopy, setIsGeneratingCopy] = useState(false);
   const [uploadError, setUploadError] = useState('');
+  const [copyError, setCopyError] = useState('');
 
   const referenceSiblingUrl = useMemo(() => {
     if (consistencyMode !== 'consistent') return '';
@@ -943,9 +1049,65 @@ function QuestionOptionEditor({
     }
   };
 
+  const handleGenerateFeedCopy = async () => {
+    if (!String(option.label || '').trim()) {
+      setCopyError('Enter an option label before generating reel copy.');
+      return;
+    }
+    if (!String(question?.prompt || '').trim()) {
+      setCopyError('Enter the question prompt above before generating reel copy.');
+      return;
+    }
+    setIsGeneratingCopy(true);
+    setCopyError('');
+    try {
+      const flowContext = buildQuestionFeedCopyContext({
+        question,
+        allQuestions: allQuestions.length ? allQuestions : [question],
+        serviceOptions,
+      });
+      const optionKey = String(option.draftKey || option.value || option.label).trim();
+      const result = await generateAdminFeedCopy({
+        targetType: 'question_option_single',
+        serviceContext,
+        serviceOptionContext: flowContext.serviceOption,
+        dependencyChain: flowContext.dependencyChain,
+        precedingQuestions: flowContext.precedingQuestions,
+        targetQuestion: {
+          id: question?.id || '',
+          prompt: question?.prompt || '',
+          type: question?.type || 'option-specific',
+          answerType: question?.answerType || 'enum',
+        },
+        targetOptions: [
+          {
+            optionKey,
+            value: option.value || slugify(option.label),
+            label: option.label,
+            pricingType: option.pricingType || 'adder',
+            priceAdder: Number(option.priceAdder || 0),
+            factor: Number(option.factor ?? 1),
+          },
+        ],
+      });
+      const generated = result.items?.[0];
+      if (generated) {
+        onChange({
+          ...option,
+          feedTitle: generated.feedTitle,
+          feedDescription: generated.feedDescription,
+        });
+      }
+    } catch (error) {
+      setCopyError(error?.message || 'Unable to generate reel copy right now.');
+    } finally {
+      setIsGeneratingCopy(false);
+    }
+  };
+
   const isMultiplier = option.pricingType === 'multiplier';
   const hasUnsavedAiPreview = isDataUrlImage(option.imageUrl);
-  const busy = isUploading || isGeneratingAi || isBatchGenerating;
+  const busy = isUploading || isGeneratingAi || isBatchGenerating || isGeneratingCopy || isBatchCopyGenerating;
 
   return (
     <div className={`rounded-2xl border p-3 space-y-3 ${
@@ -1092,6 +1254,43 @@ function QuestionOptionEditor({
         </div>
         {uploadError ? (
           <p className="w-full text-xs font-bold text-red-300">{uploadError}</p>
+        ) : null}
+      </div>
+
+      <div className="rounded-xl border border-white/10 bg-ink-950/35 p-2.5 space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-[11px] font-bold uppercase tracking-[0.16em] text-ink-300">Reels feed copy</span>
+          <button
+            type="button"
+            onClick={handleGenerateFeedCopy}
+            disabled={busy}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-brand/40 bg-brand/20 px-2.5 py-1.5 text-xs font-bold text-white transition hover:bg-brand/30 disabled:opacity-60"
+          >
+            {isGeneratingCopy || isBatchCopyGenerating ? (
+              <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
+            ) : (
+              <Sparkles className="h-3 w-3 shrink-0 text-brand-soft" />
+            )}
+            <span>{isGeneratingCopy ? 'Generating...' : 'Generate reel copy'}</span>
+          </button>
+        </div>
+        <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+          <input
+            value={option.feedTitle || ''}
+            onChange={(event) => onChange({ ...option, feedTitle: event.target.value })}
+            placeholder="Natural reel title (e.g. Black-Dyed Brush Cut)"
+            className="w-full rounded-xl border border-white/10 bg-ink-950/55 px-3 py-2 text-xs text-white outline-none"
+          />
+          <textarea
+            value={option.feedDescription || ''}
+            onChange={(event) => onChange({ ...option, feedDescription: event.target.value })}
+            rows={2}
+            placeholder="Natural reel description (e.g. A brush cut with rich black dye.)"
+            className="w-full rounded-xl border border-white/10 bg-ink-950/55 px-3 py-2 text-xs text-white outline-none"
+          />
+        </div>
+        {copyError ? (
+          <p className="text-xs font-bold text-rose-300">{copyError}</p>
         ) : null}
       </div>
     </div>
@@ -1250,6 +1449,7 @@ function QuestionEditor({
   const [questionStatusMessage, setQuestionStatusMessage] = useState('');
   const [consistencyModeByQuestion, setConsistencyModeByQuestion] = useState({});
   const [batchImageStateByQuestion, setBatchImageStateByQuestion] = useState({});
+  const [batchCopyStateByQuestion, setBatchCopyStateByQuestion] = useState({});
   const allSourceQuestions = allQuestions.length ? allQuestions : questions;
   const questionTree = useMemo(() => buildQuestionTree(questions), [questions]);
 
@@ -1377,6 +1577,98 @@ function QuestionEditor({
       setProgress(`Generated ${completedCount} picture${completedCount === 1 ? '' : 's'} (unsaved previews).`, '', false);
     } catch (error) {
       setProgress('', error?.message || 'Failed to generate all option pictures.', false);
+    }
+  };
+
+  const handleGenerateAllFeedCopy = async (question) => {
+    const qKey = question.draftKey || question.id;
+    const labeledEntries = (Array.isArray(question.options) ? question.options : [])
+      .map((opt, idx) => ({ opt, idx }))
+      .filter(({ opt }) => String(opt?.label || '').trim());
+
+    if (!String(question?.prompt || '').trim()) {
+      setBatchCopyStateByQuestion((prev) => ({
+        ...prev,
+        [qKey]: { busy: false, progress: '', error: 'Enter a question prompt before generating reel copy.' },
+      }));
+      return;
+    }
+
+    if (!labeledEntries.length) {
+      setBatchCopyStateByQuestion((prev) => ({
+        ...prev,
+        [qKey]: { busy: false, progress: '', error: 'Add at least one option label before generating reel copy.' },
+      }));
+      return;
+    }
+
+    const setCopyState = (progressText, errorText = '', busy = true) => {
+      setBatchCopyStateByQuestion((prev) => ({
+        ...prev,
+        [qKey]: { busy, progress: progressText, error: errorText },
+      }));
+    };
+
+    setCopyState(`Generating reel copy for ${labeledEntries.length} option${labeledEntries.length === 1 ? '' : 's'}...`);
+    try {
+      const flowContext = buildQuestionFeedCopyContext({
+        question,
+        allQuestions: allSourceQuestions,
+        serviceOptions,
+      });
+
+      const targetOptions = labeledEntries.map(({ opt, idx }) => ({
+        optionKey: String(opt.draftKey || opt.value || `idx_${idx}`).trim(),
+        value: opt.value || getQuestionOptionSlug(opt, idx),
+        label: opt.label,
+        pricingType: opt.pricingType || 'adder',
+        priceAdder: Number(opt.priceAdder || 0),
+        factor: Number(opt.factor ?? 1),
+      }));
+
+      const result = await generateAdminFeedCopy({
+        targetType: 'question_option_batch',
+        serviceContext,
+        serviceOptionContext: flowContext.serviceOption,
+        dependencyChain: flowContext.dependencyChain,
+        precedingQuestions: flowContext.precedingQuestions,
+        targetQuestion: {
+          id: question.id || '',
+          prompt: question.prompt || '',
+          type: question.type || 'option-specific',
+          answerType: question.answerType || 'enum',
+        },
+        targetOptions,
+      });
+
+      const copyByKey = new Map(
+        (result.items || []).map((item) => [String(item.optionKey || '').trim(), item]),
+      );
+
+      if (typeof onUpdateQuestionByKey === 'function') {
+        onUpdateQuestionByKey(question.draftKey, (latestQuestion) => ({
+          ...latestQuestion,
+          options: (Array.isArray(latestQuestion.options) ? latestQuestion.options : []).map((item, idx) => {
+            const key = String(item.draftKey || item.value || `idx_${idx}`).trim();
+            const match = copyByKey.get(key);
+            return match
+              ? {
+                  ...item,
+                  feedTitle: match.feedTitle,
+                  feedDescription: match.feedDescription,
+                }
+              : item;
+          }),
+        }));
+      }
+
+      setCopyState(
+        `Generated natural-language reel copy for ${result.items.length} option${result.items.length === 1 ? '' : 's'} (unsaved).`,
+        '',
+        false,
+      );
+    } catch (error) {
+      setCopyState('', error?.message || 'Failed to generate reel copy for all options.', false);
     }
   };
 
@@ -1614,6 +1906,7 @@ function QuestionEditor({
             const qKey = question.draftKey || question.id;
             const consistencyMode = consistencyModeByQuestion[qKey] === 'unique' ? 'unique' : 'consistent';
             const batchState = batchImageStateByQuestion[qKey] || { busy: false, progress: '', error: '' };
+            const batchCopyState = batchCopyStateByQuestion[qKey] || { busy: false, progress: '', error: '' };
             const subtaskCountLabel = `${directChildCount} sub-question${directChildCount === 1 ? '' : 's'}`;
 
             return (
@@ -2057,7 +2350,7 @@ function QuestionEditor({
                                   </select>
                                   <button
                                     type="button"
-                                    disabled={batchState.busy || isMutating}
+                                    disabled={batchState.busy || batchCopyState.busy || isMutating}
                                     onClick={() => handleGenerateAllPictures(question)}
                                     className="inline-flex items-center gap-2 rounded-2xl border border-brand/40 bg-brand/20 px-4 py-2 text-sm font-bold text-white transition hover:bg-brand/30 disabled:opacity-60"
                                   >
@@ -2068,11 +2361,24 @@ function QuestionEditor({
                                     )}
                                     {batchState.busy ? 'Generating pictures...' : 'Generate pictures for all options'}
                                   </button>
+                                  <button
+                                    type="button"
+                                    disabled={batchCopyState.busy || batchState.busy || isMutating}
+                                    onClick={() => handleGenerateAllFeedCopy(question)}
+                                    className="inline-flex items-center gap-2 rounded-2xl border border-white/15 bg-white/10 px-4 py-2 text-sm font-bold text-white transition hover:bg-white/15 disabled:opacity-60"
+                                  >
+                                    {batchCopyState.busy ? (
+                                      <Loader2 className="h-4 w-4 animate-spin" />
+                                    ) : (
+                                      <Sparkles className="h-4 w-4 text-brand-soft" />
+                                    )}
+                                    {batchCopyState.busy ? 'Generating reel copy...' : 'Generate reel copy for all options'}
+                                  </button>
                                 </>
                               ) : null}
                               <button
                                 type="button"
-                                disabled={batchState.busy}
+                                disabled={batchState.busy || batchCopyState.busy}
                                 onClick={() => updateQuestion(index, {
                                   ...question,
                                   options: [...question.options, createOptionDraft({}, question.options.length)],
@@ -2090,6 +2396,12 @@ function QuestionEditor({
                           {batchState.error ? (
                             <p className="text-xs font-bold text-rose-300">{batchState.error}</p>
                           ) : null}
+                          {batchCopyState.progress ? (
+                            <p className="text-xs font-bold text-emerald-300">{batchCopyState.progress}</p>
+                          ) : null}
+                          {batchCopyState.error ? (
+                            <p className="text-xs font-bold text-rose-300">{batchCopyState.error}</p>
+                          ) : null}
                           {question.options.length ? question.options.map((option, optionIndex) => {
                             const subKey = String(option?.draftKey || getQuestionOptionSlug(option, optionIndex));
                             const subAiStatus = qHighlight?.subOptionHighlights?.get(subKey) || '';
@@ -2106,6 +2418,7 @@ function QuestionEditor({
                                 storageScope={storageScope}
                                 aiStatus={subAiStatus}
                                 isBatchGenerating={batchState.busy}
+                                isBatchCopyGenerating={batchCopyState.busy}
                                 onPreviewImage={onPreviewImage}
                                 onChange={(nextOption) => updateQuestion(index, {
                                   ...question,
@@ -2645,25 +2958,43 @@ export default function ServiceDetailsPage() {
       setAiUndoStack((prev) => [...prev, snapshot]);
       setAiBaselineSnapshot((prevBaseline) => prevBaseline || snapshot);
 
-      // Preserve uploaded images for matching service options and question options
+      // Preserve uploaded images and custom feed copy for matching service options and question options
       const existingServiceOptImages = new Map();
+      const existingServiceOptCopy = new Map();
       draftOptions.forEach((opt) => {
         const uri = String(opt?.imageUrl || '').trim();
-        if (!uri) return;
-        if (opt.id) existingServiceOptImages.set(String(opt.id).toLowerCase(), uri);
-        if (opt.title) existingServiceOptImages.set(slugify(opt.title), uri);
+        const feedTitle = String(opt?.feedTitle || '').trim();
+        const feedDescription = String(opt?.feedDescription || '').trim();
+        if (uri) {
+          if (opt.id) existingServiceOptImages.set(String(opt.id).toLowerCase(), uri);
+          if (opt.title) existingServiceOptImages.set(slugify(opt.title), uri);
+        }
+        if (feedTitle || feedDescription) {
+          const copy = { feedTitle, feedDescription };
+          if (opt.id) existingServiceOptCopy.set(String(opt.id).toLowerCase(), copy);
+          if (opt.title) existingServiceOptCopy.set(slugify(opt.title), copy);
+        }
       });
 
       const existingQuestionOptImages = new Map();
+      const existingQuestionOptCopy = new Map();
       draftQuestions.forEach((question) => {
         const qId = slugify(question?.id || '');
         const qPromptSlug = slugify(question?.prompt || '');
         (Array.isArray(question?.options) ? question.options : []).forEach((opt, optIdx) => {
           const uri = String(opt?.imageUrl || '').trim();
-          if (!uri) return;
+          const feedTitle = String(opt?.feedTitle || '').trim();
+          const feedDescription = String(opt?.feedDescription || '').trim();
           const optSlug = getQuestionOptionSlug(opt, optIdx);
-          if (qId && optSlug) existingQuestionOptImages.set(`${qId}::${optSlug}`, uri);
-          if (qPromptSlug && optSlug) existingQuestionOptImages.set(`${qPromptSlug}::${optSlug}`, uri);
+          if (uri) {
+            if (qId && optSlug) existingQuestionOptImages.set(`${qId}::${optSlug}`, uri);
+            if (qPromptSlug && optSlug) existingQuestionOptImages.set(`${qPromptSlug}::${optSlug}`, uri);
+          }
+          if (feedTitle || feedDescription) {
+            const copy = { feedTitle, feedDescription };
+            if (qId && optSlug) existingQuestionOptCopy.set(`${qId}::${optSlug}`, copy);
+            if (qPromptSlug && optSlug) existingQuestionOptCopy.set(`${qPromptSlug}::${optSlug}`, copy);
+          }
         });
       });
 
@@ -2675,9 +3006,14 @@ export default function ServiceDetailsPage() {
           const preservedImage = existingQuestionOptImages.get(`${qId}::${optSlug}`)
             || existingQuestionOptImages.get(`${qPromptSlug}::${optSlug}`)
             || '';
+          const preservedCopy = existingQuestionOptCopy.get(`${qId}::${optSlug}`)
+            || existingQuestionOptCopy.get(`${qPromptSlug}::${optSlug}`)
+            || null;
           return {
             ...opt,
             imageUrl: String(opt?.imageUrl || preservedImage || '').trim(),
+            feedTitle: String(opt?.feedTitle || preservedCopy?.feedTitle || '').trim(),
+            feedDescription: String(opt?.feedDescription || preservedCopy?.feedDescription || '').trim(),
           };
         });
         return createQuestionDraft({ ...question, options: nextOptions }, idx, true);
@@ -2722,7 +3058,15 @@ export default function ServiceDetailsPage() {
             const matchedImage = existingServiceOptImages.get(String(opt.id || '').toLowerCase())
               || existingServiceOptImages.get(slugify(opt.title || ''))
               || '';
-            return createServiceOptionDraft({ ...opt, imageUrl: matchedImage }, idx);
+            const matchedCopy = existingServiceOptCopy.get(String(opt.id || '').toLowerCase())
+              || existingServiceOptCopy.get(slugify(opt.title || ''))
+              || null;
+            return createServiceOptionDraft({
+              ...opt,
+              imageUrl: matchedImage,
+              feedTitle: opt.feedTitle || matchedCopy?.feedTitle || '',
+              feedDescription: opt.feedDescription || matchedCopy?.feedDescription || '',
+            }, idx);
           }),
           allowedAiOptionSpecificIds,
         ),
@@ -2757,11 +3101,12 @@ export default function ServiceDetailsPage() {
   const serviceAiContext = useMemo(() => ({
     serviceId: draftServiceId || selectedService?.id || '',
     label: draftLabel || selectedService?.label || '',
+    promptLabel: draftPromptLabel || selectedService?.promptLabel || '',
     categoryId: draftCategoryId,
     categoryName: selectedCategory?.name || selectedService?.categoryName || '',
     description: draftDescription || '',
     optionTitles: draftOptions.map((opt) => String(opt?.title || '').trim()).filter(Boolean),
-  }), [draftCategoryId, draftDescription, draftLabel, draftOptions, draftServiceId, selectedCategory?.name, selectedService?.categoryName, selectedService?.id, selectedService?.label]);
+  }), [draftCategoryId, draftDescription, draftLabel, draftOptions, draftPromptLabel, draftServiceId, selectedCategory?.name, selectedService?.categoryName, selectedService?.id, selectedService?.label, selectedService?.promptLabel]);
 
   const stripDependentQuestionFromServiceOptions = (dependentQuestionId) => {
     const cleanId = String(dependentQuestionId || '').trim();

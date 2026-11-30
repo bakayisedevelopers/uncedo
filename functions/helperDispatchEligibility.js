@@ -85,11 +85,16 @@ function buildHelperDispatchServiceIds(helperOfferings = [], catalogIndex = null
   const expandedServiceIds = new Set();
   const approvedOptionKeys = new Set();
 
+  const hasStrictCatalog = catalogIndex?.byId instanceof Map;
+
   getApprovedActiveHelperServiceOfferings(helperOfferings).forEach((offering) => {
     const serviceToken = normalizeDispatchToken(offering.serviceId);
     const categoryToken = normalizeDispatchToken(offering.categoryId);
     const optionToken = normalizeDispatchToken(offering.optionId || '');
-    const catalogEntry = catalogIndex?.byId?.get(serviceToken) || null;
+    const catalogEntry = hasStrictCatalog ? (catalogIndex.byId.get(serviceToken) || null) : null;
+    if (hasStrictCatalog && (!catalogEntry || catalogEntry.active === false || catalogEntry.approved === false)) {
+      return;
+    }
     const catalogCategoryToken = normalizeDispatchToken(catalogEntry?.categoryId || categoryToken);
     const catalogOptions = Array.isArray(catalogEntry?.options) ? catalogEntry.options : [];
     const hasConfiguredOptions = catalogOptions.length > 0;
@@ -175,7 +180,11 @@ function helperServiceOfferingMatchesRequest(
   if (!categoryToken) return false;
 
   const serviceToken = normalizeDispatchToken(offering.serviceId);
-  const catalogEntry = catalogIndex?.byId?.get(serviceToken) || null;
+  const hasStrictCatalog = catalogIndex?.byId instanceof Map;
+  const catalogEntry = hasStrictCatalog ? (catalogIndex.byId.get(serviceToken) || null) : null;
+  if (hasStrictCatalog && (!catalogEntry || catalogEntry.active === false || catalogEntry.approved === false)) {
+    return false;
+  }
   const effectiveCategoryToken = normalizeDispatchToken(catalogEntry?.categoryId || offering.categoryId);
   if (effectiveCategoryToken !== categoryToken) return false;
 

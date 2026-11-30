@@ -45,7 +45,7 @@ export function OnboardingPage({
   const [agreementToken] = useState(() => parseAgreementTokenHash());
   const [profile, setProfile] = useState(user?.profile || {});
   const [offerings, setOfferings] = useState([]);
-  const [catalog, setCatalog] = useState([]);
+  const [allCatalog, setAllCatalog] = useState([]);
   const [clearanceReview, setClearanceReview] = useState(null);
   const [activeAgreement, setActiveAgreement] = useState(null);
   const [loadingInitial, setLoadingInitial] = useState(true);
@@ -69,7 +69,7 @@ export function OnboardingPage({
       if (nextProfile) setProfile(nextProfile);
     });
     const unsubOfferings = subscribeToHelperOfferings(user.uid, setOfferings);
-    const unsubCatalog = subscribeToServiceCatalog(setCatalog);
+    const unsubCatalog = subscribeToServiceCatalog(setAllCatalog, undefined, { includeUnpublished: true });
     const unsubClearance = subscribeToHelperPoliceClearanceReview(user.uid, (reviewData) => {
       if (reviewData) setClearanceReview(reviewData);
       setLoadingInitial(false);
@@ -88,16 +88,21 @@ export function OnboardingPage({
     };
   }, [user.uid]);
 
+  const catalog = useMemo(
+    () => allCatalog.filter((entry) => entry.active !== false && entry.approved !== false && entry.published !== false),
+    [allCatalog],
+  );
+
   const evaluation = useMemo(
     () =>
       evaluateHelperOnboarding({
         profile,
         offerings,
-        catalog,
+        catalog: allCatalog,
         clearanceReview,
         activeAgreement,
       }),
-    [activeAgreement, catalog, clearanceReview, offerings, profile],
+    [activeAgreement, allCatalog, clearanceReview, offerings, profile],
   );
 
   useEffect(() => {
@@ -312,6 +317,7 @@ export function OnboardingPage({
               <StepServicesPortfolio
                 user={user}
                 catalog={catalog}
+                allCatalog={allCatalog}
                 offerings={offerings}
                 onCompleteNext={handleNext}
               />

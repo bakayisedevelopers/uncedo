@@ -24,6 +24,8 @@ export default function HomeReelsPage() {
   const [feedVersion, setFeedVersion] = useState(0);
   const [activeSearchQuery, setActiveSearchQuery] = useState('');
   const [statusBanner, setStatusBanner] = useState('');
+  const [publishedServiceIds, setPublishedServiceIds] = useState(null);
+  const [blockedServiceIds, setBlockedServiceIds] = useState(() => new Set());
 
   const initializedFeedRef = useRef(false);
   const statusTimerRef = useRef(0);
@@ -83,6 +85,10 @@ export default function HomeReelsPage() {
         latestFallbackError = err?.message || 'Unable to load services right now.';
         syncFromSources();
       },
+      (ids) => {
+        if (!active) return;
+        setPublishedServiceIds(ids);
+      },
     );
 
     return () => {
@@ -96,8 +102,17 @@ export default function HomeReelsPage() {
   }, []);
 
   const validOptions = useMemo(
-    () => options.filter((item) => !brokenImageIds.has(item.id)),
-    [brokenImageIds, options],
+    () =>
+      options.filter((item) => {
+        if (brokenImageIds.has(item.id)) return false;
+        const serviceKey = String(item?.serviceId || '').trim().toLowerCase();
+        if (serviceKey && blockedServiceIds.has(serviceKey)) return false;
+        if (publishedServiceIds instanceof Set && serviceKey && !publishedServiceIds.has(serviceKey)) {
+          return false;
+        }
+        return true;
+      }),
+    [blockedServiceIds, brokenImageIds, options, publishedServiceIds],
   );
 
   // Sync catalog updates without jolting active order once initialized
@@ -265,6 +280,28 @@ export default function HomeReelsPage() {
     [searchParams, syncServiceParam],
   );
 
+  const handleServiceUnavailable = useCallback(
+    (item, message) => {
+      const targetServiceId = String(item?.serviceId || '').trim().toLowerCase();
+      if (targetServiceId) {
+        setBlockedServiceIds((prev) => {
+          if (prev.has(targetServiceId)) return prev;
+          const next = new Set(prev);
+          next.add(targetServiceId);
+          return next;
+        });
+        setOptions((prev) =>
+          prev.filter((entry) => String(entry?.serviceId || '').trim().toLowerCase() !== targetServiceId),
+        );
+      }
+      showBanner(
+        message
+          || `${item?.parentServiceLabel || item?.title || 'This service'} is currently unpublished and no longer available.`,
+      );
+    },
+    [showBanner],
+  );
+
   if (loading) {
     return (
       <div className="fixed inset-0 z-30 flex items-center justify-center bg-zinc-950 text-white md:p-4">
@@ -335,6 +372,7 @@ export default function HomeReelsPage() {
       onActiveItemChange={handleActiveItemChange}
       onRefreshFeed={handleRefreshFeed}
       onApplySearch={handleApplySearch}
+      onServiceUnavailable={handleServiceUnavailable}
     />
   );
 }

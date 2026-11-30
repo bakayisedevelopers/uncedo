@@ -212,3 +212,33 @@ test('buildVerifiedWhatsAppServiceCarousel skips 404/non-image/oversized URLs an
   assert.equal(nullWhenPlaceholderBroken, null);
 });
 
+test('unpublished services (active: false or approved: false) are excluded from WhatsApp service lists and carousels', async () => {
+  const {
+    buildVerifiedWhatsAppServiceCarousel,
+    buildWhatsAppServiceCarousel,
+  } = require('./servicePresentation');
+  const mixedServices = [
+    { id: 'barber', label: 'Barber', active: true, approved: true, images: [{ uri: 'https://example.com/barber.jpg' }] },
+    { id: 'braids', label: 'Braids', active: false, approved: true, images: [{ uri: 'https://example.com/braids.jpg' }] },
+    { id: 'laundry', label: 'Laundry', active: true, approved: false, images: [{ uri: 'https://example.com/laundry.jpg' }] },
+    { id: 'cleaning', label: 'Cleaning', active: true, approved: true, images: [{ uri: 'https://example.com/cleaning.jpg' }] },
+  ];
+
+  const listText = formatWhatsAppServiceList(mixedServices);
+  assert.match(listText, /Barber/);
+  assert.match(listText, /Cleaning/);
+  assert.doesNotMatch(listText, /Braids|Laundry/);
+
+  const carousel = buildWhatsAppServiceCarousel(mixedServices);
+  assert.equal(carousel.action.cards.length, 2);
+  assert.deepEqual(
+    carousel.action.cards.map((card) => card.action.buttons[0].quick_reply.id),
+    ['wa_book_svc_barber', 'wa_book_svc_cleaning'],
+  );
+
+  const verifiedCarousel = await buildVerifiedWhatsAppServiceCarousel(mixedServices, {
+    fetchImpl: async () => ({ ok: true, status: 200, headers: new Headers({ 'content-type': 'image/png', 'content-length': '2048' }) }),
+  });
+  assert.equal(verifiedCarousel.action.cards.length, 2);
+});
+

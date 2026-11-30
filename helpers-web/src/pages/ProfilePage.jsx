@@ -85,6 +85,7 @@ export function ProfilePage({ onNavigate, pwa }) {
     user,
     profile,
     catalog,
+    allCatalog,
     offerings,
     evaluation,
     walletSnapshot,
@@ -101,17 +102,19 @@ export function ProfilePage({ onNavigate, pwa }) {
     refreshCurrentLocation,
   } = useHelperSession();
 
+  const resolvedCatalogForApproved = Array.isArray(allCatalog) && allCatalog.length > 0 ? allCatalog : catalog;
+
   const approvedMasteryItems = useMemo(
     () =>
       buildHelperApprovedMasteryList({
         offerings,
-        catalog,
+        catalog: resolvedCatalogForApproved,
         serviceOptionMasteryMap,
         serviceMasteryMap,
         optionRatingMap: serviceOptionRatingMap,
         serviceRatingMap,
       }),
-    [catalog, offerings, serviceOptionMasteryMap, serviceMasteryMap, serviceOptionRatingMap, serviceRatingMap],
+    [offerings, resolvedCatalogForApproved, serviceOptionMasteryMap, serviceMasteryMap, serviceOptionRatingMap, serviceRatingMap],
   );
   const membershipLevel = String(rewardAccount?.membership?.currentLevel || 'neighbour').trim().toLowerCase();
 
@@ -357,36 +360,50 @@ export function ProfilePage({ onNavigate, pwa }) {
 
         {approvedMasteryItems.length > 0 ? (
           <div className="divide-y divide-border/70 border-t border-border/70">
-            {approvedMasteryItems.slice(0, 4).map((item) => (
-              <button
-                key={item.offeringId}
-                type="button"
-                onClick={() => onNavigate('/services')}
-                className="w-full py-2.5 flex items-center justify-between gap-3 text-left hover:bg-well/35 transition-colors"
-              >
-                <div className="min-w-0">
-                  <div className="text-sm font-semibold text-ink-900 truncate">
-                    {item.optionTitle || item.serviceName}
+            {approvedMasteryItems.slice(0, 4).map((item) => {
+              const isPublished = item.isPublished !== false;
+              return (
+                <button
+                  key={item.offeringId}
+                  type="button"
+                  onClick={() => onNavigate('/services')}
+                  className="w-full py-2.5 flex items-center justify-between gap-3 text-left hover:bg-well/35 transition-colors"
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-semibold text-ink-900 truncate">
+                        {item.optionTitle || item.serviceName}
+                      </span>
+                      <span
+                        className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                          isPublished
+                            ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                            : 'border-amber-200 bg-amber-50 text-amber-800'
+                        }`}
+                      >
+                        {isPublished ? 'Published' : 'Unpublished'}
+                      </span>
+                    </div>
+                    <div className="text-xs text-ink-500 flex flex-wrap items-center gap-x-1.5 tabular-nums-mono">
+                      {item.optionTitle && (
+                        <>
+                          <span>{item.serviceName}</span>
+                          <span aria-hidden="true">·</span>
+                        </>
+                      )}
+                      <span>{item.mastery.eligibleCompletedJobCount} paid jobs</span>
+                      {item.mastery.averageRating > 0 && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>{item.mastery.averageRating.toFixed(1)}★</span>
+                        </>
+                      )}
+                    </div>
                   </div>
-                  <div className="text-xs text-ink-500 flex flex-wrap items-center gap-x-1.5 tabular-nums-mono">
-                    {item.optionTitle && (
-                      <>
-                        <span>{item.serviceName}</span>
-                        <span aria-hidden="true">·</span>
-                      </>
-                    )}
-                    <span>{item.mastery.eligibleCompletedJobCount} paid jobs</span>
-                    {item.mastery.averageRating > 0 && (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <span>{item.mastery.averageRating.toFixed(1)}★</span>
-                      </>
-                    )}
-                  </div>
-                </div>
-                <MasteryBadge level={item.mastery.level} size="sm" />
-              </button>
-            ))}
+                  <MasteryBadge level={item.mastery.level} size="sm" />
+                </button>
+              );
+            })}
           </div>
         ) : (
           <p className="text-xs text-ink-500 pt-2 border-t border-border/70">

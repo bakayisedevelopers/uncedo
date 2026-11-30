@@ -99,3 +99,54 @@ test('groups submitted offerings under parent service with accurate approved/pen
   assert.equal(grouped[1].approvedCount, 1);
   assert.equal(grouped[2].declinedCount, 1);
 });
+
+test('excludes unpublished catalog entries from available services to apply for', () => {
+  const catalogWithUnpublished = [
+    sampleCatalog[0],
+    { ...sampleCatalog[1], active: false, approved: true, published: false },
+    { ...sampleCatalog[2], active: true, approved: false, published: false },
+  ];
+
+  const available = getAvailableCatalogEntries(catalogWithUnpublished, []);
+  assert.deepEqual(available.map((item) => item.id), ['car_wash']);
+});
+
+test('preserves approved offerings and reports unpublished status when parent catalog service is unpublished', () => {
+  const catalogWithUnpublished = [
+    { ...sampleCatalog[0], active: false, approved: true, published: false },
+    { ...sampleCatalog[1], active: true, approved: true, published: true },
+  ];
+  const catalogById = new Map(catalogWithUnpublished.map((item) => [item.id, item]));
+  const offerings = [
+    {
+      id: 'h1_car_wash__exterior',
+      serviceId: 'car_wash',
+      serviceName: 'Car Wash',
+      optionId: 'exterior',
+      optionTitle: 'Exterior Wash',
+      status: 'approved',
+      approved: true,
+    },
+    {
+      id: 'h1_barber__fade',
+      serviceId: 'barber',
+      serviceName: 'Barber',
+      optionId: 'fade',
+      optionTitle: 'Fade',
+      status: 'approved',
+      approved: true,
+    },
+  ];
+
+  const grouped = groupSubmittedOfferings(offerings, catalogById);
+  assert.equal(grouped.length, 2);
+  const carWashGroup = grouped.find((g) => g.serviceId === 'car_wash');
+  const barberGroup = grouped.find((g) => g.serviceId === 'barber');
+  assert.equal(carWashGroup.approvedCount, 1);
+  assert.equal(carWashGroup.isPublished, false);
+  assert.equal(carWashGroup.publishMeta.label, 'Unpublished');
+  assert.equal(carWashGroup.items[0].catalogPublished, false);
+  assert.equal(barberGroup.approvedCount, 1);
+  assert.equal(barberGroup.isPublished, true);
+  assert.equal(barberGroup.publishMeta.label, 'Published');
+});

@@ -427,7 +427,12 @@ export async function deleteStorageObject(objectPath = '') {
   }
 }
 
-export function subscribeToServiceCatalog(onData, onError) {
+export function subscribeToServiceCatalog(onData, onErrorOrOptions, maybeOptions) {
+  const onError = typeof onErrorOrOptions === 'function' ? onErrorOrOptions : undefined;
+  const options = typeof onErrorOrOptions === 'object' && onErrorOrOptions !== null
+    ? onErrorOrOptions
+    : (maybeOptions && typeof maybeOptions === 'object' ? maybeOptions : {});
+  const includeUnpublished = options.includeUnpublished === true;
   const { db, firestoreModule } = getFirebaseClients();
   return firestoreModule.onSnapshot(
     firestoreModule.query(firestoreModule.collection(db, 'serviceCatalog')),
@@ -436,6 +441,9 @@ export function subscribeToServiceCatalog(onData, onError) {
         .map((docSnap) => {
           const data = docSnap.data() || {};
           const id = String(data.id || data.serviceId || docSnap.id).trim();
+          const active = data.active !== false;
+          const approved = data.approved !== false;
+          const published = active && approved;
           return {
             id,
             catalogId: id,
@@ -444,8 +452,9 @@ export function subscribeToServiceCatalog(onData, onError) {
             label: String(data.label || data.serviceName || id).trim(),
             description: String(data.description || '').trim(),
             type: String(data.type || 'service').trim().toLowerCase(),
-            active: data.active !== false,
-            approved: data.approved !== false,
+            active,
+            approved,
+            published,
             optionApplicationMode: data.optionApplicationMode === 'unified' ? 'unified' : 'per_option',
             inheritBundleImages: data.inheritBundleImages !== false,
             includedServiceIds: Array.isArray(data.includedServiceIds) ? data.includedServiceIds : [],
@@ -459,7 +468,7 @@ export function subscribeToServiceCatalog(onData, onError) {
             images: Array.isArray(data.images) ? data.images : [],
           };
         })
-        .filter((entry) => entry.active !== false && entry.approved !== false);
+        .filter((entry) => includeUnpublished || entry.published);
       onData(items);
     },
     onError,
@@ -501,6 +510,9 @@ export function subscribeToHelperOfferings(helperId, onData, onError) {
           active: data.active === true,
           approved: data.approved === true,
           verified: data.verified === true,
+          catalogPublished: data.catalogPublished !== undefined ? data.catalogPublished === true : null,
+          catalogActive: data.catalogActive !== undefined ? data.catalogActive === true : null,
+          catalogApproved: data.catalogApproved !== undefined ? data.catalogApproved === true : null,
           photos: Array.isArray(data.photos) ? data.photos : [],
           declineReason: String(data.declineReason || data.rejectionReason || data.moderationReason || '').trim(),
         };
@@ -519,6 +531,7 @@ export async function saveHelperServiceOffering({
   optionId = '',
   optionTitle = '',
   photos = [],
+  catalogPublished,
 }) {
   const { db, firestoreModule } = getFirebaseClients();
   const normOpt = normalizeId(optionId);
@@ -551,6 +564,13 @@ export async function saveHelperServiceOffering({
       active: false,
       approved: false,
       verified: false,
+      ...(typeof catalogPublished === 'boolean'
+        ? {
+            catalogPublished,
+            catalogActive: catalogPublished,
+            catalogApproved: catalogPublished,
+          }
+        : {}),
       photos: normalizedPhotos,
       approvalSource: '',
       derivedFromBundleIds: [],

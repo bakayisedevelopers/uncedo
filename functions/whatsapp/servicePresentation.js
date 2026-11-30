@@ -219,9 +219,13 @@ function truncateCleanly(value, maxLength) {
   return `${boundary.trimEnd()}…`;
 }
 
+function isPublishedWhatsAppService(service = {}) {
+  return Boolean(service && service.active !== false && service.approved !== false);
+}
+
 function buildWhatsAppServiceCarousel(services = [], { placeholderImage = DEFAULT_SERVICE_PLACEHOLDER_IMAGE } = {}) {
   const available = (Array.isArray(services) ? services : [])
-    .filter((service) => String(service?.label || '').trim());
+    .filter((service) => isPublishedWhatsAppService(service) && String(service?.label || '').trim());
   if (available.length < 2) return null;
 
   const cards = available.slice(0, 10).map((service, index) => {
@@ -290,7 +294,7 @@ async function buildVerifiedWhatsAppServiceCarousel(
   } = {},
 ) {
   const available = (Array.isArray(services) ? services : [])
-    .filter((service) => String(service?.label || '').trim());
+    .filter((service) => isPublishedWhatsAppService(service) && String(service?.label || '').trim());
   if (available.length < 2) return null;
 
   const topServices = available.slice(0, 10);
@@ -345,7 +349,7 @@ async function buildVerifiedWhatsAppServiceCarousel(
 
 function formatWhatsAppServiceList(services = [], { includePricing = false } = {}) {
   const available = (Array.isArray(services) ? services : [])
-    .filter((service) => String(service?.label || '').trim());
+    .filter((service) => isPublishedWhatsAppService(service) && String(service?.label || '').trim());
   const items = available.slice(0, MAX_SERVICE_LIST_ITEMS);
   if (!items.length) return 'I could not find any currently published Uncedo services.';
 

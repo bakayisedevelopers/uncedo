@@ -36,8 +36,12 @@ export default function BrowseServicesPage() {
   const [likedIds, setLikedIds] = useState(() => loadLikedServiceOptionIds());
   const [brokenImageIds, setBrokenImageIds] = useState(() => new Set());
   const [activeReelItemId, setActiveReelItemId] = useState('');
+  const [publishedServiceIds, setPublishedServiceIds] = useState(null);
+  const [blockedServiceIds, setBlockedServiceIds] = useState(() => new Set());
+  const [statusBanner, setStatusBanner] = useState('');
   const deepLinkAppliedRef = useRef(false);
   const usingLiveFeedRef = useRef(false);
+  const statusTimerRef = useRef(0);
 
   useEffect(() => {
     let active = true;
@@ -93,6 +97,10 @@ export default function BrowseServicesPage() {
         latestFallbackError = err?.message || 'Unable to load services right now.';
         syncFromSources();
       },
+      (ids) => {
+        if (!active) return;
+        setPublishedServiceIds(ids);
+      },
     );
 
     return () => {
@@ -101,9 +109,22 @@ export default function BrowseServicesPage() {
     };
   }, []);
 
+  useEffect(() => () => {
+    window.clearTimeout(statusTimerRef.current);
+  }, []);
+
   const validOptions = useMemo(
-    () => options.filter((item) => !brokenImageIds.has(item.id)),
-    [brokenImageIds, options],
+    () =>
+      options.filter((item) => {
+        if (brokenImageIds.has(item.id)) return false;
+        const serviceKey = String(item?.serviceId || '').trim().toLowerCase();
+        if (serviceKey && blockedServiceIds.has(serviceKey)) return false;
+        if (publishedServiceIds instanceof Set && serviceKey && !publishedServiceIds.has(serviceKey)) {
+          return false;
+        }
+        return true;
+      }),
+    [blockedServiceIds, brokenImageIds, options, publishedServiceIds],
   );
 
   // Open shared ?service=<id> deep link automatically once options load
@@ -200,6 +221,36 @@ export default function BrowseServicesPage() {
       return next;
     });
   };
+
+  const showBanner = useCallback((message) => {
+    window.clearTimeout(statusTimerRef.current);
+    setStatusBanner(message);
+    statusTimerRef.current = window.setTimeout(() => {
+      setStatusBanner('');
+    }, 4000);
+  }, []);
+
+  const handleServiceUnavailable = useCallback(
+    (item, message) => {
+      const targetServiceId = String(item?.serviceId || '').trim().toLowerCase();
+      if (targetServiceId) {
+        setBlockedServiceIds((prev) => {
+          if (prev.has(targetServiceId)) return prev;
+          const next = new Set(prev);
+          next.add(targetServiceId);
+          return next;
+        });
+        setOptions((prev) =>
+          prev.filter((entry) => String(entry?.serviceId || '').trim().toLowerCase() !== targetServiceId),
+        );
+      }
+      showBanner(
+        message
+          || `${item?.parentServiceLabel || item?.title || 'This service'} is currently unpublished and no longer available.`,
+      );
+    },
+    [showBanner],
+  );
 
   const clearFilters = () => {
     setSearchQuery('');
@@ -312,6 +363,19 @@ export default function BrowseServicesPage() {
 
         {/* Full-Screen Pinterest-Style Masonry Grid */}
         <section className="mx-auto max-w-7xl px-3.5 pt-4 sm:px-6 sm:pt-5 lg:px-8">
+          {statusBanner && (
+            <div className="mb-4 flex items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-medium text-amber-900">
+              <span>{statusBanner}</span>
+              <button
+                type="button"
+                onClick={() => setStatusBanner('')}
+                aria-label="Dismiss notification"
+                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-amber-700 hover:bg-amber-100"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          )}
           {errorMessage && (
             <div className="mb-5 rounded-2xl border border-red-200 bg-red-50 px-5 py-4 text-sm text-red-800">
               {errorMessage}
@@ -442,9 +506,12 @@ export default function BrowseServicesPage() {
           items={reelItems}
           initialItemId={activeReelItemId}
           likedIds={likedIds}
+          statusBanner={statusBanner}
+          onDismissStatusBanner={() => setStatusBanner('')}
           onToggleLike={toggleLike}
           onImageError={handleImageError}
           onActiveItemChange={handleActiveReelChange}
+          onServiceUnavailable={handleServiceUnavailable}
           onClose={closeReel}
         />
       )}

@@ -334,6 +334,157 @@ export function buildQuestionImageGenerationContext({
   };
 }
 
+const LOGISTICS_FEED_QUESTION_IDS = new Set([
+  'service_address_target',
+  'service_address',
+  'timing_preference',
+  'scheduled_for_text',
+  'travel_distance_km',
+  'special_instructions',
+  'notes',
+  'additional_notes',
+  'customer_notes',
+]);
+
+export function buildQuestionFeedCopyContext({
+  question = null,
+  allQuestions = [],
+  serviceOptions = [],
+  serviceOption = null,
+} = {}) {
+  const list = Array.isArray(allQuestions) ? allQuestions : [];
+  const optionsList = Array.isArray(serviceOptions) ? serviceOptions : [];
+
+  const formatQuestionSummary = (q) => ({
+    id: cleanId(q?.id),
+    prompt: cleanId(q?.prompt) || cleanId(q?.label) || cleanId(q?.id),
+    type: getQuestionDependencyParentId(q)
+      ? 'dependent'
+      : (cleanId(q?.type).toLowerCase() === 'standard' ? 'standard' : 'option-specific'),
+    answerType: cleanId(q?.answerType).toLowerCase() || 'enum',
+    options: (Array.isArray(q?.options) ? q.options : [])
+      .map((opt) => ({
+        value: cleanId(opt?.value),
+        label: cleanId(opt?.label) || cleanId(opt?.value),
+      }))
+      .filter((opt) => opt.label || opt.value),
+  });
+
+  if (!question) {
+    const precedingQuestions = list
+      .filter((q) => (
+        q
+        && q.enabled !== false
+        && !getQuestionDependencyParentId(q)
+        && cleanId(q.type).toLowerCase() === 'standard'
+        && !LOGISTICS_FEED_QUESTION_IDS.has(cleanId(q.id).toLowerCase())
+      ))
+      .map(formatQuestionSummary);
+
+    return {
+      serviceOption: serviceOption
+        ? {
+            id: cleanId(serviceOption.id),
+            title: cleanId(serviceOption.title),
+            description: cleanId(serviceOption.description),
+            price: Number(serviceOption.price || 0),
+          }
+        : null,
+      dependencyChain: [],
+      precedingQuestions,
+    };
+  }
+
+  const imageCtx = buildQuestionImageGenerationContext({
+    question,
+    allQuestions: list,
+    serviceOptions: optionsList,
+    maxContextImages: 0,
+  });
+
+  const resolvedServiceOption = serviceOption
+    ? {
+        id: cleanId(serviceOption.id),
+        title: cleanId(serviceOption.title),
+        description: cleanId(serviceOption.description),
+        price: Number(serviceOption.price || 0),
+      }
+    : (imageCtx.serviceOption
+      ? {
+          ...imageCtx.serviceOption,
+          price: Number(
+            optionsList.find((opt) => cleanId(opt?.id) === imageCtx.serviceOption.id)?.price || 0,
+          ),
+        }
+      : null);
+
+  const matchedOptionObj = resolvedServiceOption?.id
+    ? optionsList.find((opt) => cleanId(opt?.id) === resolvedServiceOption.id) || null
+    : null;
+  const linkedRootIds = new Set(
+    (Array.isArray(matchedOptionObj?.selectedQuestionIds) ? matchedOptionObj.selectedQuestionIds : [])
+      .map((id) => cleanId(id))
+      .filter(Boolean),
+  );
+
+  const targetKey = cleanId(question?.draftKey);
+  const targetId = cleanId(question?.id);
+  const targetIndex = list.findIndex((item) => (
+    (targetKey && cleanId(item?.draftKey) === targetKey)
+    || (targetId && cleanId(item?.id) === targetId)
+  ));
+
+  const dependencyIds = new Set(
+    (imageCtx.contextChain || []).map((step) => cleanId(step.questionId)).filter(Boolean),
+  );
+  if (targetId) dependencyIds.add(targetId);
+
+  const byId = new Map();
+  list.forEach((item) => {
+    const id = cleanId(item?.id);
+    if (id && !byId.has(id)) byId.set(id, item);
+  });
+
+  const isOwnedByOptionScope = (candidate) => {
+    const cType = cleanId(candidate?.type).toLowerCase();
+    const depId = getQuestionDependencyParentId(candidate);
+    if (!depId && cType === 'standard') return true;
+    if (!matchedOptionObj || matchedOptionObj.requiresNoOptionSpecificQuestions) return false;
+    let cur = candidate;
+    const seen = new Set();
+    while (cur) {
+      const cid = cleanId(cur.id);
+      if (!cid || seen.has(cid)) break;
+      seen.add(cid);
+      const parentId = getQuestionDependencyParentId(cur);
+      if (!parentId) {
+        return cleanId(cur.type).toLowerCase() === 'standard' || linkedRootIds.has(cid);
+      }
+      cur = byId.get(parentId) || null;
+    }
+    return false;
+  };
+
+  const upperBound = targetIndex >= 0 ? targetIndex : list.length;
+  const precedingQuestions = list
+    .slice(0, upperBound)
+    .filter((candidate) => {
+      if (!candidate || candidate.enabled === false) return false;
+      const cid = cleanId(candidate.id);
+      if (targetKey && cleanId(candidate.draftKey) === targetKey) return false;
+      if (cid && dependencyIds.has(cid)) return false;
+      if (cid && LOGISTICS_FEED_QUESTION_IDS.has(cid.toLowerCase())) return false;
+      return isOwnedByOptionScope(candidate);
+    })
+    .map(formatQuestionSummary);
+
+  return {
+    serviceOption: resolvedServiceOption,
+    dependencyChain: imageCtx.contextChain || [],
+    precedingQuestions,
+  };
+}
+
 function createUniqueCopyId(baseId = '', usedIds = new Set(), suffixToken = '', fallbackPrefix = 'item') {
   const cleanBase = cleanId(baseId)
     .replace(/_copy_[a-z0-9_]+$/i, '')

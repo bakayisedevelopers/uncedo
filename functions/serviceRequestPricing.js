@@ -399,12 +399,12 @@ function quoteFromCatalogEntries({
   if (missingIds.length) throw new Error('One or more selected services are unavailable.');
 
   const selectedServices = normalizedServiceIds.map((serviceId) => catalogById.get(serviceId));
-  if (selectedServices.some((service) => service.categoryId !== normalizedCategoryId || service.active !== true || service.approved !== true)) {
-    throw new Error('One or more selected services are no longer available for quoting.');
-  }
   const selectedQuestionnaireServices = packageId && !normalizedServiceIds.includes(packageId)
     ? [...selectedServices, catalogById.get(packageId)]
     : selectedServices;
+  if (selectedQuestionnaireServices.some((service) => !service || service.categoryId !== normalizedCategoryId || service.active !== true || service.approved !== true)) {
+    throw new Error('One or more selected services are no longer available for quoting.');
+  }
   const resolvedOptionSelection = validateAndResolveOptionSelection(selectedQuestionnaireServices, selectedOptionId);
   const questions = getQuestionnaireForSelection({
     services: selectedQuestionnaireServices,
