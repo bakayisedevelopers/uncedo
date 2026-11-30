@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
+import UncedoLogo from './UncedoLogo';
 import WhatsAppIcon from './WhatsAppIcon';
 import {
   askServiceOptionAi,
@@ -50,6 +51,7 @@ export default function ServiceReelsView({
   const scrollerRef = useRef(null);
   const chatMessagesEndRef = useRef(null);
   const loadedIdsRef = useRef(new Set());
+  const desktopWheelAtRef = useRef(0);
 
   const initialIndex = useMemo(() => {
     if (!initialItemId) return 0;
@@ -144,17 +146,35 @@ export default function ServiceReelsView({
 
   const scrollToSlide = useCallback(
     (nextIndex) => {
-      const scroller = scrollerRef.current;
-      if (!scroller || !items.length) return;
+      if (!items.length) return;
       const clamped = Math.max(0, Math.min(nextIndex, items.length - 1));
-      const slideHeight = scroller.clientHeight || window.innerHeight;
-      scroller.scrollTo({
-        top: clamped * slideHeight,
-        behavior: 'smooth',
-      });
+      const scroller = scrollerRef.current;
+      if (scroller && scroller.clientHeight > 0) {
+        const slideHeight = scroller.clientHeight || window.innerHeight;
+        scroller.scrollTo({
+          top: clamped * slideHeight,
+          behavior: 'smooth',
+        });
+      }
       setSnappedIndex(clamped);
     },
     [items.length],
+  );
+
+  const handleDesktopMediaWheel = useCallback(
+    (event) => {
+      if (items.length <= 1 || searchOpen || commentsItem) return;
+      if (Math.abs(event.deltaY) < 18) return;
+      const now = Date.now();
+      if (now - desktopWheelAtRef.current < 280) return;
+      desktopWheelAtRef.current = now;
+      if (event.deltaY > 0 && snappedIndex < items.length - 1) {
+        scrollToSlide(snappedIndex + 1);
+      } else if (event.deltaY < 0 && snappedIndex > 0) {
+        scrollToSlide(snappedIndex - 1);
+      }
+    },
+    [commentsItem, items.length, scrollToSlide, searchOpen, snappedIndex],
   );
 
   // Keyboard navigation
@@ -440,10 +460,10 @@ export default function ServiceReelsView({
     <div
       className={`fixed inset-0 ${
         mode === 'modal' ? 'z-50' : 'z-30'
-      } flex items-center justify-center overflow-hidden bg-zinc-950 text-white md:p-4`}
+      } flex flex-col overflow-hidden bg-zinc-950 text-white`}
     >
-      {/* Reel Frame: Edge-to-edge full height on mobile, centered 9:16 Reels stage on desktop */}
-      <div className="relative h-full w-full overflow-hidden bg-zinc-900 md:h-[calc(100dvh-2rem)] md:max-w-[440px] md:rounded-3xl md:border md:border-white/15 md:shadow-2xl">
+      {/* MOBILE REELS STAGE (< md) */}
+      <div className="relative h-full w-full overflow-hidden bg-zinc-900 md:hidden">
         {/* LAYER 1: Image-Only Scrolling Track (ONLY images swipe/move!) */}
         <div
           ref={scrollerRef}
@@ -489,17 +509,32 @@ export default function ServiceReelsView({
           </div>
         )}
 
-        {/* LAYER 3: Fixed Top Overlay (Top-Right Refresh & Search in page mode, Category + Close in modal mode) */}
+        {/* LAYER 3: Fixed Top Overlay (Top-Left White Logo + Top-Right Actions) */}
         <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-3 p-4 sm:p-5">
           {mode === 'page' ? (
-            <div aria-hidden="true" />
+            <Link
+              to="/"
+              aria-label="Uncedo home"
+              className="pointer-events-auto inline-flex shrink-0 items-center rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+            >
+              <UncedoLogo
+                variant="white"
+                className="h-6 w-auto drop-shadow-[0_2px_6px_rgba(0,0,0,0.75)] sm:h-7"
+              />
+            </Link>
           ) : (
-            <div className="min-w-0 text-xs font-semibold text-white/90 drop-shadow">
-              <span>{currentItem?.categoryName || 'Service'}</span>
-              <span className="mx-1.5 text-white/60" aria-hidden="true">·</span>
-              <span className="tabular-nums text-white/75">
-                {snappedIndex + 1} / {items.length}
-              </span>
+            <div className="flex min-w-0 flex-col items-start gap-1">
+              <UncedoLogo
+                variant="white"
+                className="h-5 w-auto drop-shadow-[0_2px_6px_rgba(0,0,0,0.75)] sm:h-6"
+              />
+              <div className="min-w-0 truncate text-xs font-semibold text-white/90 drop-shadow">
+                <span>{currentItem?.categoryName || 'Service'}</span>
+                <span className="mx-1.5 text-white/60" aria-hidden="true">·</span>
+                <span className="tabular-nums text-white/75">
+                  {snappedIndex + 1} / {items.length}
+                </span>
+              </div>
             </div>
           )}
 
@@ -763,29 +798,325 @@ export default function ServiceReelsView({
         )}
       </div>
 
-      {/* Desktop Prev / Next Vertical Reel Buttons */}
-      {items.length > 1 && (
-        <div className="pointer-events-none fixed right-6 top-1/2 z-30 hidden -translate-y-1/2 flex-col gap-3 md:flex">
-          <button
-            type="button"
-            disabled={snappedIndex <= 0}
-            onClick={() => scrollToSlide(snappedIndex - 1)}
-            aria-label="Previous service"
-            className="pointer-events-auto inline-flex h-11 w-11 items-center justify-center rounded-full text-white/85 transition-all hover:scale-110 hover:text-white disabled:cursor-not-allowed disabled:opacity-30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
-          >
-            <ChevronUp className="h-6 w-6" aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            disabled={snappedIndex >= items.length - 1}
-            onClick={() => scrollToSlide(snappedIndex + 1)}
-            aria-label="Next service"
-            className="pointer-events-auto inline-flex h-11 w-11 items-center justify-center rounded-full text-white/85 transition-all hover:scale-110 hover:text-white disabled:cursor-not-allowed disabled:opacity-30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
-          >
-            <ChevronDown className="h-6 w-6" aria-hidden="true" />
-          </button>
-        </div>
-      )}
+      {/* DESKTOP VIEW (>= md): Full Desktop Discovery & Booking Workspace */}
+      <div className="hidden h-full w-full flex-col bg-zinc-950 md:flex">
+        {/* Desktop Top Navigation & Search Header */}
+        <header className="shrink-0 border-b border-white/10 bg-zinc-950/95 px-6 py-3.5 backdrop-blur-md">
+          <div className="mx-auto flex w-full max-w-7xl items-center justify-between gap-6">
+            <div className="flex shrink-0 items-center gap-4">
+              {mode === 'page' ? (
+                <Link
+                  to="/"
+                  aria-label="Uncedo home"
+                  className="inline-flex items-center rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+                >
+                  <UncedoLogo variant="white" className="h-7 w-auto" />
+                </Link>
+              ) : (
+                <>
+                  <UncedoLogo variant="white" className="h-6 w-auto" />
+                  <span aria-hidden="true" className="h-5 w-px bg-white/15" />
+                  <div className="text-sm font-semibold text-zinc-300">
+                    <span>{currentItem?.categoryName || 'Service'}</span>
+                    <span className="mx-2 text-zinc-600" aria-hidden="true">·</span>
+                    <span className="tabular-nums text-zinc-400">
+                      {snappedIndex + 1} / {items.length}
+                    </span>
+                  </div>
+                </>
+              )}
+            </div>
+
+            {mode === 'page' && (
+              <div className="flex max-w-md flex-1 items-center gap-2">
+                <form
+                  onSubmit={handleSearchSubmit}
+                  className="relative flex flex-1 items-center"
+                >
+                  <Search
+                    className="pointer-events-none absolute left-3.5 h-4 w-4 text-zinc-400"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="search"
+                    value={searchDraft}
+                    onChange={(event) => setSearchDraft(event.target.value)}
+                    placeholder="Search services (e.g. braids, cleaning)"
+                    aria-label="Search services"
+                    className="h-10 w-full rounded-xl border border-white/15 bg-zinc-900 pl-10 pr-9 text-sm text-white placeholder:text-zinc-500 transition-colors focus:border-emerald-400 focus:bg-zinc-900 focus:outline-none"
+                  />
+                  {(searchDraft || activeSearchQuery) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSearchDraft('');
+                        if (activeSearchQuery) {
+                          onRefreshFeed?.(currentItem?.id);
+                        }
+                      }}
+                      aria-label="Clear search"
+                      className="absolute right-2 inline-flex h-6 w-6 items-center justify-center rounded-md text-zinc-400 hover:bg-white/10 hover:text-white"
+                    >
+                      <X className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  )}
+                </form>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchDraft(activeSearchQuery);
+                    setSearchOpen(true);
+                  }}
+                  className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-3.5 text-xs font-semibold text-zinc-200 transition-colors hover:bg-white/10 hover:text-white"
+                >
+                  <Search className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Browse</span>
+                </button>
+              </div>
+            )}
+
+            <div className="flex shrink-0 items-center gap-5">
+              {mode === 'page' ? (
+                <>
+                  <nav aria-label="Desktop navigation" className="flex items-center gap-5 text-sm font-medium text-zinc-300">
+                    <Link to="/services" className="transition-colors hover:text-white">
+                      All Services
+                    </Link>
+                    <Link to="/about" className="transition-colors hover:text-white">
+                      About
+                    </Link>
+                    <Link to="/policies" className="transition-colors hover:text-white">
+                      Policies
+                    </Link>
+                  </nav>
+                  <button
+                    type="button"
+                    onClick={() => onRefreshFeed?.(currentItem?.id)}
+                    aria-label="Refresh services feed"
+                    className="inline-flex h-10 items-center gap-2 rounded-xl border border-white/15 bg-white/5 px-3.5 text-xs font-semibold text-white transition-colors hover:bg-white/10"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Refresh</span>
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onClose}
+                  aria-label="Close service viewer"
+                  className="inline-flex h-10 items-center gap-2 rounded-xl border border-white/15 bg-white/5 px-4 text-xs font-semibold text-white transition-colors hover:bg-white/10"
+                >
+                  <X className="h-4 w-4" aria-hidden="true" />
+                  <span>Close</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </header>
+
+        {/* Desktop Status Banner */}
+        {statusBanner && (
+          <div className="mx-auto mt-3 flex w-full max-w-7xl items-center justify-between gap-3 px-6">
+            <div className="flex w-full items-center justify-between gap-3 rounded-2xl border border-white/15 bg-zinc-900 px-4 py-2.5 text-xs font-medium text-zinc-100">
+              <span>{statusBanner}</span>
+              <button
+                type="button"
+                onClick={onDismissStatusBanner}
+                aria-label="Dismiss notification"
+                className="inline-flex h-6 w-6 items-center justify-center rounded-full text-zinc-400 hover:bg-white/10 hover:text-white"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Desktop Split Workspace */}
+        {currentItem && (
+          <main className="mx-auto flex min-h-0 w-full max-w-6xl flex-1 items-stretch justify-center gap-8 overflow-hidden px-6 py-5">
+            {/* Showcase Visual Panel + Prev/Next Controls */}
+            <div className="flex min-h-0 flex-1 items-center justify-center gap-4">
+              <div
+                onWheel={handleDesktopMediaWheel}
+                onDoubleClick={() => handleDoubleTapImage(currentItem)}
+                className="relative flex h-full max-h-[820px] w-full max-w-[540px] cursor-pointer items-center justify-center overflow-hidden rounded-3xl border border-white/10 bg-zinc-900 shadow-2xl"
+              >
+                <img
+                  key={currentItem.id}
+                  src={currentItem.imageUrl}
+                  alt={currentItem.title}
+                  referrerPolicy="no-referrer"
+                  onLoad={() => markImageLoaded(currentItem.id)}
+                  onError={() => onImageError?.(currentItem.id)}
+                  className="h-full w-full select-none object-cover"
+                />
+
+                {pulseHeartId === currentItem.id && (
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-black/15"
+                  >
+                    <Heart className="h-20 w-20 animate-ping fill-emerald-400 text-emerald-400" />
+                  </div>
+                )}
+
+                <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-start bg-gradient-to-t from-black/75 via-black/25 to-transparent px-5 pb-4 pt-10 text-xs font-medium text-white/85">
+                  <span>Double-click photo to like · Scroll or use arrows</span>
+                </div>
+              </div>
+
+              {items.length > 1 && (
+                <div className="flex shrink-0 flex-col items-center gap-3">
+                  <button
+                    type="button"
+                    disabled={snappedIndex <= 0}
+                    onClick={() => scrollToSlide(snappedIndex - 1)}
+                    aria-label="Previous service"
+                    title="Previous service (Up arrow)"
+                    className="inline-flex h-11 w-11 items-center justify-center rounded-full border border-white/15 bg-zinc-900 text-white transition-all hover:border-emerald-400/50 hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-30"
+                  >
+                    <ChevronUp className="h-5 w-5" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={snappedIndex >= items.length - 1}
+                    onClick={() => scrollToSlide(snappedIndex + 1)}
+                    aria-label="Next service"
+                    title="Next service (Down arrow)"
+                    className="inline-flex h-11 w-11 items-center justify-center rounded-full border border-white/15 bg-zinc-900 text-white transition-all hover:border-emerald-400/50 hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-30"
+                  >
+                    <ChevronDown className="h-5 w-5" aria-hidden="true" />
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Right-Side Details & Booking Column */}
+            <aside className="flex min-h-0 w-[380px] shrink-0 flex-col justify-between rounded-3xl border border-white/10 bg-zinc-900/75 p-6 backdrop-blur-sm lg:w-[440px]">
+              <div className="min-h-0 flex-1 space-y-5 overflow-y-auto pr-1">
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs font-bold uppercase tracking-[0.16em] text-emerald-400">
+                      {currentItem.categoryName}
+                      {showParentName ? ` · ${currentItem.parentServiceLabel}` : ''}
+                    </p>
+                    {activeSearchQuery && mode === 'page' && (
+                      <span className="rounded-lg border border-emerald-400/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
+                        Filtered: “{activeSearchQuery}”
+                      </span>
+                    )}
+                  </div>
+                  <h1 className="font-display text-2xl font-extrabold leading-tight text-white lg:text-3xl">
+                    {currentItem.title}
+                  </h1>
+                </div>
+
+                <div className="rounded-2xl border border-emerald-500/25 bg-emerald-500/10 px-4 py-3.5">
+                  <div className="flex items-baseline justify-between gap-3">
+                    <span className="text-xs font-semibold uppercase tracking-wider text-emerald-200/80">
+                      Live estimate
+                    </span>
+                    <span className="font-display text-2xl font-extrabold tabular-nums text-emerald-300">
+                      {currentItem.priceLabel}
+                    </span>
+                  </div>
+                  {Number(currentItem.travelFee || 0) > 0 && (
+                    <p className="mt-1 text-xs tabular-nums text-emerald-100/80">
+                      Includes R{Math.round(Number(currentItem.travelFee))} travel fee
+                    </p>
+                  )}
+                </div>
+
+                <div className="space-y-2">
+                  <h2 className="text-xs font-bold uppercase tracking-[0.16em] text-zinc-400">
+                    Overview
+                  </h2>
+                  <p className="text-sm leading-relaxed text-zinc-200">
+                    {currentItem.description}
+                  </p>
+                </div>
+
+                {Array.isArray(currentItem.answeredQuestions) && currentItem.answeredQuestions.length > 0 && (
+                  <div className="space-y-2.5">
+                    <h2 className="text-xs font-bold uppercase tracking-[0.16em] text-zinc-400">
+                      Selected choices
+                    </h2>
+                    <dl className="space-y-2 rounded-2xl border border-white/10 bg-zinc-950/55 p-3.5 text-xs">
+                      {currentItem.answeredQuestions.map((ans) => (
+                        <div key={ans.questionId} className="flex items-start justify-between gap-3 border-b border-white/5 pb-2 last:border-b-0 last:pb-0">
+                          <dt className="text-zinc-400">{ans.prompt}</dt>
+                          <dd className="shrink-0 text-right font-semibold text-white">
+                            {ans.label || ans.value}
+                          </dd>
+                        </div>
+                      ))}
+                    </dl>
+                  </div>
+                )}
+              </div>
+
+              <div className="mt-5 shrink-0 space-y-3 border-t border-white/10 pt-5">
+                <div className="grid grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    onClick={(event) => onToggleLike?.(currentItem.id, event)}
+                    aria-pressed={isLiked}
+                    className={`inline-flex h-11 items-center justify-center gap-1.5 rounded-xl border text-xs font-semibold transition-colors ${
+                      isLiked
+                        ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                        : 'border-white/10 bg-white/5 text-zinc-200 hover:bg-white/10 hover:text-white'
+                    }`}
+                  >
+                    <Heart className={`h-4 w-4 ${isLiked ? 'fill-emerald-400 text-emerald-400' : ''}`} aria-hidden="true" />
+                    <span>{isLiked ? 'Liked' : 'Like'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={(event) => handleShare(currentItem, event)}
+                    className="inline-flex h-11 items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-white/5 text-xs font-semibold text-zinc-200 transition-colors hover:bg-white/10 hover:text-white"
+                  >
+                    <Share2 className="h-4 w-4" aria-hidden="true" />
+                    <span>{isCopied ? 'Copied' : 'Share'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      setCommentsItem(currentItem);
+                      setDraftQuestion('');
+                    }}
+                    className="inline-flex h-11 items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-white/5 text-xs font-semibold text-zinc-200 transition-colors hover:bg-white/10 hover:text-white"
+                  >
+                    <MessageCircle className="h-4 w-4" aria-hidden="true" />
+                    <span className="tabular-nums">{chatCount > 0 ? `Ask (${chatCount})` : 'Ask'}</span>
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={lockingBookingId === currentItem.id}
+                  onClick={(event) => handleBookOnWhatsApp(currentItem, event)}
+                  className="inline-flex min-h-[50px] w-full items-center justify-center gap-2 whitespace-nowrap rounded-2xl bg-brand-dark px-5 py-3 text-sm font-bold text-white shadow-lg transition-colors hover:bg-emerald-600 disabled:cursor-wait disabled:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+                >
+                  {lockingBookingId === currentItem.id ? (
+                    <>
+                      <Loader2 className="h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />
+                      <span>Locking quote...</span>
+                    </>
+                  ) : (
+                    <>
+                      <WhatsAppIcon className="h-4 w-4 shrink-0" />
+                      <span>Book on WhatsApp</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </aside>
+          </main>
+        )}
+      </div>
 
       {/* Search Overlay Component */}
       {searchOpen && (
