@@ -10,6 +10,33 @@ export function isOfferingApproved(offering = {}) {
   return offering?.status === 'approved' && offering?.approved === true;
 }
 
+export function isCatalogEntryPublished(entry = null) {
+  if (!entry || typeof entry !== 'object') return false;
+  return entry.active !== false && entry.approved !== false && entry.published !== false;
+}
+
+export function getCatalogPublishMeta(offering = {}, catalogEntry = null) {
+  const published = catalogEntry
+    ? isCatalogEntryPublished(catalogEntry)
+    : (typeof offering?.catalogPublished === 'boolean' ? offering.catalogPublished : true);
+  if (published) {
+    return {
+      published: true,
+      key: 'published',
+      label: 'Published',
+      className: 'text-emerald-700 font-semibold',
+      badgeClassName: 'border-emerald-200 bg-emerald-50 text-emerald-700',
+    };
+  }
+  return {
+    published: false,
+    key: 'unpublished',
+    label: 'Unpublished',
+    className: 'text-amber-800 font-semibold',
+    badgeClassName: 'border-amber-200 bg-amber-50 text-amber-800',
+  };
+}
+
 export function getOfferingStatusMeta(offering = {}) {
   if (isOfferingApproved(offering) || offering?.status === 'approved') {
     return {
@@ -42,6 +69,7 @@ export function groupSubmittedOfferings(offerings = [], catalogById = new Map())
 
     const catalogEntry = catalogById.get(serviceId)
       || catalogById.get(String(offering.serviceId || '').toLowerCase());
+    const publishMeta = getCatalogPublishMeta(offering, catalogEntry);
     const serviceName = String(catalogEntry?.label || offering.serviceName || serviceId).trim();
     const optionToken = normalizeServiceToken(offering.optionId || '');
     const catalogOption = optionToken && Array.isArray(catalogEntry?.options)
@@ -53,6 +81,8 @@ export function groupSubmittedOfferings(offerings = [], catalogById = new Map())
       groups.set(serviceId, {
         serviceId,
         serviceName,
+        isPublished: publishMeta.published,
+        publishMeta,
         items: [],
         approvedCount: 0,
         pendingCount: 0,
@@ -61,10 +91,16 @@ export function groupSubmittedOfferings(offerings = [], catalogById = new Map())
     }
 
     const group = groups.get(serviceId);
+    if (catalogEntry) {
+      group.isPublished = publishMeta.published;
+      group.publishMeta = publishMeta;
+    }
     group.items.push({
       ...offering,
       serviceName,
       optionTitle: liveOptionTitle,
+      catalogPublished: publishMeta.published,
+      publishMeta,
     });
     const meta = getOfferingStatusMeta(offering);
     if (meta.key === 'approved') group.approvedCount += 1;
@@ -115,7 +151,7 @@ export function getAvailableCatalogEntries(catalog = [], offerings = []) {
   const available = [];
 
   for (const entry of Array.isArray(catalog) ? catalog : []) {
-    if (!entry) continue;
+    if (!entry || !isCatalogEntryPublished(entry)) continue;
     const serviceKey = normalizeServiceToken(entry.id || entry.label);
     if (!serviceKey) continue;
 

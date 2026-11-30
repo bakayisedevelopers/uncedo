@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildQuestionFeedCopyContext,
   buildQuestionImageGenerationContext,
   buildQuestionTree,
   cloneQuestionSubtree,
@@ -372,4 +373,104 @@ test('duplicateServiceOptionWithQuestions respects includeQuestions toggle and c
   assert.deepEqual(exclusive[0].selectedQuestionIds, ['want_dye']);
   assert.deepEqual(exclusive[1].selectedQuestionIds, ['want_dye_copy_2222']);
 });
+
+test('buildQuestionFeedCopyContext collects service option, dependency chain, and preceding non-logistics questions before target', () => {
+  const serviceOptions = [
+    {
+      id: 'brush_cut',
+      title: 'Brush Cut',
+      description: 'Uniform brush cut.',
+      price: 120,
+      selectedQuestionIds: ['hair_wash', 'want_dye'],
+      requiresNoOptionSpecificQuestions: false,
+    },
+    {
+      id: 'other_cut',
+      title: 'Other Cut',
+      description: 'Different cut.',
+      price: 140,
+      selectedQuestionIds: ['unrelated_question'],
+      requiresNoOptionSpecificQuestions: false,
+    },
+  ];
+
+  const allQuestions = [
+    {
+      id: 'timing_preference',
+      type: 'standard',
+      prompt: 'When do you need it?',
+      options: [{ value: 'now', label: 'Now' }],
+    },
+    {
+      id: 'clipper_grade',
+      type: 'standard',
+      prompt: 'Which clipper grade?',
+      options: [{ value: 'no_1', label: 'Grade 1' }],
+    },
+    {
+      id: 'unrelated_question',
+      type: 'option-specific',
+      prompt: 'Beard shape?',
+      options: [{ value: 'box', label: 'Boxed' }],
+    },
+    {
+      id: 'hair_wash',
+      type: 'option-specific',
+      prompt: 'Include hair wash?',
+      options: [{ value: 'yes', label: 'Yes' }, { value: 'no', label: 'No' }],
+    },
+    {
+      id: 'want_dye',
+      type: 'option-specific',
+      prompt: 'Do you want dye?',
+      options: [{ value: 'yes', label: 'Yes' }, { value: 'no', label: 'No' }],
+    },
+    {
+      id: 'dye_color',
+      type: 'dependent',
+      prompt: 'Color of dye?',
+      dependencyRule: { dependsOnQuestionId: 'want_dye', dependsOnOptionValues: ['yes'] },
+      options: [{ value: 'black', label: 'Black' }],
+    },
+    {
+      id: 'after_question',
+      type: 'option-specific',
+      prompt: 'After dye styling?',
+      options: [{ value: 'matte', label: 'Matte finish' }],
+    },
+  ];
+
+  const ctx = buildQuestionFeedCopyContext({
+    question: allQuestions[5], // dye_color
+    allQuestions,
+    serviceOptions,
+  });
+
+  assert.deepEqual(ctx.serviceOption, {
+    id: 'brush_cut',
+    title: 'Brush Cut',
+    description: 'Uniform brush cut.',
+    price: 120,
+  });
+  assert.deepEqual(ctx.dependencyChain, [
+    {
+      questionId: 'want_dye',
+      questionPrompt: 'Do you want dye?',
+      selectedAnswers: ['Yes'],
+    },
+  ]);
+  assert.deepEqual(
+    ctx.precedingQuestions.map((q) => q.id),
+    ['clipper_grade', 'hair_wash'],
+  );
+
+  // Service option level context includes only enabled non-logistics standard questions
+  const optionCtx = buildQuestionFeedCopyContext({
+    question: null,
+    allQuestions,
+    serviceOption: serviceOptions[0],
+  });
+  assert.deepEqual(optionCtx.precedingQuestions.map((q) => q.id), ['clipper_grade']);
+});
+
 

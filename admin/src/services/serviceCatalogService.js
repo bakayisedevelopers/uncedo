@@ -75,7 +75,12 @@ export function normalizeServiceCatalogEntry(entry = {}, fallback = null) {
         ? q.options.map((opt) => (
           typeof opt === 'string'
             ? opt
-            : { ...opt, imageUrl: String(opt?.imageUrl || opt?.imageUri || '').trim() }
+            : {
+                ...opt,
+                imageUrl: String(opt?.imageUrl || opt?.imageUri || '').trim(),
+                feedTitle: String(opt?.feedTitle || '').trim(),
+                feedDescription: String(opt?.feedDescription || '').trim(),
+              }
         ))
         : [],
     };
@@ -104,6 +109,8 @@ export function normalizeServiceCatalogEntry(entry = {}, fallback = null) {
       id: String(opt.id || slugify(opt.title || opt.label || `option_${i + 1}`)).trim(),
       title: String(opt.title || opt.label || '').trim(),
       description: String(opt.description || '').trim(),
+      feedTitle: String(opt.feedTitle || '').trim(),
+      feedDescription: String(opt.feedDescription || '').trim(),
       imageUrl: String(opt.imageUrl || '').trim(),
       price: Number(opt.price ?? opt.priceAdder ?? 0),
       selectedQuestionIds: (Array.isArray(opt.selectedQuestionIds) ? opt.selectedQuestionIds : []).map(id => String(id).trim()).filter(Boolean),

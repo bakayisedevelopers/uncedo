@@ -9,6 +9,7 @@ export function ServicesPage({ onNavigate }) {
   const {
     user,
     catalog,
+    allCatalog,
     offerings,
     evaluation,
     serviceOptionMasteryMap,
@@ -30,17 +31,24 @@ export function ServicesPage({ onNavigate }) {
     return { approved, pending, declined };
   }, [offerings]);
 
+  const resolvedCatalogForApproved = Array.isArray(allCatalog) && allCatalog.length > 0 ? allCatalog : catalog;
+
   const approvedMasteryItems = useMemo(
     () =>
       buildHelperApprovedMasteryList({
         offerings,
-        catalog,
+        catalog: resolvedCatalogForApproved,
         serviceOptionMasteryMap,
         serviceMasteryMap,
         optionRatingMap: serviceOptionRatingMap,
         serviceRatingMap,
       }),
-    [catalog, offerings, serviceOptionMasteryMap, serviceMasteryMap, serviceOptionRatingMap, serviceRatingMap],
+    [offerings, resolvedCatalogForApproved, serviceOptionMasteryMap, serviceMasteryMap, serviceOptionRatingMap, serviceRatingMap],
+  );
+
+  const unpublishedApprovedCount = useMemo(
+    () => approvedMasteryItems.filter((item) => item.isPublished === false).length,
+    [approvedMasteryItems],
   );
 
   return (
@@ -117,6 +125,11 @@ export function ServicesPage({ onNavigate }) {
               <p className="text-xs text-ink-500 mt-0.5">
                 Each approved service option earns its own Beginner, Verified, Specialist, Master, or Legend tier independently from paid jobs and ratings.
               </p>
+              {unpublishedApprovedCount > 0 && (
+                <p className="text-xs text-amber-800 mt-1.5 font-medium">
+                  {unpublishedApprovedCount} approved {unpublishedApprovedCount === 1 ? 'service is' : 'services are'} currently unpublished in the catalogue — your approval and mastery are preserved until republished.
+                </p>
+              )}
             </div>
           </div>
 
@@ -126,14 +139,26 @@ export function ServicesPage({ onNavigate }) {
                 mastery: item.mastery,
                 masteryConfig,
               });
+              const isPublished = item.isPublished !== false;
               return (
                 <div
                   key={item.offeringId}
                   className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-surface"
                 >
                   <div className="min-w-0">
-                    <div className="text-sm font-semibold text-ink-900 truncate">
-                      {item.optionTitle || item.serviceName}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-semibold text-ink-900 truncate">
+                        {item.optionTitle || item.serviceName}
+                      </span>
+                      <span
+                        className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[11px] font-semibold ${
+                          isPublished
+                            ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                            : 'border-amber-200 bg-amber-50 text-amber-800'
+                        }`}
+                      >
+                        {isPublished ? 'Published' : 'Unpublished'}
+                      </span>
                     </div>
                     <div className="text-xs text-ink-500 flex flex-wrap items-center gap-x-2 gap-y-0.5">
                       <span>{item.optionTitle ? item.serviceName : 'Service-wide offering'}</span>
@@ -171,6 +196,7 @@ export function ServicesPage({ onNavigate }) {
         <StepServicesPortfolio
           user={user}
           catalog={catalog}
+          allCatalog={resolvedCatalogForApproved}
           offerings={offerings}
           showContinueButton={false}
           initialExpandApproved

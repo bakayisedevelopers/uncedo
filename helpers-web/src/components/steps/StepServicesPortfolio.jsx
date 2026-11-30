@@ -21,8 +21,10 @@ import {
 import { DEFAULT_MASTERY_CONFIG, resolveOfferingMastery } from '../../utils/masteryModel';
 import {
   getAvailableCatalogEntries,
+  getCatalogPublishMeta,
   getOfferingStatusMeta,
   groupSubmittedOfferings,
+  isCatalogEntryPublished,
   isOfferingApproved,
   normalizeServiceToken,
 } from '../../utils/serviceOfferingsFilter';
@@ -31,6 +33,7 @@ import { MasteryBadge, MasteryProgressPanel } from '../rewards/MasteryBadge';
 export function StepServicesPortfolio({
   user,
   catalog,
+  allCatalog: propAllCatalog,
   offerings,
   onCompleteNext,
   showContinueButton = true,
@@ -61,16 +64,23 @@ export function StepServicesPortfolio({
   const hasAutoExpandedApprovedRef = useRef(false);
   const photoInputRef = useRef(null);
 
+  const allCatalog = useMemo(
+    () => (Array.isArray(propAllCatalog) && propAllCatalog.length > 0
+      ? propAllCatalog
+      : (Array.isArray(session.allCatalog) && session.allCatalog.length > 0 ? session.allCatalog : catalog)),
+    [catalog, propAllCatalog, session.allCatalog],
+  );
+
   const catalogById = useMemo(() => {
     const map = new Map();
-    for (const item of catalog) {
+    for (const item of allCatalog) {
       const lower = String(item.id || '').toLowerCase();
       const normalized = normalizeServiceToken(item.id || item.label);
       if (lower) map.set(lower, item);
       if (normalized) map.set(normalized, item);
     }
     return map;
-  }, [catalog]);
+  }, [allCatalog]);
 
   const groupedOfferings = useMemo(
     () => groupSubmittedOfferings(offerings, catalogById),
@@ -161,6 +171,13 @@ export function StepServicesPortfolio({
       setError('Select a service from the catalogue first.');
       return;
     }
+    const latestCatalogEntry = catalogById.get(normalizeServiceToken(selectedService.id || ''))
+      || catalogById.get(String(selectedService.id || '').toLowerCase())
+      || selectedService;
+    if (!isCatalogEntryPublished(latestCatalogEntry)) {
+      setError(`${selectedService.label || 'This service'} is currently unpublished and cannot be applied for.`);
+      return;
+    }
     const availableOptionIdSet = new Set(
       (Array.isArray(selectedService.options) ? selectedService.options : []).map((opt) => opt.id),
     );
@@ -209,6 +226,7 @@ export function StepServicesPortfolio({
           optionId,
           optionTitle: opt.title || '',
           photos: mergedPhotos,
+          catalogPublished: true,
         });
       }
 
@@ -257,6 +275,9 @@ export function StepServicesPortfolio({
         optionId: offering.optionId,
         optionTitle: liveOptionTitle,
         photos: [...(offering.photos || []), ...uploaded].slice(0, 10),
+        catalogPublished: catalogEntry
+          ? isCatalogEntryPublished(catalogEntry)
+          : (typeof offering.catalogPublished === 'boolean' ? offering.catalogPublished : undefined),
       });
       setNotice(`Added ${uploaded.length} photo(s) to ${liveOptionTitle || liveServiceName}.`);
     } catch (err) {
@@ -340,9 +361,18 @@ export function StepServicesPortfolio({
                       </span>
                       <div className="text-xs flex flex-wrap items-center gap-x-2 gap-y-1 tabular-nums-mono shrink-0">
                         {group.approvedCount > 0 && (
-                          <span className="text-tealbrand-700 font-semibold">
-                            {group.approvedCount} {approvedUnit} approved
-                          </span>
+                          <>
+                            <span className="text-tealbrand-700 font-semibold">
+                              {group.approvedCount} {approvedUnit} approved
+                            </span>
+                            <span
+                              className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[11px] font-semibold ${
+                                group.publishMeta?.badgeClassName || 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                              }`}
+                            >
+                              {group.publishMeta?.label || 'Published'}
+                            </span>
+                          </>
                         )}
                         {topGroupMastery && topGroupMastery.level !== 'beginner' && (
                           <>
@@ -385,6 +415,7 @@ export function StepServicesPortfolio({
                         const photoCount = Array.isArray(offering.photos) ? offering.photos.length : 0;
                         const isOptionExpanded = expandedOfferingIds.includes(offering.id);
                         const statusMeta = getOfferingStatusMeta(offering);
+                        const publishMeta = offering.publishMeta || getCatalogPublishMeta(offering, catalogEntry);
                         const optionDisplayName = offering.optionTitle || offering.serviceName;
                         const approved = isOfferingApproved(offering);
                         const offeringMastery = approved
@@ -413,6 +444,13 @@ export function StepServicesPortfolio({
                                 <span className={`text-xs ${statusMeta.className}`}>
                                   {statusMeta.label}
                                 </span>
+                                {approved && (
+                                  <span
+                                    className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[11px] font-semibold ${publishMeta.badgeClassName}`}
+                                  >
+                                    {publishMeta.label}
+                                  </span>
+                                )}
                                 {offeringMastery && (
                                   <>
                                     <span className="text-ink-400 text-xs" aria-hidden="true">·</span>
@@ -441,6 +479,16 @@ export function StepServicesPortfolio({
                               <div className="pl-5 pr-4 sm:pl-8 sm:pr-5 pb-4 pt-3 bg-surface border-t border-border/60 space-y-3">
                                 <div className="text-xs text-ink-500 flex flex-wrap items-center gap-2">
                                   <span className={statusMeta.className}>{statusMeta.label}</span>
+                                  {approved && (
+                                    <>
+                                      <span aria-hidden="true">·</span>
+                                      <span
+                                        className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[11px] font-semibold ${publishMeta.badgeClassName}`}
+                                      >
+                                        {publishMeta.label}
+                                      </span>
+                                    </>
+                                  )}
                                   <span aria-hidden="true">·</span>
                                   <span>
                                     {isInherited
@@ -448,6 +496,12 @@ export function StepServicesPortfolio({
                                       : `${photoCount} work photo${photoCount === 1 ? '' : 's'}`}
                                   </span>
                                 </div>
+
+                                {approved && !publishMeta.published && (
+                                  <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                                    Unpublished in catalogue — your approval is preserved, and new bookings will resume when Uncedo republishes this service.
+                                  </div>
+                                )}
 
                                 {offeringMastery && (
                                   <MasteryProgressPanel

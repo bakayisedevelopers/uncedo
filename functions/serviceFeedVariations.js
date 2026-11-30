@@ -156,6 +156,42 @@ function resolveVariationLabels(optionTitle = '', trail = []) {
   return { title, variationLabel };
 }
 
+function resolveVariationFeedCopy({ option = null, service = null, trail = [] } = {}) {
+  const { title: fallbackTitle, variationLabel } = resolveVariationLabels(option?.title || service?.label || '', trail);
+  const fallbackDescription = String(option?.description || '').trim()
+    || String(service?.description || '').trim()
+    || `${String(option?.title || service?.label || 'Service').trim()} service available directly on WhatsApp.`;
+
+  let customTitle = '';
+  let customDescription = '';
+  if (Array.isArray(trail) && trail.length > 0) {
+    for (let idx = trail.length - 1; idx >= 0; idx -= 1) {
+      const step = trail[idx];
+      if (!customTitle && String(step?.feedTitle || '').trim()) {
+        customTitle = String(step.feedTitle).trim();
+      }
+      if (!customDescription && String(step?.feedDescription || '').trim()) {
+        customDescription = String(step.feedDescription).trim();
+      }
+      if (customTitle && customDescription) break;
+    }
+  }
+
+  const hasTrail = Array.isArray(trail) && trail.length > 0;
+  if (!customTitle && !hasTrail && String(option?.feedTitle || '').trim()) {
+    customTitle = String(option.feedTitle).trim();
+  }
+  if (!customDescription && String(option?.feedDescription || '').trim()) {
+    customDescription = String(option.feedDescription).trim();
+  }
+
+  return {
+    title: customTitle || fallbackTitle,
+    description: customDescription || fallbackDescription,
+    variationLabel,
+  };
+}
+
 function collectScopedOptionQuestions(service, selectedOption) {
   const questionnaire = service?.questionnaire || { required: [], optional: [] };
   const scoped = [];
@@ -240,6 +276,8 @@ function expandServiceOptionVariations({
             prompt: nextQuestion.prompt,
             value: choice.value,
             label: choice.label || choice.value,
+            feedTitle: String(choice.feedTitle || '').trim(),
+            feedDescription: String(choice.feedDescription || '').trim(),
             imageUrl: isValidImageUrl(choiceImage) ? choiceImage : '',
           },
         ],
@@ -269,7 +307,11 @@ function expandServiceOptionVariations({
     });
     if (!isValidImageUrl(imageUrl)) continue;
 
-    const { title, variationLabel } = resolveVariationLabels(option.title, leaf.trail);
+    const { title, description, variationLabel } = resolveVariationFeedCopy({
+      option,
+      service: normalizedService,
+      trail: leaf.trail,
+    });
     const answeredQuestions = leaf.trail.map(({ questionId, prompt, value, label }) => ({
       questionId,
       prompt,
@@ -289,9 +331,7 @@ function expandServiceOptionVariations({
       parentServiceLabel: normalizedService.label,
       categoryId: normalizedService.categoryId,
       categoryName: formatCategoryLabel(normalizedService.categoryName || normalizedService.categoryId),
-      description: String(option.description || '').trim()
-        || String(normalizedService.description || '').trim()
-        || `${option.title} service available directly on WhatsApp.`,
+      description,
       imageUrl,
       structuredAnswers: leaf.answers,
       answeredQuestions,
@@ -728,12 +768,17 @@ function validateAndQuoteWebFeedSelection({
       prompt: question.prompt,
       value: choice.value,
       label: choice.label || choice.value,
+      feedTitle: String(choice.feedTitle || '').trim(),
+      feedDescription: String(choice.feedDescription || '').trim(),
       imageUrl: isValidImageUrl(choice.imageUrl) ? String(choice.imageUrl).trim() : '',
     });
   }
 
-  const optionTitle = selectedOption?.title || service.label;
-  const { title, variationLabel } = resolveVariationLabels(optionTitle, trail);
+  const { title, description, variationLabel } = resolveVariationFeedCopy({
+    option: selectedOption || { title: service.label },
+    service,
+    trail,
+  });
   const answeredQuestions = trail.map(({ questionId, prompt, value, label }) => ({
     questionId,
     prompt,
@@ -754,6 +799,7 @@ function validateAndQuoteWebFeedSelection({
     service,
     selectedOption,
     title,
+    description,
     variationLabel,
     structuredAnswers: cleanBranchAnswers,
     answeredQuestions,
@@ -825,6 +871,7 @@ module.exports = {
   isFeedBranchableQuestion,
   persistWebFeedQuoteBatch,
   quoteFeedVariation,
+  resolveVariationFeedCopy,
   resolveVariationImageUrl,
   resolveVariationLabels,
   resolveWebFeedQuoteLock,

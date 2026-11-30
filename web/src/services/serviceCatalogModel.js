@@ -214,11 +214,13 @@ export function extractPicturedServiceOptions(catalogEntries = []) {
       if (seenKeys.has(uniqueKey)) return;
       seenKeys.add(uniqueKey);
 
+      const feedTitle = String(option.feedTitle || '').trim() || title;
       const rawPrice = Number(option.price ?? option.priceAdder ?? entry.pricing?.basePrice ?? 0);
       const priceValue = Number.isFinite(rawPrice) && rawPrice > 0 ? Math.round(rawPrice + travelFee) : 0;
       const priceLabel = formatOptionPriceLabel(priceValue, pricingMode);
       const description =
-        String(option.description || '').trim()
+        String(option.feedDescription || '').trim()
+        || String(option.description || '').trim()
         || String(entry.description || '').trim()
         || `${title} service available directly on WhatsApp.`;
       const baseCardId = `${serviceId}__${optionId}_${index}`;
@@ -229,7 +231,7 @@ export function extractPicturedServiceOptions(catalogEntries = []) {
         serviceId,
         optionId,
         optionTitle: title,
-        title,
+        title: feedTitle,
         variationLabel: '',
         answeredQuestions: [],
         structuredAnswers: {},
@@ -242,7 +244,7 @@ export function extractPicturedServiceOptions(catalogEntries = []) {
         priceLabel,
         imageUrl,
         whatsappUrl: buildWhatsAppOptionBookingUrl({
-          title,
+          title: feedTitle,
           parentServiceLabel,
           priceLabel,
           travelFee,

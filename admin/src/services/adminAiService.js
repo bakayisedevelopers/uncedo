@@ -61,3 +61,35 @@ export async function generateAdminOptionImage({
   }
   return payload;
 }
+
+export async function generateAdminFeedCopy({
+  targetType = 'question_option_single',
+  serviceContext = {},
+  serviceOptionContext = null,
+  dependencyChain = [],
+  precedingQuestions = [],
+  targetQuestion = null,
+  targetOptions = [],
+} = {}) {
+  const clients = await getFirebaseClients();
+  if (!clients?.functions || !clients?.httpsCallable) {
+    throw new Error('Firebase Functions is not configured for the admin app.');
+  }
+
+  const call = clients.httpsCallable(clients.functions, 'generateAdminFeedCopy');
+  const result = await call({
+    targetType,
+    serviceContext: serviceContext && typeof serviceContext === 'object' ? serviceContext : {},
+    serviceOptionContext: serviceOptionContext && typeof serviceOptionContext === 'object' ? serviceOptionContext : null,
+    dependencyChain: Array.isArray(dependencyChain) ? dependencyChain : [],
+    precedingQuestions: Array.isArray(precedingQuestions) ? precedingQuestions : [],
+    targetQuestion: targetQuestion && typeof targetQuestion === 'object' ? targetQuestion : null,
+    targetOptions: Array.isArray(targetOptions) ? targetOptions : [],
+  });
+
+  const payload = result?.data || {};
+  if (!Array.isArray(payload?.items) || payload.items.length === 0) {
+    throw new Error('AI did not return usable feed copy.');
+  }
+  return payload;
+}

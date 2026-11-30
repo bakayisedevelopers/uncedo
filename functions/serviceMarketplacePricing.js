@@ -81,6 +81,8 @@ function normalizeOption(option = {}) {
     materialAdder: roundCurrency(normalizeNumber(option.materialAdder, 0)),
     multiplier: pricingType === 'multiplier' ? Math.max(0, normalizeNumber(rawMultiplier, 1)) : 1,
     imageUrl: String(option.imageUrl || option.imageUri || '').trim(),
+    feedTitle: String(option.feedTitle || '').trim(),
+    feedDescription: String(option.feedDescription || '').trim(),
     dependsOn: option.dependsOn && typeof option.dependsOn === 'object' && option.dependsOn.questionId ? {
       questionId: String(option.dependsOn.questionId).trim(),
       optionValue: depValues[0] || '',
@@ -100,6 +102,8 @@ function normalizeServiceOption(option = {}, index = 0) {
     id,
     title: rawTitle || id,
     description: String(option.description || '').trim(),
+    feedTitle: String(option.feedTitle || '').trim(),
+    feedDescription: String(option.feedDescription || '').trim(),
     imageUrl: String(option.imageUrl || '').trim(),
     price: Math.max(0, roundCurrency(normalizeNumber(option.price ?? option.priceAdder ?? 0, 0))),
     selectedQuestionIds: [...new Set(

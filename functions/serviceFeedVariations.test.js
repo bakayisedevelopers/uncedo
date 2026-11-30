@@ -329,3 +329,114 @@ test('persistWebFeedQuoteBatch embeds synchronous wfq ref into whatsappUrl and r
     'expired',
   );
 });
+
+test('uses custom feedTitle and feedDescription on question choices and service options while keeping optionTitle and answeredQuestions intact', () => {
+  const customCatalog = [
+    {
+      id: 'haircut',
+      categoryId: 'barber',
+      categoryName: 'Barber',
+      label: 'Haircut',
+      description: 'Precision barber cuts.',
+      active: true,
+      approved: true,
+      pricing: { basePrice: 120, travelFee: 35 },
+      options: [
+        {
+          id: 'brush_cut',
+          title: 'Brush Cut',
+          description: 'Uniform brush cut.',
+          feedTitle: 'Classic Brush Cut',
+          feedDescription: 'A crisp, even brush cut shaped neatly at your place.',
+          price: 120,
+          imageUrl: 'https://cdn.example.com/brush-cut.jpg',
+          selectedQuestionIds: ['want_dye'],
+        },
+        {
+          id: 'plain_trim',
+          title: 'Plain Trim',
+          description: 'Quick line-up and trim.',
+          feedTitle: 'Sharp Beard & Edge Trim',
+          feedDescription: 'A clean, sharp line-up and trim without the wait.',
+          price: 90,
+          imageUrl: 'https://cdn.example.com/trim.jpg',
+          requiresNoOptionSpecificQuestions: true,
+        },
+      ],
+      questionnaire: {
+        required: [
+          {
+            id: 'want_dye',
+            prompt: 'Do you want dye?',
+            type: 'option-specific',
+            answerType: 'enum',
+            options: [
+              {
+                value: 'no',
+                label: 'No',
+                feedTitle: 'Natural Brush Cut',
+                feedDescription: 'A clean brush cut styled fresh with no hair dye.',
+              },
+              { value: 'yes', label: 'Yes', priceAdder: 20 },
+            ],
+          },
+          {
+            id: 'dye_color',
+            prompt: 'Color of dye?',
+            type: 'dependent',
+            answerType: 'enum',
+            dependencyRule: {
+              dependsOnQuestionId: 'want_dye',
+              dependsOnOptionValue: 'yes',
+              dependsOnOptionValues: ['yes'],
+            },
+            options: [
+              {
+                value: 'black',
+                label: 'Black',
+                priceAdder: 60,
+                feedTitle: 'Black-Dyed Brush Cut',
+                feedDescription: 'A brush cut finished with rich black hair dye.',
+              },
+              {
+                value: 'grey',
+                label: 'Grey',
+                priceAdder: 70,
+              },
+            ],
+          },
+        ],
+        optional: [],
+      },
+    },
+  ];
+
+  const feed = buildLiveServiceFeed({
+    entries: customCatalog,
+    signalContextByCategory: { barber: { demand: 1, supply: 2 } },
+    nowMs: new Date('2026-04-14T08:00:00Z').getTime(),
+  });
+
+  const plainTrim = feed.find((item) => item.optionId === 'plain_trim');
+  const noDye = feed.find((item) => item.structuredAnswers.want_dye === 'no');
+  const blackDye = feed.find((item) => item.structuredAnswers.dye_color === 'black');
+  const greyDye = feed.find((item) => item.structuredAnswers.dye_color === 'grey');
+
+  assert.equal(plainTrim.title, 'Sharp Beard & Edge Trim');
+  assert.equal(plainTrim.optionTitle, 'Plain Trim');
+  assert.equal(plainTrim.description, 'A clean, sharp line-up and trim without the wait.');
+
+  assert.equal(noDye.title, 'Natural Brush Cut');
+  assert.equal(noDye.description, 'A clean brush cut styled fresh with no hair dye.');
+  assert.equal(noDye.answeredQuestions.length, 1);
+
+  assert.equal(blackDye.title, 'Black-Dyed Brush Cut');
+  assert.equal(blackDye.description, 'A brush cut finished with rich black hair dye.');
+  assert.equal(blackDye.optionTitle, 'Brush Cut');
+  assert.equal(blackDye.answeredQuestions.length, 2);
+
+  // Without choice-level feed copy, inherits service option's feedDescription and falls back to mechanical title
+  assert.equal(greyDye.title, 'Brush Cut · Grey');
+  assert.equal(greyDye.description, 'A crisp, even brush cut shaped neatly at your place.');
+});
+

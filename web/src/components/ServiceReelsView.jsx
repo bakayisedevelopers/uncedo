@@ -46,6 +46,7 @@ export default function ServiceReelsView({
   onActiveItemChange,
   onRefreshFeed,
   onApplySearch,
+  onServiceUnavailable,
   onClose,
 }) {
   const scrollerRef = useRef(null);
@@ -72,6 +73,13 @@ export default function ServiceReelsView({
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchDraft, setSearchDraft] = useState(activeSearchQuery);
   const [lockingBookingId, setLockingBookingId] = useState('');
+  const [bookingNotice, setBookingNotice] = useState('');
+
+  const effectiveStatusBanner = statusBanner || bookingNotice;
+  const handleDismissBanner = useCallback(() => {
+    setBookingNotice('');
+    onDismissStatusBanner?.();
+  }, [onDismissStatusBanner]);
 
   const currentItem = items[snappedIndex] || items[0] || null;
 
@@ -283,31 +291,38 @@ export default function ServiceReelsView({
     event?.stopPropagation?.();
     if (!item || lockingBookingId) return;
 
-    const expiresAtMs = Number(item.quoteExpiresAtMs || 0);
-    const hasFreshBatchLock = Boolean(
-      item.quoteLockRef
-      && item.whatsappUrl
-      && (!expiresAtMs || Date.now() < expiresAtMs - 60_000),
-    );
-    if (hasFreshBatchLock) {
-      if (typeof window !== 'undefined') {
-        window.location.assign(item.whatsappUrl);
-      }
-      return;
-    }
-
     const itemId = item.id || 'booking';
     setLockingBookingId(itemId);
+    setBookingNotice('');
     try {
       const result = await createFeedBookingLock(item);
-      const targetUrl = result?.whatsappUrl || item.whatsappUrl;
+      if (result?.unavailable) {
+        const message = result.message
+          || `${item.parentServiceLabel || item.title || 'This service'} is currently unpublished and unavailable to book.`;
+        if (onServiceUnavailable) {
+          onServiceUnavailable(item, message);
+        } else {
+          setBookingNotice(message);
+        }
+        return;
+      }
+
+      const expiresAtMs = Number(item.quoteExpiresAtMs || 0);
+      const hasFreshBatchLock = Boolean(
+        item.quoteLockRef
+        && item.whatsappUrl
+        && (!expiresAtMs || Date.now() < expiresAtMs - 60_000),
+      );
+      const targetUrl = (result?.locked && result?.whatsappUrl)
+        ? result.whatsappUrl
+        : (hasFreshBatchLock ? item.whatsappUrl : (result?.whatsappUrl || item.whatsappUrl));
       if (targetUrl && typeof window !== 'undefined') {
         window.location.assign(targetUrl);
       }
     } finally {
       setLockingBookingId((curr) => (curr === itemId ? '' : curr));
     }
-  }, [lockingBookingId]);
+  }, [lockingBookingId, onServiceUnavailable]);
 
   const sendAskQuestion = useCallback(async (questionText, { appendUserTurn = true } = {}) => {
     const target = commentsItem;
@@ -589,13 +604,13 @@ export default function ServiceReelsView({
           </div>
         </div>
 
-        {/* Status Toast Banner (e.g. No items found -> feed refreshed) */}
-        {statusBanner && (
+        {/* Status Toast Banner (e.g. No items found -> feed refreshed, or unavailable service) */}
+        {effectiveStatusBanner && (
           <div className="pointer-events-auto absolute inset-x-4 top-16 z-30 flex items-center justify-between gap-3 rounded-2xl border border-white/15 bg-zinc-900/90 px-4 py-3 text-xs font-medium text-white shadow-xl backdrop-blur-md">
-            <span>{statusBanner}</span>
+            <span>{effectiveStatusBanner}</span>
             <button
               type="button"
-              onClick={onDismissStatusBanner}
+              onClick={handleDismissBanner}
               aria-label="Dismiss notification"
               className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-white/70 hover:bg-white/10 hover:text-white"
             >
@@ -720,18 +735,6 @@ export default function ServiceReelsView({
             >
               {currentItem.description}
             </p>
-
-            {Array.isArray(currentItem.answeredQuestions) && currentItem.answeredQuestions.length > 0 && !isExpanded && (
-              <p className="truncate text-xs font-medium text-zinc-200/90 drop-shadow">
-                {currentItem.answeredQuestions
-                  .map((ans) => `${ans.label || ans.value}`)
-                  .filter(Boolean)
-                  .join(' · ')}
-                {Number(currentItem.travelFee || 0) > 0
-                  ? ` · Incl. R${Math.round(Number(currentItem.travelFee))} travel`
-                  : ''}
-              </p>
-            )}
 
             {isExpanded && (
               <div className="space-y-1 text-xs leading-relaxed text-zinc-200/95 drop-shadow">
@@ -915,13 +918,13 @@ export default function ServiceReelsView({
         </header>
 
         {/* Desktop Status Banner */}
-        {statusBanner && (
+        {effectiveStatusBanner && (
           <div className="mx-auto mt-3 flex w-full max-w-7xl items-center justify-between gap-3 px-6">
             <div className="flex w-full items-center justify-between gap-3 rounded-2xl border border-white/15 bg-zinc-900 px-4 py-2.5 text-xs font-medium text-zinc-100">
-              <span>{statusBanner}</span>
+              <span>{effectiveStatusBanner}</span>
               <button
                 type="button"
-                onClick={onDismissStatusBanner}
+                onClick={handleDismissBanner}
                 aria-label="Dismiss notification"
                 className="inline-flex h-6 w-6 items-center justify-center rounded-full text-zinc-400 hover:bg-white/10 hover:text-white"
               >

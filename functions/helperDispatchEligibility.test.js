@@ -204,3 +204,65 @@ test('dispatch matching relies strictly on serviceId and optionId even when serv
   assert.deepEqual(dispatch.approvedOptionKeys, ['hairstyles::knotless_braids']);
 });
 
+test('unpublished catalog services are excluded from dispatch even when helper offerings retain approved status', () => {
+  const catalogIndex = {
+    activeEntries: [
+      {
+        id: 'barber',
+        categoryId: 'grooming',
+        label: 'Barber',
+        active: true,
+        approved: true,
+        optionApplicationMode: 'per_option',
+        options: [{ id: 'fade', title: 'Fade' }],
+      },
+    ],
+    activeCatalogIds: new Set(['barber']),
+    byId: new Map([
+      ['barber', {
+        id: 'barber',
+        categoryId: 'grooming',
+        label: 'Barber',
+        active: true,
+        approved: true,
+        optionApplicationMode: 'per_option',
+        options: [{ id: 'fade', title: 'Fade' }],
+      }],
+    ]),
+  };
+
+  const approvedOfferings = [
+    {
+      serviceId: 'barber',
+      categoryId: 'grooming',
+      optionId: 'fade',
+      status: 'approved',
+      active: true,
+      approved: true,
+      verified: true,
+    },
+    {
+      serviceId: 'hairstyles', // Not in active catalogIndex because it became unpublished
+      categoryId: 'grooming',
+      optionId: 'knotless_braids',
+      status: 'approved',
+      active: true,
+      approved: true,
+      verified: true,
+    },
+  ];
+
+  assert.equal(
+    helperServiceOfferingMatchesRequest(approvedOfferings[1], 'grooming', ['hairstyles'], catalogIndex, 'knotless_braids'),
+    false,
+  );
+  assert.equal(
+    helperServiceOfferingMatchesRequest(approvedOfferings[0], 'grooming', ['barber'], catalogIndex, 'fade'),
+    true,
+  );
+
+  const dispatch = buildHelperDispatchServiceIds(approvedOfferings, catalogIndex);
+  assert.deepEqual(dispatch.serviceIds, ['barber']);
+  assert.deepEqual(dispatch.approvedOptionKeys, ['barber::fade']);
+});
+

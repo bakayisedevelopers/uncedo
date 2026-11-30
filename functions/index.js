@@ -14,6 +14,7 @@ const {
 } = require('./serviceMarketplacePricing');
 const { generateAdminServiceDraft: runAdminAiServiceDraft } = require('./adminAiServiceAssistant');
 const { generateAdminOptionImage: runAdminAiOptionImage } = require('./adminAiServiceImage');
+const { generateAdminFeedCopy: runAdminAiFeedCopy } = require('./adminAiFeedCopy');
 const { runServiceCatalogAskAi } = require('./serviceCatalogAskAi');
 const {
   LEGAL_ENTITY_NAME,
@@ -1039,6 +1040,39 @@ function isHelperUserRecord(user = {}) {
   return roles.has('helper') || roles.has('provider') || roles.has('tutor');
 }
 
+function isServiceCatalogEntryPublished(entry = null) {
+  return Boolean(entry && entry.active === true && entry.approved === true);
+}
+
+function findMatchingCatalogServiceEntry(entries = [], { serviceId = '', query = '' } = {}) {
+  const idInput = String(serviceId || '').trim().toLowerCase();
+  const idToken = normalizeServiceToken(serviceId);
+  const queryInput = String(query || '').trim().toLowerCase();
+  const queryToken = normalizeServiceToken(query);
+  const list = Array.isArray(entries) ? entries.filter(Boolean) : [];
+  if (idInput || idToken) {
+    const exactId = list.find((s) => (
+      String(s.id || '').trim().toLowerCase() === idInput
+      || (idToken && normalizeServiceToken(s.id) === idToken)
+    ));
+    if (exactId) return exactId;
+  }
+  if (queryInput || queryToken) {
+    const exactQuery = list.find((s) => (
+      String(s.id || '').trim().toLowerCase() === queryInput
+      || String(s.label || '').trim().toLowerCase() === queryInput
+      || (queryToken && (normalizeServiceToken(s.id) === queryToken || normalizeServiceToken(s.label) === queryToken))
+    ));
+    if (exactQuery) return exactQuery;
+    const partialQuery = list.find((s) => (
+      String(s.label || '').toLowerCase().includes(queryInput)
+      || String(s.id || '').toLowerCase().includes(queryInput)
+    ));
+    if (partialQuery) return partialQuery;
+  }
+  return null;
+}
+
 function normalizeServiceCatalogEntry(entry = {}) {
   return normalizeMarketplaceServiceCatalogEntry(entry);
 }
@@ -2050,7 +2084,6 @@ exports.getPublicServiceFeed = onRequest({ cors: true, invoker: 'public', maxIns
       publicFeedResponseCache
       && (nowMs - publicFeedResponseCache.generatedAtMs) < PUBLIC_FEED_RESPONSE_CACHE_TTL_MS
       && Array.isArray(publicFeedResponseCache.items)
-      && publicFeedResponseCache.items.length > 0
     ) {
       res.set('Cache-Control', 'public, max-age=15, s-maxage=30');
       res.status(200).json({
@@ -2064,7 +2097,7 @@ exports.getPublicServiceFeed = onRequest({ cors: true, invoker: 'public', maxIns
     }
 
     const catalogEntries = await getLiveServiceCatalogEntries();
-    const activeEntries = catalogEntries.filter((entry) => entry && entry.active !== false && entry.approved !== false);
+    const activeEntries = catalogEntries.filter((entry) => isServiceCatalogEntryPublished(entry));
     const categories = [...new Set(
       activeEntries
         .map((entry) => String(entry.categoryId || '').trim().toLowerCase())
@@ -2127,9 +2160,18 @@ exports.createWebFeedBookingLock = onRequest({ cors: true, invoker: 'public', ma
     const catalogEntries = await getLiveServiceCatalogEntries();
     const matchedService = catalogEntries.find((entry) => String(entry?.id || '').trim().toLowerCase() === serviceId);
     if (!matchedService) {
-      res.status(404).json({ success: false, message: 'Selected service was not found.' });
+      res.status(404).json({ success: false, code: 'service-unavailable', message: 'Selected service was not found.' });
       return;
     }
+    if (!isServiceCatalogEntryPublished(matchedService)) {
+      res.status(400).json({
+        success: false,
+        code: 'service-unavailable',
+        message: `${matchedService.label || 'This service'} is currently unpublished and cannot be booked.`,
+      });
+      return;
+    }
+    const publishedEntries = catalogEntries.filter((entry) => isServiceCatalogEntryPublished(entry));
 
     const now = Date.now();
     const liveSignals = await resolveMarketplaceSignalContext({
@@ -2138,7 +2180,7 @@ exports.createWebFeedBookingLock = onRequest({ cors: true, invoker: 'public', ma
       signalContext: { now: new Date(now) },
     });
     const validated = validateAndQuoteWebFeedSelection({
-      entries: catalogEntries,
+      entries: publishedEntries,
       serviceId,
       selectedOptionId,
       structuredAnswers,
@@ -5104,7 +5146,7 @@ async function submitWhatsAppHelperServices({
     }
   }
   if (!helperUid) return { code: 'helper-authentication-required' };
-  const catalogue = (await getLiveServiceCatalogEntries()).filter((entry) => entry.active !== false && entry.approved !== false);
+  const catalogue = (await getLiveServiceCatalogEntries()).filter((entry) => isServiceCatalogEntryPublished(entry));
   const requested = (Array.isArray(requestedServiceIds) ? requestedServiceIds : []).map((item) => String(item || '').trim()).filter(Boolean).slice(0, 10);
   const requestedOptions = Array.isArray(requestedServiceOptions) && requestedServiceOptions.length
     ? requestedServiceOptions
@@ -5182,6 +5224,9 @@ async function submitWhatsAppHelperServices({
         active: false,
         approved: false,
         verified: false,
+        catalogPublished: true,
+        catalogActive: true,
+        catalogApproved: true,
         photos: [],
         approvalSource: '',
         derivedFromBundleIds: [],
@@ -5214,6 +5259,11 @@ async function applyForHelperServicesInFirestore({
   selectedOptions = [],
   existingOfferings = [],
 }) {
+  if (!isServiceCatalogEntryPublished(catalogEntry)) {
+    throw Object.assign(new Error('Selected service is currently unpublished and not available for helper application.'), {
+      code: 'service-unavailable',
+    });
+  }
   const serviceSlug = normalizeServiceToken(catalogEntry.id);
   const serviceName = String(catalogEntry.label || catalogEntry.id).trim();
   const isUnified = catalogEntry.optionApplicationMode === 'unified';
@@ -5297,6 +5347,9 @@ async function applyForHelperServicesInFirestore({
         active: false,
         approved: false,
         verified: false,
+        catalogPublished: true,
+        catalogActive: true,
+        catalogApproved: true,
         photos: preservedPhotos,
         approvalSource: '',
         declineReason: '',
@@ -6284,22 +6337,17 @@ function buildWhatsAppAssistantToolRegistry({ identityId, conversationRef, event
         if (!serviceId && !query) {
           return { code: 'missing-query', error: 'Please provide a service ID or keyword.' };
         }
-        const entries = (await getLiveServiceCatalogEntries())
-          .filter((service) => service.active === true && service.approved === true);
-        let matched = null;
-        if (serviceId) {
-          matched = entries.find((s) => s.id?.toLowerCase() === serviceId);
-        }
-        if (!matched && query) {
-          matched = entries.find((s) => s.id?.toLowerCase() === query || s.label?.toLowerCase() === query);
-          if (!matched) {
-            matched = entries.find((s) => s.label?.toLowerCase().includes(query) || s.id?.toLowerCase().includes(query) || s.description?.toLowerCase().includes(query));
-          }
-        }
+        const rawCatalog = await getLiveServiceCatalogEntries();
+        const entries = rawCatalog.filter((service) => isServiceCatalogEntryPublished(service));
+        const matched = findMatchingCatalogServiceEntry(entries, { serviceId, query });
         if (!matched) {
+          const unpublishedMatch = findMatchingCatalogServiceEntry(rawCatalog, { serviceId, query });
           return {
             code: 'not-found',
             query: serviceId || query,
+            ...(unpublishedMatch && !isServiceCatalogEntryPublished(unpublishedMatch)
+              ? { error: `${unpublishedMatch.label || 'That service'} is currently unpublished and unavailable.` }
+              : {}),
             availableServices: entries.slice(0, 8).map((s) => s.label || s.id),
           };
         }
@@ -6395,20 +6443,24 @@ function buildWhatsAppAssistantToolRegistry({ identityId, conversationRef, event
         if (!serviceId && !query) {
           return { code: 'missing-query', error: 'Please specify the service you wish to book.' };
         }
-        const entries = (await getLiveServiceCatalogEntries())
-          .filter((service) => service.active === true && service.approved === true);
-        let matched = null;
-        if (serviceId) {
-          matched = entries.find((s) => s.id?.toLowerCase() === serviceId);
-        }
-        if (!matched && query) {
-          matched = entries.find((s) => s.id?.toLowerCase() === query || s.label?.toLowerCase() === query);
-          if (!matched) {
-            matched = entries.find((s) => s.label?.toLowerCase().includes(query) || s.id?.toLowerCase().includes(query) || s.description?.toLowerCase().includes(query));
-          }
-        }
+        const rawCatalog = await getLiveServiceCatalogEntries();
+        const entries = rawCatalog.filter((service) => isServiceCatalogEntryPublished(service));
+        const matched = findMatchingCatalogServiceEntry(entries, { serviceId, query });
         if (!matched) {
-          return { code: 'not-found', query: serviceId || query };
+          const unpublishedMatch = findMatchingCatalogServiceEntry(rawCatalog, { serviceId, query });
+          if (unpublishedMatch && !isServiceCatalogEntryPublished(unpublishedMatch) && context.conversationRef) {
+            await context.conversationRef.set({
+              lastViewedServiceId: admin.firestore.FieldValue.delete(),
+              updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+            }, { merge: true }).catch(() => null);
+          }
+          return {
+            code: 'not-found',
+            query: serviceId || query,
+            ...(unpublishedMatch && !isServiceCatalogEntryPublished(unpublishedMatch)
+              ? { error: `${unpublishedMatch.label || 'That service'} is currently unpublished and cannot be booked right now.` }
+              : {}),
+          };
         }
         const resolvedOption = resolveWhatsAppServiceOption(matched, {
           optionId: serviceOptionQuery,
@@ -6534,12 +6586,16 @@ function buildWhatsAppAssistantToolRegistry({ identityId, conversationRef, event
 
         const matchedService = matchCatalogService(catalogEntries, { serviceId: rawServiceId, query: rawQuery });
         if (!matchedService) {
+          const unpublishedMatch = findMatchingCatalogServiceEntry(rawCatalog, { serviceId: rawServiceId, query: rawQuery });
           if (eligibleAnalyses.length) {
             await saveSelectionState({ stage: 'selecting_service' });
           }
           return {
             code: 'service-not-found',
             query: rawServiceId || rawQuery,
+            ...(unpublishedMatch && !isServiceCatalogEntryPublished(unpublishedMatch)
+              ? { error: `${unpublishedMatch.label || 'That service'} is currently unpublished and not available for new helper applications.` }
+              : {}),
             availableServices: formatServicesPayload(eligibleAnalyses),
           };
         }
@@ -8296,9 +8352,9 @@ function formatWhatsAppToolResult(toolName, result = {}) {
     }
     if (result.code === 'service-not-found') {
       const suggestions = Array.isArray(result.availableServices) && result.availableServices.length
-        ? `\n\nAvailable services: ${result.availableServices.map((item) => item.label).join(', ')}.`
+        ? `\n\nAvailable published services: ${result.availableServices.map((item) => item.label).join(', ')}.`
         : '';
-      return `I could not find a service matching "${result.query || ''}".${suggestions}`;
+      return `${result.error || `I could not find a published service matching "${result.query || ''}".`}${suggestions}`;
     }
     if (result.code === 'service-selection-required') {
       const list = Array.isArray(result.availableServices)
@@ -8360,7 +8416,7 @@ function formatWhatsAppToolResult(toolName, result = {}) {
         : `You have an unpaid completed Uncedo request (*${refLabel}*${amountSuffix}). Please pay your outstanding balance before booking again.`;
     }
     if (result.code === 'not-found') {
-      return `🔍 I couldn't find the service you requested to book. Please check the service name or select from our available services.`;
+      return result.error || `🔍 I couldn't find that published service to book. Please check the service name or select from our available services.`;
     }
     if (result.code === 'booking_started') {
       const hasUnselectedOptions = Array.isArray(result.serviceOptions) && result.serviceOptions.length > 0 && !result.selectedOptionId;
@@ -8396,9 +8452,9 @@ function formatWhatsAppToolResult(toolName, result = {}) {
   if (toolName === 'getServiceDetails') {
     if (result.code === 'not-found') {
       const suggestions = Array.isArray(result.availableServices) && result.availableServices.length
-        ? `\n\nAvailable services include: ${result.availableServices.join(', ')}.`
+        ? `\n\nAvailable published services include: ${result.availableServices.join(', ')}.`
         : '';
-      return `🔍 I couldn't find a service matching "${result.query}".${suggestions}`;
+      return `${result.error || `🔍 I couldn't find a service matching "${result.query}".`}${suggestions}`;
     }
     if (result.code === 'found') {
       const lines = [
@@ -11418,7 +11474,11 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
         const targetServiceId = buttonId.slice(HELPER_ADD_BUTTONS.PICK_SERVICE_PREFIX.length);
         const entryAnalysis = analyses.find((item) => normalizeToken(item.id) === normalizeToken(targetServiceId));
         if (!entryAnalysis) {
-          const menu = buildHelperAddServiceMenu(analyses, { leadIn: 'I could not find that service in the current catalogue.' });
+          const unpublishedService = findMatchingCatalogServiceEntry(rawCatalog, { serviceId: targetServiceId });
+          const leadIn = unpublishedService && !isServiceCatalogEntryPublished(unpublishedService)
+            ? `*${unpublishedService.label}* is currently unpublished and not available for new helper applications.`
+            : 'I could not find that service in the current published catalogue.';
+          const menu = buildHelperAddServiceMenu(analyses, { leadIn });
           await persistAppState({ stage: 'selecting_service', servicePage: 0 });
           await reply(menu.text, menu.interactive);
         } else if (!entryAnalysis.canApplyMore) {
@@ -11869,6 +11929,26 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
       }
     }
 
+    const rawCatalog = await getLiveServiceCatalogEntries();
+    const rawCatalogById = new Map(
+      rawCatalog.map((service) => [String(service?.id || '').trim().toLowerCase(), service]),
+    );
+    const catalog = rawCatalog.filter((service) => isServiceCatalogEntryPublished(service));
+    const clearConversationDraftState = async () => {
+      if (activeDraftRef) {
+        await activeDraftRef.delete().catch(() => null);
+      }
+      await conversationRef.set({
+        activeDraftId: admin.firestore.FieldValue.delete(),
+        lastViewedServiceId: admin.firestore.FieldValue.delete(),
+        currentMode: 'assistant',
+        currentIntent: '',
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      }, { merge: true }).catch(() => null);
+      activeDraft = null;
+      activeDraftRef = null;
+    };
+
     if (inbound.type !== 'text') {
       if (inbound.type === 'location') {
         const serviceLocation = normalizeWhatsAppHelperLocation(inbound.location || {}, {
@@ -11879,6 +11959,17 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
         if (!serviceLocation || !isHelperLocationFresh(serviceLocation)) {
           await reply('I could not use that location pin because its coordinates or timestamp are invalid or too old. Please share your current location again.');
         } else if (activeDraft && activeDraftRef) {
+          const activeDraftServiceId = String(activeDraft.serviceId || '').trim().toLowerCase();
+          const draftPublishedService = catalog.find((service) => service.id === activeDraftServiceId);
+          if (!draftPublishedService) {
+            const unpublishedDraftService = rawCatalogById.get(activeDraftServiceId);
+            await clearConversationDraftState();
+            await reply(formatWhatsAppText(
+              `Sorry, *${unpublishedDraftService?.label || activeDraftServiceId || 'that service'}* is currently unpublished and cannot be booked right now. Ask me to show available services whenever you'd like to book something else.`,
+            ));
+            await jobRef.set({ status: 'completed', intent: 'service_booking', reason: 'draft_service_unpublished', updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
+            return;
+          }
           await activeDraftRef.set({
             location: serviceLocation,
             locationPinRequired: false,
@@ -11925,8 +12016,6 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
       }
     }
 
-    const catalog = (await getLiveServiceCatalogEntries())
-      .filter((service) => service.active === true && service.approved === true);
     if (inbound.actionChoice?.type === 'service_information') {
       const targetSvcId = String(inbound.actionChoice.serviceId || '').trim().toLowerCase();
       const infoService = catalog.find((service) => String(service.id || '').toLowerCase() === targetSvcId);
@@ -11964,28 +12053,122 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
         }, { merge: true });
         return;
       }
+      const unpublishedInfoService = rawCatalogById.get(targetSvcId);
+      if (unpublishedInfoService && !isServiceCatalogEntryPublished(unpublishedInfoService)) {
+        await conversationRef.set({
+          lastViewedServiceId: admin.firestore.FieldValue.delete(),
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        }, { merge: true }).catch(() => null);
+        await reply(formatWhatsAppText(
+          `*${unpublishedInfoService.label}* is currently unpublished and not available for booking right now. Reply *services* to view currently published Uncedo services.`,
+        ));
+        await jobRef.set({
+          phase: 'outbound_completed',
+          outboundAttempted: true,
+          outboundCompleted: true,
+          status: 'completed',
+          intent: 'service_information',
+          reason: 'service_unpublished',
+          toolCallCount: 0,
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        }, { merge: true });
+        return;
+      }
     }
+
+    if (inbound.actionChoice?.type === 'service_booking') {
+      const targetSvcId = String(inbound.actionChoice.serviceId || '').trim().toLowerCase();
+      const publishedTarget = catalog.find((service) => String(service.id || '').toLowerCase() === targetSvcId);
+      if (!publishedTarget) {
+        const unpublishedTarget = rawCatalogById.get(targetSvcId);
+        if (String(activeDraft?.serviceId || '').trim().toLowerCase() === targetSvcId) {
+          await clearConversationDraftState();
+        }
+        await reply(formatWhatsAppText(
+          unpublishedTarget && !isServiceCatalogEntryPublished(unpublishedTarget)
+            ? `Sorry, *${unpublishedTarget.label}* is currently unpublished and cannot be booked right now. Reply *services* to see what is available.`
+            : 'Sorry, that service is no longer available to book. Reply *services* to see our currently published services.',
+        ));
+        await jobRef.set({
+          phase: 'outbound_completed',
+          outboundAttempted: true,
+          outboundCompleted: true,
+          status: 'completed',
+          intent: 'service_booking',
+          reason: 'service_unpublished',
+          toolCallCount: 0,
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        }, { merge: true });
+        return;
+      }
+    }
+
     const webFeedQuoteRefCode = inbound.type === 'text' ? extractWebFeedQuoteRef(originalUserText) : '';
     let resolvedWebFeedQuote = null;
     if (webFeedQuoteRefCode) {
+      let candidateLock = null;
+      let candidateLockCode = webFeedQuoteRefCode;
       if (/^wfq_/i.test(webFeedQuoteRefCode)) {
         const batchLock = await resolveWebFeedQuoteLock({ db, text: webFeedQuoteRefCode }).catch(() => null);
-        if (batchLock && catalog.some((service) => service.id === String(batchLock.serviceId || '').trim().toLowerCase())) {
-          resolvedWebFeedQuote = {
-            lockCode: batchLock.fullRef || webFeedQuoteRefCode,
-            ...batchLock,
-          };
+        if (batchLock) {
+          candidateLock = batchLock;
+          candidateLockCode = batchLock.fullRef || webFeedQuoteRefCode;
         }
       } else {
         const feedQuoteSnap = await db.collection('webFeedQuotes').doc(webFeedQuoteRefCode).get().catch(() => null);
         if (feedQuoteSnap?.exists) {
-          const candidateLock = feedQuoteSnap.data() || {};
-          if (catalog.some((service) => service.id === String(candidateLock.serviceId || '').trim().toLowerCase())) {
-            resolvedWebFeedQuote = { lockCode: webFeedQuoteRefCode, ...candidateLock };
+          candidateLock = feedQuoteSnap.data() || null;
+        }
+      }
+      if (candidateLock) {
+        const candidateSvcId = String(candidateLock.serviceId || '').trim().toLowerCase();
+        if (catalog.some((service) => service.id === candidateSvcId)) {
+          resolvedWebFeedQuote = { lockCode: candidateLockCode, ...candidateLock };
+        } else {
+          const unpublishedFeedService = rawCatalogById.get(candidateSvcId);
+          if (String(activeDraft?.serviceId || '').trim().toLowerCase() === candidateSvcId) {
+            await clearConversationDraftState();
           }
+          await reply(formatWhatsAppText(
+            `Sorry, *${unpublishedFeedService?.label || candidateLock.title || 'that service'}* is currently unpublished and cannot be booked right now. Reply *services* to view currently published services.`,
+          ));
+          await jobRef.set({
+            phase: 'outbound_completed',
+            outboundAttempted: true,
+            outboundCompleted: true,
+            status: 'completed',
+            intent: 'service_booking',
+            reason: 'web_feed_service_unpublished',
+            toolCallCount: 0,
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          }, { merge: true });
+          return;
         }
       }
     }
+
+    if (activeDraft && !catalog.some((service) => service.id === String(activeDraft.serviceId || '').trim().toLowerCase())) {
+      const deadServiceId = String(activeDraft.serviceId || '').trim().toLowerCase();
+      const unpublishedDraftService = rawCatalogById.get(deadServiceId);
+      await clearConversationDraftState();
+      if (['booking_option', 'service_address_target', 'saved_address_confirmation', 'questionnaire_option'].includes(inbound.actionChoice?.type)) {
+        await reply(formatWhatsAppText(
+          `Your booking draft for *${unpublishedDraftService?.label || deadServiceId || 'that service'}* was closed because that service is currently unpublished. Reply *services* to view currently published services.`,
+        ));
+        await jobRef.set({
+          phase: 'outbound_completed',
+          outboundAttempted: true,
+          outboundCompleted: true,
+          status: 'completed',
+          intent: 'service_booking',
+          reason: 'draft_service_unpublished',
+          toolCallCount: 0,
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        }, { merge: true });
+        return;
+      }
+    }
+
     const selectedService = activeDraft
       ? catalog.find((service) => service.id === activeDraft.serviceId)
       : (resolvedWebFeedQuote ? catalog.find((service) => service.id === String(resolvedWebFeedQuote.serviceId || '').trim().toLowerCase()) : null);
@@ -12527,7 +12710,7 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
           const helperOfferings = await getHelperServiceOfferings(toolAuthorization.uid);
           const analyses = analyzeHelperServiceCatalog(catalog, helperOfferings);
           const leadIn = helperServiceAppObservation.code === 'service-not-found'
-            ? `I couldn't find a service matching "${helperServiceAppObservation.query || ''}".`
+            ? (helperServiceAppObservation.error || `I couldn't find a published service matching "${helperServiceAppObservation.query || ''}".`)
             : '';
           const menu = buildHelperAddServiceMenu(analyses, { page: 0, leadIn });
           await reply(menu.text, menu.interactive);
@@ -15785,6 +15968,7 @@ exports.syncHelperOfferingsOnServiceCatalogWrite = onDocumentWritten({
   ...MICRO_CPU_OPTIONS,
 }, async (event) => {
   serviceCatalogCache = { loadedAtMs: 0, entries: [] };
+  publicFeedResponseCache = null;
 
   const rawServiceId = String(event.params?.serviceId || '').trim();
   const canonicalServiceId = normalizeServiceToken(rawServiceId);
@@ -15818,46 +16002,61 @@ exports.syncHelperOfferingsOnServiceCatalogWrite = onDocumentWritten({
   const affectedHelperIds = new Set();
   const pendingUpdates = [];
 
+  const catalogActive = afterEntry ? afterEntry.active !== false : false;
+  const catalogApproved = afterEntry ? afterEntry.approved !== false : false;
+  const catalogPublished = Boolean(afterEntry && catalogActive && catalogApproved);
+
   offeringsQuery.docs.forEach((docSnap) => {
     const offering = docSnap.data() || {};
     const helperId = String(offering.helperId || '').trim();
     if (helperId) affectedHelperIds.add(helperId);
-    if (!afterEntry) return;
 
     const nextPatch = {};
-    const nextServiceName = String(afterEntry.label || offering.serviceName || canonicalServiceId).trim();
-    const nextCategoryId = normalizeServiceToken(afterEntry.categoryId || offering.categoryId);
-    const nextCategoryName = String(afterEntry.categoryName || offering.categoryName || '').trim();
-    if (nextServiceName && String(offering.serviceName || '').trim() !== nextServiceName) {
-      nextPatch.serviceName = nextServiceName;
+    if (offering.catalogPublished !== catalogPublished) {
+      nextPatch.catalogPublished = catalogPublished;
     }
-    if (nextCategoryId && normalizeServiceToken(offering.categoryId) !== nextCategoryId) {
-      nextPatch.categoryId = nextCategoryId;
+    if (offering.catalogActive !== catalogActive) {
+      nextPatch.catalogActive = catalogActive;
     }
-    if (nextCategoryName && String(offering.categoryName || '').trim() !== nextCategoryName) {
-      nextPatch.categoryName = nextCategoryName;
+    if (offering.catalogApproved !== catalogApproved) {
+      nextPatch.catalogApproved = catalogApproved;
     }
 
-    const optId = normalizeServiceToken(offering.optionId || '');
-    const catalogHasOptions = optionTitleById.size > 0;
-    if (optId && optionTitleById.has(optId)) {
-      const liveOptionTitle = optionTitleById.get(optId);
-      if (liveOptionTitle && String(offering.optionTitle || '').trim() !== liveOptionTitle) {
-        nextPatch.optionTitle = liveOptionTitle;
+    if (afterEntry) {
+      const nextServiceName = String(afterEntry.label || offering.serviceName || canonicalServiceId).trim();
+      const nextCategoryId = normalizeServiceToken(afterEntry.categoryId || offering.categoryId);
+      const nextCategoryName = String(afterEntry.categoryName || offering.categoryName || '').trim();
+      if (nextServiceName && String(offering.serviceName || '').trim() !== nextServiceName) {
+        nextPatch.serviceName = nextServiceName;
       }
-      if (offering.catalogOptionRemoved === true) {
-        nextPatch.catalogOptionRemoved = admin.firestore.FieldValue.delete();
+      if (nextCategoryId && normalizeServiceToken(offering.categoryId) !== nextCategoryId) {
+        nextPatch.categoryId = nextCategoryId;
       }
-    } else if (optId && catalogHasOptions && !optionTitleById.has(optId)) {
-      const alreadyDisabled = offering.active === false
-        && String(offering.status || '').trim().toLowerCase() === 'paused'
-        && offering.approved === false
-        && offering.catalogOptionRemoved === true;
-      if (!alreadyDisabled) {
-        nextPatch.active = false;
-        nextPatch.status = 'paused';
-        nextPatch.approved = false;
-        nextPatch.catalogOptionRemoved = true;
+      if (nextCategoryName && String(offering.categoryName || '').trim() !== nextCategoryName) {
+        nextPatch.categoryName = nextCategoryName;
+      }
+
+      const optId = normalizeServiceToken(offering.optionId || '');
+      const catalogHasOptions = optionTitleById.size > 0;
+      if (optId && optionTitleById.has(optId)) {
+        const liveOptionTitle = optionTitleById.get(optId);
+        if (liveOptionTitle && String(offering.optionTitle || '').trim() !== liveOptionTitle) {
+          nextPatch.optionTitle = liveOptionTitle;
+        }
+        if (offering.catalogOptionRemoved === true) {
+          nextPatch.catalogOptionRemoved = admin.firestore.FieldValue.delete();
+        }
+      } else if (optId && catalogHasOptions && !optionTitleById.has(optId)) {
+        const alreadyDisabled = offering.active === false
+          && String(offering.status || '').trim().toLowerCase() === 'paused'
+          && offering.approved === false
+          && offering.catalogOptionRemoved === true;
+        if (!alreadyDisabled) {
+          nextPatch.active = false;
+          nextPatch.status = 'paused';
+          nextPatch.approved = false;
+          nextPatch.catalogOptionRemoved = true;
+        }
       }
     }
 
@@ -19667,7 +19866,7 @@ async function sendTutorAgreementEmailWithAttachment({
   };
 }
 
-exports.verifyPaystack = onRequest({ cors: true, invoker: 'public', maxInstances: 2, ...MICRO_CPU_OPTIONS }, async (req, res) => {
+exports.verifyPaystack = onRequest({ cors: true, invoker: 'public', maxInstances: 2, secrets: [], ...MICRO_CPU_OPTIONS }, async (req, res) => {
   if (req.method !== 'POST') {
     res.status(405).json({ success: false, message: 'Method not allowed' });
     return;
@@ -22752,7 +22951,7 @@ async function initiatePaystackTransfer({ paystackSecretKey, amount, recipientCo
   return payload?.data || {};
 }
 
-exports.getHelperPayoutBanks = onRequest({ cors: true, invoker: 'public', maxInstances: 2, ...MICRO_CPU_OPTIONS }, async (req, res) => {
+exports.getHelperPayoutBanks = onRequest({ cors: true, invoker: 'public', maxInstances: 2, secrets: [], ...MICRO_CPU_OPTIONS }, async (req, res) => {
   if (!['GET', 'POST'].includes(req.method)) {
     res.status(405).json({ success: false, message: 'Method not allowed' });
     return;
@@ -22793,7 +22992,7 @@ exports.getHelperPayoutBanks = onRequest({ cors: true, invoker: 'public', maxIns
   }
 });
 
-exports.verifyHelperPayout = onRequest({ cors: true, invoker: 'public', maxInstances: 2, ...HALF_CPU_OPTIONS }, async (req, res) => {
+exports.verifyHelperPayout = onRequest({ cors: true, invoker: 'public', maxInstances: 2, secrets: [], ...HALF_CPU_OPTIONS }, async (req, res) => {
   if (req.method !== 'POST') {
     res.status(405).json({ success: false, message: 'Method not allowed' });
     return;
@@ -23182,7 +23381,7 @@ async function isCustomerRequestPrincipalOwnedByUid(uid, customerId) {
   return false;
 }
 
-exports.finalizeServiceRequestBilling = onRequest({ cors: true, invoker: 'public', maxInstances: 2, ...QUARTER_CPU_OPTIONS, memory: '512MiB', timeoutSeconds: 60 }, async (req, res) => {
+exports.finalizeServiceRequestBilling = onRequest({ cors: true, invoker: 'public', maxInstances: 2, secrets: [], ...QUARTER_CPU_OPTIONS, memory: '512MiB', timeoutSeconds: 60 }, async (req, res) => {
   if (req.method !== 'POST') return res.status(405).json({ success: false, message: 'Method not allowed' });
   let requestId = '';
   try {
@@ -24003,7 +24202,7 @@ async function handleCustomerServiceCancellation(req, res, internalPrincipal = n
   }
 }
 
-exports.billCustomerServiceCancellation = onRequest({ cors: true, invoker: 'public', maxInstances: 2, cpu: 0.5, memory: '256MiB' }, async (req, res) => (
+exports.billCustomerServiceCancellation = onRequest({ cors: true, invoker: 'public', maxInstances: 2, secrets: [], cpu: 0.5, memory: '256MiB' }, async (req, res) => (
   handleCustomerServiceCancellation(req, res)
 ));
 
@@ -24611,6 +24810,7 @@ exports.processWeeklyHelperPayouts = onSchedule({
   schedule: '0 0 26 * *',
   timeZone: 'Africa/Johannesburg',
   maxInstances: 1,
+  secrets: [],
   ...MICRO_CPU_OPTIONS,
   memory: '256MiB',
 }, async () => {
@@ -24882,6 +25082,7 @@ exports.sendEmailFromQueue = onDocumentCreated(
   {
     document: 'emailEvents/{eventId}',
     maxInstances: 2,
+    secrets: [],
     ...MICRO_CPU_OPTIONS,
   },
   async (event) => {
@@ -25618,6 +25819,50 @@ exports.generateAdminOptionImage = onCall({ maxInstances: 1, ...MICRO_CPU_OPTION
       throw new HttpsError('resource-exhausted', 'Gemini image generation is temporarily rate-limited. Please wait a moment and try again.');
     }
     throw new HttpsError('internal', error?.message || 'Unable to generate an option image right now.');
+  }
+});
+
+exports.generateAdminFeedCopy = onCall({ maxInstances: 1, ...MICRO_CPU_OPTIONS, memory: '256MiB', timeoutSeconds: 60 }, async (request) => {
+  await requireWhatsAppSupportAdmin(request);
+
+  const data = request.data && typeof request.data === 'object' && !Array.isArray(request.data)
+    ? request.data
+    : {};
+
+  try {
+    const result = await runAdminAiFeedCopy({
+      targetType: data.targetType,
+      serviceContext: data.serviceContext && typeof data.serviceContext === 'object' ? data.serviceContext : {},
+      serviceOptionContext: data.serviceOptionContext && typeof data.serviceOptionContext === 'object' ? data.serviceOptionContext : null,
+      dependencyChain: Array.isArray(data.dependencyChain) ? data.dependencyChain : [],
+      precedingQuestions: Array.isArray(data.precedingQuestions) ? data.precedingQuestions : [],
+      targetQuestion: data.targetQuestion && typeof data.targetQuestion === 'object' ? data.targetQuestion : null,
+      targetOptions: Array.isArray(data.targetOptions) ? data.targetOptions : [],
+      geminiModel: String(process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim(),
+      ...whatsappGeminiVertexConfig(),
+    });
+
+    return {
+      targetType: result.targetType,
+      items: result.items,
+      model: result.model,
+      generatedAt: new Date().toISOString(),
+    };
+  } catch (error) {
+    if (error instanceof HttpsError) throw error;
+    const code = String(error?.code || 'ai_feed_copy_failed');
+    const failureClass = String(error?.providerFailure?.failureClass || '').trim();
+    logger.warn('admin_ai_feed_copy_failed', { code, failureClass, error: error?.message || 'unknown' });
+    if (code === 'gemini_vertex_service_disabled' || code === 'gemini_vertex_billing_disabled' || code === 'gemini_vertex_project_missing') {
+      throw new HttpsError('failed-precondition', 'Gemini service is not enabled or configured for this project.');
+    }
+    if (code === 'gemini_vertex_timeout') {
+      throw new HttpsError('deadline-exceeded', 'Gemini took too long to generate reel copy. Please try again.');
+    }
+    if (code === 'gemini_vertex_http_429' || failureClass === 'rate_limited') {
+      throw new HttpsError('resource-exhausted', 'Gemini is temporarily rate-limited. Please wait a moment and try again.');
+    }
+    throw new HttpsError('internal', error?.message || 'Unable to generate natural-language reel copy right now.');
   }
 });
 

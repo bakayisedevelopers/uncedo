@@ -379,6 +379,9 @@ export function buildHelperApprovedMasteryList({
 
     const liveServiceName = String(catalogEntry?.label || catalogEntry?.serviceName || offering.serviceName || offering.serviceId || 'Service').trim();
     const liveOptionTitle = String(catalogOption?.title || catalogOption?.label || offering.optionTitle || '').trim();
+    const isPublished = catalogEntry
+      ? (catalogEntry.active !== false && catalogEntry.approved !== false && catalogEntry.published !== false)
+      : (typeof offering.catalogPublished === 'boolean' ? offering.catalogPublished : true);
 
     items.push({
       offering,
@@ -390,6 +393,7 @@ export function buildHelperApprovedMasteryList({
       displayName: liveOptionTitle
         ? `${liveServiceName} — ${liveOptionTitle}`
         : liveServiceName,
+      isPublished,
       mastery: resolved,
     });
   }
