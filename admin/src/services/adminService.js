@@ -1,154 +1,51 @@
 import { getFirebaseClients } from '../firebase/config';
 import { reconcileOpenServiceRequests } from './requestReconciliationService';
+import {
+  attachWhatsAppAccountMeta,
+  buildCustomerDirectory,
+  buildGuestCustomerProfile,
+  buildWhatsAppMaps,
+  canonicalRole,
+  isStrictCustomerProfile,
+  isStrictHelperProfile,
+  normalizeAdminProfile,
+  normalizeRole,
+  profileMatchesGroup,
+} from '../utils/adminDirectory';
+import {
+  buildWhatsAppThreadSummaries,
+  mergeWhatsAppTranscript,
+} from '../utils/whatsappTranscript';
 
-const projectId = import.meta.env.VITE_FIREBASE_PROJECT_ID || 'bakayise-uncedo-latest';
-const useFirebaseEmulators = import.meta.env.VITE_USE_FIREBASE_EMULATORS === 'true';
-const firebaseEmulatorHost = import.meta.env.VITE_FIREBASE_EMULATOR_HOST || 'localhost';
+export { normalizeAdminProfile };
 
-const ROLE_GROUPS = {
-  helper: new Set(['helper', 'tutor', 'provider']),
-  customer: new Set(['customer', 'student']),
-  admin: new Set(['admin']),
-};
+async function loadWhatsAppContext(db, firestoreModule) {
+  const { collection, getDocs } = firestoreModule;
+  const [identitiesRes, linksRes, conversationsRes] = await Promise.allSettled([
+    getDocs(collection(db, 'whatsappIdentities')),
+    getDocs(collection(db, 'whatsappUserLinks')),
+    getDocs(collection(db, 'whatsappConversations')),
+  ]);
 
-function getFunctionEndpoint(functionName) {
-  if (useFirebaseEmulators) {
-    return `http://${firebaseEmulatorHost}:5001/${projectId}/us-central1/${functionName}`;
-  }
-
-  return `https://us-central1-${projectId}.cloudfunctions.net/${functionName}`;
-}
-
-function normalizeRole(value) {
-  return String(value || '').trim().toLowerCase();
-}
-
-function canonicalRole(value) {
-  const role = normalizeRole(value);
-  if (!role) return '';
-  if (role === 'provider' || role === 'tutor' || role === 'helper') return 'helper';
-  if (role === 'student' || role === 'customer') return 'customer';
-  if (role === 'admin') return 'admin';
-  return role;
-}
-
-function collectRoles(profile = {}) {
-  return new Set([
-    canonicalRole(profile.role),
-    canonicalRole(profile.activeRole),
-    ...(Array.isArray(profile.roles) ? profile.roles.map(canonicalRole) : []),
-  ].filter(Boolean));
-}
-
-function inferRolesFromShape(profile = {}) {
-  const roles = collectRoles(profile);
-  const helperProfile = profile.helperProfile || profile.providerProfile || {};
-  const customerProfile = profile.customerProfile || profile.studentProfile || {};
-
-  const hasHelperSignals = Boolean(
-    profile.agreement
-    || profile.payout
-    || profile.onlineStatus
-    || profile.verificationStatus
-    || profile.locationSharingEnabled !== undefined
-    || helperProfile.providerType
-    || helperProfile.businessName
+  const toDocs = (result) => (
+    result.status === 'fulfilled'
+      ? result.value.docs.map((item) => ({ id: item.id, ...item.data() }))
+      : []
   );
 
-  const hasCustomerSignals = Boolean(
-    profile.wallet
-    || profile.freeMinutesRemaining !== undefined
-    || profile.referralSlug
-    || customerProfile.accountType
-    || customerProfile.customerType
-    || customerProfile.serviceAddress
-    || customerProfile.discoverySource
-    || customerProfile.preferredServiceCategories
-  );
-
-  if (hasHelperSignals) {
-    roles.add('helper');
-  }
-
-  if (hasCustomerSignals) {
-    roles.add('customer');
-  }
-
-  return roles;
-}
-
-function profileMatchesGroup(profile, groupName) {
-  const roles = inferRolesFromShape(profile);
-  const group = ROLE_GROUPS[groupName];
-  if (!group) return false;
-  return [...group].some((role) => roles.has(role));
-}
-
-function normalizePictureEntry(picture) {
-  if (!picture) return null;
-  if (typeof picture === 'string') {
-    const uri = String(picture || '').trim();
-    if (!uri) return null;
-    return {
-      id: `pic_${uri.slice(0, 24).replace(/[^a-z0-9]+/gi, '_')}`,
-      uri,
-      objectPath: '',
-      uploadedAt: new Date().toISOString(),
-    };
-  }
-
-  const uri = String(picture.uri || picture.downloadUrl || '').trim();
-  if (!uri) return null;
+  const whatsappIdentities = toDocs(identitiesRes);
+  const whatsappUserLinks = toDocs(linksRes);
+  const whatsappConversations = toDocs(conversationsRes);
 
   return {
-    id: String(picture.id || `pic_${Math.random().toString(36).slice(2, 10)}`),
-    uri,
-    objectPath: String(picture.objectPath || '').trim(),
-    uploadedAt: picture.uploadedAt || new Date().toISOString(),
-  };
-}
-
-export function normalizeAdminProfile(profile = {}) {
-  const helperProfile = profile.helperProfile || profile.providerProfile || {};
-  const customerProfile = profile.customerProfile || profile.studentProfile || {};
-  const inferredRoles = inferRolesFromShape(profile);
-  const role = canonicalRole(profile.role) || canonicalRole(profile.activeRole) || [...inferredRoles][0] || '';
-  const activeRole = canonicalRole(profile.activeRole) || role;
-
-  return {
-    ...profile,
-    uid: profile.uid || profile.id || '',
-    fullName: String(profile.fullName || profile.displayName || '').trim(),
-    displayName: String(profile.displayName || profile.fullName || '').trim(),
-    email: String(profile.email || '').trim(),
-    role,
-    activeRole,
-    roles: Array.from(inferredRoles),
-    providerType: String(profile.providerType || helperProfile.providerType || '').trim().toLowerCase(),
-    businessName: String(profile.businessName || helperProfile.businessName || '').trim(),
-    city: String(profile.city || helperProfile.city || '').trim(),
-    homeAddress: String(profile.homeAddress || helperProfile.homeAddress || '').trim(),
-    phoneNumber: String(profile.phoneNumber || helperProfile.phoneNumber || '').trim(),
-    suspended: Boolean(profile.suspended ?? helperProfile.suspended ?? false),
-    verificationStatus: String(profile.verificationStatus || helperProfile.verificationStatus || '').trim().toLowerCase(),
-    adminStatus: String(profile.adminStatus || helperProfile.adminStatus || '').trim().toLowerCase(),
-    customerProfile: {
-      ...(profile.customerProfile || {}),
-      serviceAddress: String(customerProfile?.serviceAddress || '').trim(),
-      businessName: String(customerProfile?.businessName || '').trim(),
-      businessEmail: String(customerProfile?.businessEmail || '').trim(),
-      businessCategory: String(customerProfile?.businessCategory || '').trim(),
-      accountType: String(customerProfile?.accountType || '').trim(),
-      customerType: String(customerProfile?.customerType || '').trim(),
-      discoverySource: String(customerProfile?.discoverySource || '').trim(),
-      preferredServiceCategories: Array.isArray(customerProfile?.preferredServiceCategories) ? customerProfile.preferredServiceCategories : [],
-    },
-    studentProfile: {
-      ...(profile.studentProfile || {}),
-      grade: customerProfile?.grade || profile.studentProfile?.grade || null,
-      curriculum: String(customerProfile?.curriculum || profile.studentProfile?.curriculum || '').trim(),
-      discoverySource: String(customerProfile?.discoverySource || profile.studentProfile?.discoverySource || '').trim(),
-    },
+    whatsappIdentities,
+    whatsappUserLinks,
+    whatsappConversations,
+    waMaps: buildWhatsAppMaps({
+      whatsappIdentities,
+      whatsappUserLinks,
+      whatsappConversations,
+    }),
   };
 }
 
@@ -205,22 +102,36 @@ export async function listUsersByRole(activeRole) {
 
   const { db, firestoreModule } = clients;
   const { collection, getDocs } = firestoreModule;
-  const snapshot = await getDocs(collection(db, 'users'));
+  const [snapshot, waContext] = await Promise.all([
+    getDocs(collection(db, 'users')),
+    loadWhatsAppContext(db, firestoreModule),
+  ]);
   const normalizedGroup = normalizeRole(activeRole);
   const resolvedGroup = normalizedGroup === 'provider' ? 'helper' : normalizedGroup;
 
+  if (resolvedGroup === 'customer') {
+    const userDocs = snapshot.docs.map((item) => ({ id: item.id, ...item.data() }));
+    return buildCustomerDirectory({
+      userDocs,
+      whatsappIdentities: waContext.whatsappIdentities,
+      whatsappUserLinks: waContext.whatsappUserLinks,
+      whatsappConversations: waContext.whatsappConversations,
+    });
+  }
+
   return snapshot.docs
+    .filter((item) => !String(item.id || '').startsWith('guest_'))
     .map((item) => normalizeAdminProfile({ uid: item.id, ...item.data() }))
     .filter((profile) => {
-      if (resolvedGroup === 'helper') return profileMatchesGroup(profile, 'helper');
-      if (resolvedGroup === 'customer') return profileMatchesGroup(profile, 'customer');
+      if (resolvedGroup === 'helper') return isStrictHelperProfile(profile);
       if (resolvedGroup === 'admin') return profileMatchesGroup(profile, 'admin');
       return [
         profile.role,
         profile.activeRole,
         ...(Array.isArray(profile.roles) ? profile.roles : []),
       ].map(canonicalRole).includes(canonicalRole(normalizedGroup));
-    });
+    })
+    .map((profile) => attachWhatsAppAccountMeta(profile, waContext.waMaps));
 }
 
 export async function listHelperProfiles() {
@@ -234,6 +145,141 @@ export async function listHelperProfiles() {
 
 export async function listCustomerProfiles() {
   return listUsersByRole('customer');
+}
+
+export async function getCustomerProfileDetails(customerId) {
+  const safeId = String(customerId || '').trim();
+  if (!safeId) return null;
+
+  const clients = await getFirebaseClients();
+  if (!clients) return null;
+
+  const { db, firestoreModule } = clients;
+  const { collection, doc, getDoc, getDocs, query, where } = firestoreModule;
+
+  if (safeId.startsWith('guest_')) {
+    const identityId = safeId.replace(/^guest_/, '');
+    const [guestDocSnap, identitySnap, convSnap] = await Promise.all([
+      getDoc(doc(db, 'users', safeId)).catch(() => null),
+      identityId ? getDoc(doc(db, 'whatsappIdentities', identityId)).catch(() => null) : Promise.resolve(null),
+      identityId ? getDoc(doc(db, 'whatsappConversations', identityId)).catch(() => null) : Promise.resolve(null),
+    ]);
+
+    let identity = identitySnap?.exists() ? { id: identitySnap.id, ...identitySnap.data() } : null;
+    if (!identity) {
+      const byGuestSnap = await getDocs(
+        query(collection(db, 'whatsappIdentities'), where('guestPrincipalId', '==', safeId)),
+      ).catch(() => null);
+      const found = byGuestSnap?.docs?.[0];
+      if (found) identity = { id: found.id, ...found.data() };
+    }
+
+    const guestUserDoc = guestDocSnap?.exists() ? { id: guestDocSnap.id, uid: guestDocSnap.id, ...guestDocSnap.data() } : null;
+    if (!identity && !guestUserDoc) return null;
+
+    const resolvedConv = convSnap?.exists()
+      ? { id: convSnap.id, ...convSnap.data() }
+      : (identity?.id
+          ? await getDoc(doc(db, 'whatsappConversations', identity.id)).then((s) => (s.exists() ? { id: s.id, ...s.data() } : null)).catch(() => null)
+          : null);
+
+    return buildGuestCustomerProfile({
+      identity: identity || { id: identityId, guestPrincipalId: safeId },
+      conversation: resolvedConv,
+      guestUserDoc,
+    });
+  }
+
+  const [userSnap, userLinkSnap, linkedIdentitiesSnap] = await Promise.all([
+    getDoc(doc(db, 'users', safeId)),
+    getDoc(doc(db, 'whatsappUserLinks', safeId)).catch(() => null),
+    getDocs(query(collection(db, 'whatsappIdentities'), where('linkedFirebaseUid', '==', safeId))).catch(() => null),
+  ]);
+
+  if (!userSnap.exists()) return null;
+  const profile = normalizeAdminProfile({ uid: userSnap.id, ...userSnap.data() });
+  if (!isStrictCustomerProfile(profile)) return null;
+
+  const userLinks = userLinkSnap?.exists() ? [{ id: userLinkSnap.id, ...userLinkSnap.data() }] : [];
+  const identities = linkedIdentitiesSnap ? linkedIdentitiesSnap.docs.map((item) => ({ id: item.id, ...item.data() })) : [];
+
+  const linkedIdentityId = String(userLinks[0]?.identityId || identities[0]?.id || '').trim();
+  const [linkIdentitySnap, convSnap] = await Promise.all([
+    linkedIdentityId && !identities.some((item) => item.id === linkedIdentityId)
+      ? getDoc(doc(db, 'whatsappIdentities', linkedIdentityId)).catch(() => null)
+      : Promise.resolve(null),
+    linkedIdentityId ? getDoc(doc(db, 'whatsappConversations', linkedIdentityId)).catch(() => null) : Promise.resolve(null),
+  ]);
+
+  if (linkIdentitySnap?.exists()) {
+    identities.push({ id: linkIdentitySnap.id, ...linkIdentitySnap.data() });
+  }
+  const conversations = convSnap?.exists() ? [{ id: convSnap.id, ...convSnap.data() }] : [];
+
+  return attachWhatsAppAccountMeta(profile, buildWhatsAppMaps({
+    whatsappIdentities: identities,
+    whatsappUserLinks: userLinks,
+    whatsappConversations: conversations,
+  }));
+}
+
+export async function getHelperProfileDetails(helperId) {
+  const safeId = String(helperId || '').trim();
+  if (!safeId) return null;
+
+  const clients = await getFirebaseClients();
+  if (!clients) return null;
+
+  const { db, firestoreModule } = clients;
+  const { collection, doc, getDoc, getDocs, query, where } = firestoreModule;
+
+  const [userSnap, userLinkSnap, linkedIdentitiesSnap] = await Promise.all([
+    getDoc(doc(db, 'users', safeId)),
+    getDoc(doc(db, 'whatsappUserLinks', safeId)).catch(() => null),
+    getDocs(query(collection(db, 'whatsappIdentities'), where('linkedFirebaseUid', '==', safeId))).catch(() => null),
+  ]);
+
+  if (!userSnap.exists()) return null;
+  const profile = normalizeAdminProfile({ uid: userSnap.id, ...userSnap.data() });
+  if (!isStrictHelperProfile(profile)) return null;
+
+  const userLinks = userLinkSnap?.exists() ? [{ id: userLinkSnap.id, ...userLinkSnap.data() }] : [];
+  const identities = linkedIdentitiesSnap ? linkedIdentitiesSnap.docs.map((item) => ({ id: item.id, ...item.data() })) : [];
+
+  const linkedIdentityId = String(userLinks[0]?.identityId || identities[0]?.id || '').trim();
+  const [linkIdentitySnap, convSnap] = await Promise.all([
+    linkedIdentityId && !identities.some((item) => item.id === linkedIdentityId)
+      ? getDoc(doc(db, 'whatsappIdentities', linkedIdentityId)).catch(() => null)
+      : Promise.resolve(null),
+    linkedIdentityId ? getDoc(doc(db, 'whatsappConversations', linkedIdentityId)).catch(() => null) : Promise.resolve(null),
+  ]);
+
+  if (linkIdentitySnap?.exists()) {
+    identities.push({ id: linkIdentitySnap.id, ...linkIdentitySnap.data() });
+  }
+  const conversations = convSnap?.exists() ? [{ id: convSnap.id, ...convSnap.data() }] : [];
+
+  return attachWhatsAppAccountMeta(profile, buildWhatsAppMaps({
+    whatsappIdentities: identities,
+    whatsappUserLinks: userLinks,
+    whatsappConversations: conversations,
+  }));
+}
+
+export async function updateCustomerModeration(uid, updates = {}) {
+  const safeUid = String(uid || '').trim();
+  if (!safeUid || safeUid.startsWith('guest_')) {
+    throw new Error('Only registered customer accounts support account status changes.');
+  }
+  const profile = await getUserProfile(safeUid);
+  if (!profile) {
+    throw new Error('Customer profile not found.');
+  }
+
+  return saveUserProfile(safeUid, {
+    ...profile,
+    ...updates,
+  }, 'admin:updateCustomerModeration');
 }
 
 export async function updateHelperModeration(uid, updates = {}) {
@@ -496,7 +542,9 @@ export async function listRecentServiceRequests(maxResults = 150) {
       return {
         id: docSnap.id,
         customerId: String(data.customerId || data.customerUid || '').trim(),
+        originIdentityId: String(data.originIdentityId || '').trim(),
         customerName: String(data.customerName || data.customerDisplayName || '').trim(),
+        customerPhone: String(data.customerPhone || data.customerPhoneNumber || '').trim(),
         helperId: String(data.helperAssignment?.helperId || data.acceptedHelperId || data.helperId || '').trim(),
         helperName: String(data.helperAssignment?.helperName || data.helperName || '').trim(),
         serviceId: String(data.selectedPackageId || data.serviceIds?.[0] || data.serviceId || '').trim(),
@@ -623,4 +671,205 @@ export async function listServiceCatalogSummaries() {
     if (Array.isArray(data.options)) optionCount += data.options.length;
   });
   return { total, active, approved, pendingApproval, optionCount };
+}
+
+export async function listWhatsAppThreadsDirectory() {
+  const clients = await getFirebaseClients();
+  if (!clients) {
+    return {
+      threads: [],
+      customers: [],
+      helpers: [],
+      whatsappIdentities: [],
+      whatsappConversations: [],
+      recentMessages: [],
+    };
+  }
+
+  const { db, firestoreModule } = clients;
+  const { collection, getDocs, limit, orderBy, query } = firestoreModule;
+
+  const [customersRes, helpersRes, waRes, messagesRes] = await Promise.allSettled([
+    listCustomerProfiles(),
+    listHelperProfiles(),
+    loadWhatsAppContext(db, firestoreModule),
+    getDocs(query(collection(db, 'whatsappMessages'), orderBy('createdAt', 'desc'), limit(180)))
+      .catch(() => getDocs(query(collection(db, 'whatsappMessages'), limit(180)))),
+  ]);
+
+  const customers = customersRes.status === 'fulfilled' ? customersRes.value : [];
+  const helpers = helpersRes.status === 'fulfilled' ? helpersRes.value : [];
+  const waContext = waRes.status === 'fulfilled'
+    ? waRes.value
+    : { whatsappIdentities: [], whatsappConversations: [] };
+  const recentMessages = messagesRes.status === 'fulfilled'
+    ? messagesRes.value.docs.map((item) => ({ id: item.id, ...item.data() }))
+    : [];
+
+  const threads = buildWhatsAppThreadSummaries({
+    customers,
+    helpers,
+    whatsappIdentities: waContext.whatsappIdentities,
+    whatsappConversations: waContext.whatsappConversations,
+    recentMessages,
+  });
+
+  return {
+    threads,
+    customers,
+    helpers,
+    whatsappIdentities: waContext.whatsappIdentities,
+    whatsappConversations: waContext.whatsappConversations,
+    recentMessages,
+  };
+}
+
+export async function subscribeToWhatsAppConversations(onConversations, onError) {
+  const clients = await getFirebaseClients();
+  if (!clients) return () => {};
+
+  const { db, firestoreModule } = clients;
+  const { collection, onSnapshot } = firestoreModule;
+
+  return onSnapshot(
+    collection(db, 'whatsappConversations'),
+    (snapshot) => {
+      const items = snapshot.docs.map((docSnap) => ({ id: docSnap.id, ...docSnap.data() }));
+      onConversations(items);
+    },
+    (error) => {
+      if (typeof onError === 'function') onError(error);
+    },
+  );
+}
+
+export async function subscribeToParticipantWhatsAppConversation(
+  {
+    identityId = '',
+    guestPrincipalId = '',
+    participantUid = '',
+    maxMessages = 250,
+  } = {},
+  onUpdate,
+  onError,
+) {
+  const clients = await getFirebaseClients();
+  if (!clients) return () => {};
+
+  const safeIdentityId = String(identityId || '').trim();
+  const safeGuestId = String(guestPrincipalId || '').trim();
+  const safeUid = String(participantUid || '').trim();
+  if (!safeIdentityId && !safeGuestId && !safeUid) {
+    onUpdate({
+      conversation: null,
+      messages: [],
+      rawMessageCount: 0,
+    });
+    return () => {};
+  }
+
+  const { db, firestoreModule } = clients;
+  const { collection, doc, limit, onSnapshot, orderBy, query, where } = firestoreModule;
+  const safeLimit = Math.max(20, Math.min(400, Number(maxMessages) || 250));
+
+  let active = true;
+  let currentConversation = null;
+  let currentDocs = [];
+  let unsubConversation = () => {};
+  let unsubMessages = () => {};
+  let usedFallbackMessagesQuery = false;
+
+  const emit = () => {
+    if (!active || typeof onUpdate !== 'function') return;
+    onUpdate({
+      conversation: currentConversation,
+      messages: mergeWhatsAppTranscript({
+        messageDocs: currentDocs,
+        conversation: currentConversation,
+      }),
+      rawMessageCount: currentDocs.length,
+    });
+  };
+
+  if (safeIdentityId) {
+    unsubConversation = onSnapshot(
+      doc(db, 'whatsappConversations', safeIdentityId),
+      (snap) => {
+        currentConversation = snap.exists() ? { id: snap.id, ...snap.data() } : null;
+        emit();
+      },
+      (error) => {
+        if (typeof onError === 'function') onError(error);
+      },
+    );
+  }
+
+  const attachMessagesListener = (ordered = true) => {
+    unsubMessages();
+    const filterField = safeIdentityId
+      ? 'identityId'
+      : safeGuestId
+        ? 'guestPrincipalId'
+        : 'participantUid';
+    const filterValue = safeIdentityId || safeGuestId || safeUid;
+
+    const q = ordered && filterField === 'identityId'
+      ? query(
+        collection(db, 'whatsappMessages'),
+        where(filterField, '==', filterValue),
+        orderBy('createdAt', 'desc'),
+        limit(safeLimit),
+      )
+      : query(
+        collection(db, 'whatsappMessages'),
+        where(filterField, '==', filterValue),
+        limit(safeLimit),
+      );
+
+    unsubMessages = onSnapshot(
+      q,
+      (snapshot) => {
+        currentDocs = snapshot.docs.map((docSnap) => ({ id: docSnap.id, ...docSnap.data() }));
+        emit();
+      },
+      (error) => {
+        if (ordered && !usedFallbackMessagesQuery) {
+          usedFallbackMessagesQuery = true;
+          attachMessagesListener(false);
+          return;
+        }
+        if (typeof onError === 'function') onError(error);
+      },
+    );
+  };
+
+  attachMessagesListener(true);
+
+  return () => {
+    active = false;
+    unsubConversation();
+    unsubMessages();
+  };
+}
+
+export async function fetchOlderWhatsAppConversationHistory({
+  identityId = '',
+  cursor = '',
+  pageSize = 60,
+} = {}) {
+  const safeIdentityId = String(identityId || '').trim();
+  if (!safeIdentityId) {
+    return { messages: [], nextCursor: '', hasMore: false };
+  }
+  const clients = await getFirebaseClients();
+  if (!clients) {
+    throw new Error('Firebase is not configured for the admin app.');
+  }
+  const call = clients.httpsCallable(clients.functions, 'getWhatsAppConversationHistory');
+  const result = await call({
+    identityId: safeIdentityId,
+    pageSize,
+    cursor,
+  });
+  return result.data || { messages: [], nextCursor: '', hasMore: false };
 }

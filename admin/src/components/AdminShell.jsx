@@ -14,6 +14,7 @@ import {
   Headphones,
   BookOpen,
   Terminal,
+  MessageSquare,
 } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
 import { logoutUser } from '../services/authService';
@@ -23,6 +24,7 @@ const NAV_ITEMS = [
   { to: '/helpers', label: 'Helpers', icon: Users },
   { to: '/services', label: 'Services', icon: BadgeCheck },
   { to: '/customers', label: 'Customers', icon: FileImage },
+  { to: '/messages', label: 'WhatsApp messages', icon: MessageSquare },
   { to: '/helper-agreements', label: 'Helper agreements', icon: FileText },
   { to: '/rewards', label: 'Rewards', icon: Gift },
   { to: '/support', label: 'Support inbox', icon: Headphones },
@@ -54,10 +56,14 @@ export default function AdminShell() {
 
   const title = useMemo(() => {
     if (location.pathname.startsWith('/services/')) return 'Service details';
+    if (location.pathname.startsWith('/helpers/') && location.pathname.endsWith('/messages')) return 'Helper WhatsApp messages';
     if (location.pathname.startsWith('/helpers/')) return 'Helper details';
     if (location.pathname.startsWith('/helpers')) return 'Helper control';
     if (location.pathname.startsWith('/services')) return 'Services';
+    if (location.pathname.startsWith('/customers/') && location.pathname.endsWith('/messages')) return 'Customer WhatsApp messages';
+    if (location.pathname.startsWith('/customers/')) return 'Customer details';
     if (location.pathname.startsWith('/customers')) return 'Customer directory';
+    if (location.pathname.startsWith('/messages')) return 'WhatsApp messages';
     if (location.pathname.startsWith('/helper-agreements')) return 'Helper agreements';
     if (location.pathname.startsWith('/rewards')) return 'Rewards operations';
     if (location.pathname.startsWith('/support/knowledge')) return 'Support knowledge';

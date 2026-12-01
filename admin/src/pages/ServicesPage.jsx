@@ -1,23 +1,34 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Search, Trash2 } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { ChevronRight, Plus, RefreshCw, Search, Trash2, Upload } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Badge, Card, ConfirmDialog, EmptyState, LoadingState, SectionTitle } from '../components/ui';
+import { ConfirmDialog } from '../components/ui';
 import { flattenProviderServices, listHelperProfiles } from '../services/adminService';
 import {
   buildServiceCatalogView,
   deleteServiceCatalogEntry,
   subscribeToServiceCatalog,
 } from '../services/serviceCatalogService';
+import { formatCount } from '../utils/adminFormat';
 import {
   groupRowsByHelper,
   isPendingServiceOfferingStatus,
   matchesCatalogItem,
 } from '../utils/moderationView';
 
-function formatPublishedState(entry) {
-  if (!entry?.persisted) return 'Not added';
-  if (entry.active === false) return 'Paused';
-  return 'Added';
+const STATUS_TABS = [
+  { id: 'all', label: 'All services' },
+  { id: 'active', label: 'Active' },
+  { id: 'paused', label: 'Paused' },
+  { id: 'not_saved', label: 'Not saved' },
+  { id: 'pending', label: 'Pending submissions' },
+];
+
+function ServicesSkeleton() {
+  return (
+    <div className="space-y-6" aria-busy="true" aria-label="Loading services catalog">
+      <div className="h-[520px] animate-pulse rounded-2xl border border-white/10 bg-ink-800/70" />
+    </div>
+  );
 }
 
 export default function ServicesPage() {
@@ -26,8 +37,12 @@ export default function ServicesPage() {
   const [helpers, setHelpers] = useState([]);
   const [catalogEntries, setCatalogEntries] = useState([]);
   const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState('all');
+  const [typeFilter, setTypeFilter] = useState('all');
+  const [sortBy, setSortBy] = useState('category');
   const [isLoadingHelpers, setIsLoadingHelpers] = useState(true);
   const [isLoadingCatalog, setIsLoadingCatalog] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [serviceToDelete, setServiceToDelete] = useState(null);
   const [isDeletingService, setIsDeletingService] = useState(false);
   const [deleteErrorMessage, setDeleteErrorMessage] = useState('');
@@ -37,29 +52,22 @@ export default function ServicesPage() {
       : ''
   ));
 
-  useEffect(() => {
-    let cancelled = false;
-
-    const loadHelpers = async () => {
-      setIsLoadingHelpers(true);
-      try {
-        const items = await listHelperProfiles();
-        if (!cancelled) {
-          setHelpers(items);
-        }
-      } finally {
-        if (!cancelled) {
-          setIsLoadingHelpers(false);
-        }
-      }
-    };
-
-    loadHelpers();
-
-    return () => {
-      cancelled = true;
-    };
+  const loadHelpers = useCallback(async () => {
+    setIsLoadingHelpers(true);
+    setLoadError('');
+    try {
+      const items = await listHelperProfiles();
+      setHelpers(items || []);
+    } catch (error) {
+      setLoadError(error?.message || 'Unable to load helper submissions.');
+    } finally {
+      setIsLoadingHelpers(false);
+    }
   }, []);
+
+  useEffect(() => {
+    loadHelpers();
+  }, [loadHelpers]);
 
   useEffect(() => {
     let cancelled = false;
@@ -96,22 +104,11 @@ export default function ServicesPage() {
     };
   }, []);
 
-  const filteredCatalog = useMemo(() => {
-    const normalizedSearch = String(search || '').trim().toLowerCase();
-
-    return [...catalogEntries]
-      .filter((entry) => {
-        if (!normalizedSearch) return true;
-        return [entry.label, entry.categoryName, entry.description].some((value) => (
-          String(value || '').toLowerCase().includes(normalizedSearch)
-        ));
-      })
-      .sort((left, right) => `${left.categoryName}-${left.label}`.localeCompare(`${right.categoryName}-${right.label}`));
-  }, [catalogEntries, search]);
+  const allServiceRows = useMemo(() => flattenProviderServices(helpers), [helpers]);
 
   const serviceSummaries = useMemo(() => {
-    return filteredCatalog.map((item) => {
-      const rows = flattenProviderServices(helpers).filter((row) => matchesCatalogItem(row, item));
+    return catalogEntries.map((item) => {
+      const rows = allServiceRows.filter((row) => matchesCatalogItem(row, item));
       const helperGroups = groupRowsByHelper(rows);
       const pendingCount = rows.filter((row) => isPendingServiceOfferingStatus(row.offeringStatus)).length;
 
@@ -122,7 +119,45 @@ export default function ServicesPage() {
         pendingCount,
       };
     });
-  }, [filteredCatalog, helpers]);
+  }, [allServiceRows, catalogEntries]);
+
+  const filteredSummaries = useMemo(() => {
+    const normalizedSearch = String(search || '').trim().toLowerCase();
+
+    return serviceSummaries
+      .filter(({ item, pendingCount }) => {
+        if (statusFilter === 'active' && (!item.persisted || item.active === false)) return false;
+        if (statusFilter === 'paused' && (!item.persisted || item.active !== false)) return false;
+        if (statusFilter === 'not_saved' && item.persisted) return false;
+        if (statusFilter === 'pending' && pendingCount === 0) return false;
+
+        if (typeFilter === 'bundle' && item.type !== 'bundle') return false;
+        if (typeFilter === 'standard' && item.type === 'bundle') return false;
+
+        if (!normalizedSearch) return true;
+        return [item.id, item.label, item.categoryName, item.description].some((value) => (
+          String(value || '').toLowerCase().includes(normalizedSearch)
+        ));
+      })
+      .sort((left, right) => {
+        if (sortBy === 'pending') {
+          if (right.pendingCount !== left.pendingCount) {
+            return right.pendingCount - left.pendingCount;
+          }
+        }
+        if (sortBy === 'helpers') {
+          if (right.helperGroups.length !== left.helperGroups.length) {
+            return right.helperGroups.length - left.helperGroups.length;
+          }
+        }
+        if (sortBy === 'name') {
+          return String(left.item.label || '').localeCompare(String(right.item.label || ''));
+        }
+        return `${left.item.categoryName || ''}-${left.item.label || ''}`.localeCompare(
+          `${right.item.categoryName || ''}-${right.item.label || ''}`,
+        );
+      });
+  }, [search, serviceSummaries, sortBy, statusFilter, typeFilter]);
 
   const referencingBundles = useMemo(() => {
     if (!serviceToDelete?.item?.id) return [];
@@ -150,125 +185,287 @@ export default function ServicesPage() {
     }
   };
 
+  const isLoading = isLoadingCatalog || isLoadingHelpers;
+  const hasActiveFilters = Boolean(search || statusFilter !== 'all' || typeFilter !== 'all');
+
   return (
     <div className="space-y-6">
-      <Card>
-        <SectionTitle
-          eyebrow="Service review"
-          title="Services"
-          description="Open a service to manage its catalog details, pricing inputs, bundle composition, images, and helper approvals."
-          action={(
-            <div className="flex flex-col gap-3 md:flex-row">
-              <label className="relative block min-w-[280px]">
-                <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-300" />
+      <section className="flex flex-col gap-4 border-b border-white/10 pb-5 md:flex-row md:items-end md:justify-between">
+        <div className="max-w-2xl space-y-1.5">
+          <p className="text-xs font-medium text-teal-300">Service catalog</p>
+          <h1 className="text-balance text-2xl font-semibold tracking-tight text-white sm:text-3xl">
+            Catalog services, pricing & helper submissions
+          </h1>
+          <p className="text-sm leading-6 text-slate-300">
+            Open any service to manage its catalog details, pricing inputs, bundle composition, images, and pending helper offerings.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={loadHelpers}
+            disabled={isLoadingHelpers}
+            className="inline-flex min-h-[40px] shrink-0 items-center gap-2 whitespace-nowrap rounded-xl border border-white/10 bg-white/5 px-3.5 py-2 text-sm font-medium text-white transition hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand disabled:opacity-60"
+          >
+            <RefreshCw className={`h-4 w-4 ${isLoadingHelpers ? 'animate-spin' : ''}`} />
+            Refresh
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate('/services/bulk-images')}
+            className="inline-flex min-h-[40px] shrink-0 items-center gap-2 whitespace-nowrap rounded-xl border border-white/10 bg-white/5 px-3.5 py-2 text-sm font-medium text-white transition hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+          >
+            <Upload className="h-4 w-4 text-slate-300" />
+            Bulk image upload
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate('/services/new')}
+            className="inline-flex min-h-[40px] shrink-0 items-center gap-2 whitespace-nowrap rounded-xl bg-brand px-4 py-2 text-sm font-semibold text-white transition hover:bg-brand-dark focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+          >
+            <Plus className="h-4 w-4" />
+            Create service
+          </button>
+        </div>
+      </section>
+
+      {statusBanner ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-400/25 bg-emerald-500/10 px-4 py-3 text-sm font-medium text-emerald-200">
+          <span>{statusBanner}</span>
+          <button
+            type="button"
+            onClick={() => setStatusBanner('')}
+            className="text-xs font-semibold text-emerald-100 hover:underline"
+          >
+            Dismiss
+          </button>
+        </div>
+      ) : null}
+
+      {loadError ? (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-200">
+          <span>{loadError}</span>
+          <button
+            type="button"
+            onClick={loadHelpers}
+            className="rounded-lg border border-rose-400/30 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-500/20"
+          >
+            Retry
+          </button>
+        </div>
+      ) : null}
+
+      {isLoading ? (
+        <ServicesSkeleton />
+      ) : (
+        <>
+          <section className="flex flex-col gap-3 rounded-2xl border border-white/10 bg-ink-800/75 p-4">
+            <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+              <label className="relative flex-1 max-w-md">
+                <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                 <input
                   value={search}
                   onChange={(event) => setSearch(event.target.value)}
-                  placeholder="Search service, category, or description"
-                  className="w-full rounded-2xl border border-white/10 bg-ink-950/50 py-3 pl-11 pr-4 text-sm text-white outline-none placeholder:text-ink-400 focus:border-brand"
+                  placeholder="Search service name, category, description, or ID"
+                  className="min-h-[40px] w-full rounded-xl border border-white/10 bg-ink-900/80 py-2 pl-10 pr-4 text-sm text-white outline-none placeholder:text-slate-500 focus:border-brand"
                 />
               </label>
-              <button
-                type="button"
-                onClick={() => navigate('/services/bulk-images')}
-                className="rounded-2xl border border-white/10 bg-white/5 px-4 py-3 text-sm font-bold text-white"
-              >
-                Bulk image upload
-              </button>
-              <button
-                type="button"
-                onClick={() => navigate('/services/new')}
-                className="rounded-2xl bg-brand px-4 py-3 text-sm font-bold text-white"
-              >
-                Create service
-              </button>
+
+              <div className="flex flex-wrap items-center gap-3 shrink-0">
+                <span className="font-mono text-xs text-slate-400 tabular-nums whitespace-nowrap">
+                  {formatCount(filteredSummaries.length)} shown
+                </span>
+                <select
+                  aria-label="Filter by service type"
+                  value={typeFilter}
+                  onChange={(event) => setTypeFilter(event.target.value)}
+                  className="min-h-[40px] rounded-xl border border-white/10 bg-ink-900/80 px-3 py-2 text-xs font-medium text-white outline-none focus:border-brand"
+                >
+                  <option value="all">All types</option>
+                  <option value="standard">Standard</option>
+                  <option value="bundle">Bundle</option>
+                </select>
+                <select
+                  aria-label="Sort services"
+                  value={sortBy}
+                  onChange={(event) => setSortBy(event.target.value)}
+                  className="min-h-[40px] rounded-xl border border-white/10 bg-ink-900/80 px-3 py-2 text-xs font-medium text-white outline-none focus:border-brand"
+                >
+                  <option value="category">Sort: Category & name</option>
+                  <option value="pending">Sort: Pending submissions</option>
+                  <option value="helpers">Sort: Most helpers</option>
+                  <option value="name">Sort: Name (A–Z)</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1 self-start rounded-xl border border-white/10 bg-ink-900/80 p-1">
+              {STATUS_TABS.map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setStatusFilter(tab.id)}
+                  className={`min-h-[34px] whitespace-nowrap shrink-0 rounded-lg px-3 py-1.5 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
+                    statusFilter === tab.id
+                      ? 'bg-white/15 text-white'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          </section>
+
+          {!filteredSummaries.length ? (
+            <div className="rounded-2xl border border-dashed border-white/15 bg-ink-800/50 px-6 py-12 text-center">
+              <p className="text-base font-semibold text-white">
+                {hasActiveFilters ? 'No services match your current filter' : 'No services found'}
+              </p>
+              <p className="mt-1 text-sm text-slate-400">
+                {hasActiveFilters
+                  ? 'Reset the search or filter options to view the full catalog.'
+                  : 'Create a catalog service to make it available to helpers and customers.'}
+              </p>
+              {hasActiveFilters ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearch('');
+                    setStatusFilter('all');
+                    setTypeFilter('all');
+                  }}
+                  className="mt-4 inline-flex min-h-[40px] items-center rounded-xl border border-white/15 bg-white/5 px-4 py-2 text-xs font-semibold text-white hover:bg-white/10"
+                >
+                  Reset filters
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => navigate('/services/new')}
+                  className="mt-4 inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-brand px-4 py-2 text-xs font-semibold text-white hover:bg-brand-dark"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Create service
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="overflow-hidden rounded-2xl border border-white/10 bg-ink-800/75">
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[960px] text-left text-xs">
+                  <thead className="border-b border-white/10 bg-ink-900/50 text-slate-400">
+                    <tr>
+                      <th className="px-5 py-3.5 font-medium">Service & category</th>
+                      <th className="px-4 py-3.5 font-medium">Catalog status</th>
+                      <th className="px-4 py-3.5 font-medium">Helper submissions</th>
+                      <th className="px-5 py-3.5 text-right font-medium">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/8">
+                    {filteredSummaries.map(({ item, helperGroups, pendingCount, rows }) => {
+                      const imageCount = Array.isArray(item.images) ? item.images.length : 0;
+                      const isBundle = item.type === 'bundle';
+                      const statusLabel = !item.persisted
+                        ? 'Not added'
+                        : item.active === false
+                          ? 'Saved · Paused'
+                          : 'Saved · Active';
+                      const statusTone = !item.persisted
+                        ? 'text-slate-400'
+                        : item.active === false
+                          ? 'text-amber-400'
+                          : 'text-emerald-400';
+
+                      return (
+                        <tr
+                          key={item.id}
+                          onClick={() => navigate(`/services/${item.id}`)}
+                          className="cursor-pointer transition hover:bg-white/[0.03]"
+                        >
+                          <td className="px-5 py-4 align-top">
+                            <div className="flex flex-wrap items-center gap-x-2">
+                              <p className="text-sm font-semibold text-white">{item.label}</p>
+                              <span aria-hidden="true" className="text-slate-600">·</span>
+                              <span className={isBundle ? 'font-medium text-teal-300' : 'text-slate-400'}>
+                                {isBundle ? 'Bundle' : 'Standard'}
+                              </span>
+                            </div>
+                            <p className="mt-0.5 max-w-[460px] truncate text-slate-300">
+                              {item.categoryName || 'Service'}
+                              {item.description ? ` · ${item.description}` : ' · No description yet.'}
+                            </p>
+                            <p className="mt-1 font-mono text-[11px] text-slate-500 tabular-nums">
+                              {item.id}
+                            </p>
+                          </td>
+
+                          <td className="px-4 py-4 align-top whitespace-nowrap">
+                            <p className={`font-semibold ${statusTone}`}>
+                              {statusLabel}
+                            </p>
+                            <p className="mt-1 text-slate-400">
+                              {item.persisted ? 'Saved in Firestore' : 'Code fallback only'}
+                            </p>
+                            <p className="mt-1 font-mono text-[11px] text-slate-500 tabular-nums">
+                              {formatCount(imageCount)} image{imageCount === 1 ? '' : 's'}
+                            </p>
+                          </td>
+
+                          <td className="px-4 py-4 align-top whitespace-nowrap font-mono tabular-nums">
+                            <p className={`font-semibold ${pendingCount > 0 ? 'text-amber-400' : 'text-slate-400'}`}>
+                              {formatCount(pendingCount)} pending
+                            </p>
+                            <p className="mt-1 text-slate-300">
+                              {formatCount(rows.length)} submission{rows.length === 1 ? '' : 's'}
+                            </p>
+                            <p className="mt-1 text-[11px] text-slate-500">
+                              {formatCount(helperGroups.length)} helper{helperGroups.length === 1 ? '' : 's'}
+                            </p>
+                          </td>
+
+                          <td className="px-5 py-4 text-right align-top whitespace-nowrap">
+                            <div className="inline-flex items-center justify-end gap-2">
+                              <button
+                                type="button"
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  navigate(`/services/${item.id}`);
+                                }}
+                                className="inline-flex min-h-[36px] items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-medium text-white transition hover:border-brand/40 hover:bg-brand/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                              >
+                                Inspect
+                                <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
+                              </button>
+                              {item.persisted ? (
+                                <button
+                                  type="button"
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    setDeleteErrorMessage('');
+                                    setServiceToDelete({ item, helperGroups, rows });
+                                  }}
+                                  title={`Delete ${item.label}`}
+                                  aria-label={`Delete ${item.label}`}
+                                  className="inline-flex min-h-[36px] items-center gap-1.5 whitespace-nowrap rounded-lg border border-rose-400/25 bg-rose-500/10 px-3 py-1.5 text-xs font-medium text-rose-200 transition hover:bg-rose-500/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                  Delete
+                                </button>
+                              ) : null}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
             </div>
           )}
-        />
-
-        {statusBanner ? (
-          <div className="mb-4 flex items-center justify-between gap-3 rounded-2xl border border-emerald-400/25 bg-emerald-500/10 px-4 py-3 text-sm font-medium text-emerald-200">
-            <span>{statusBanner}</span>
-            <button
-              type="button"
-              onClick={() => setStatusBanner('')}
-              className="text-xs font-bold uppercase tracking-[0.16em] text-emerald-100 hover:underline"
-            >
-              Dismiss
-            </button>
-          </div>
-        ) : null}
-
-        {isLoadingCatalog || isLoadingHelpers ? <LoadingState label="Loading services..." /> : null}
-
-        {!isLoadingCatalog && !isLoadingHelpers && serviceSummaries.length ? (
-          <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-            {serviceSummaries.map(({ item, helperGroups, pendingCount, rows }) => (
-              <div
-                key={item.id}
-                role="button"
-                tabIndex={0}
-                onClick={() => navigate(`/services/${item.id}`)}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter' || event.key === ' ') {
-                    event.preventDefault();
-                    navigate(`/services/${item.id}`);
-                  }
-                }}
-                className="cursor-pointer rounded-[24px] border border-white/10 bg-white/5 p-4 text-left transition hover:border-white/20 hover:bg-white/10 focus:outline-none focus:ring-2 focus:ring-brand/60"
-              >
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <p className="text-[11px] font-bold uppercase tracking-[0.2em] text-ink-300">{item.categoryName || 'Service'}</p>
-                    <p className="mt-2 text-lg font-bold text-white">{item.label}</p>
-                    <p className="mt-1 text-sm leading-6 text-ink-200">{item.description || 'No description yet.'}</p>
-                  </div>
-                  <div className="flex flex-col items-end gap-2">
-                    <Badge tone={item.persisted ? 'success' : 'neutral'}>{formatPublishedState(item)}</Badge>
-                    <Badge tone={item.type === 'bundle' ? 'brand' : 'neutral'}>{item.type === 'bundle' ? 'Bundle' : 'Standard'}</Badge>
-                    <Badge tone={pendingCount ? 'warning' : 'success'}>{pendingCount} pending</Badge>
-                  </div>
-                </div>
-
-                <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap gap-2">
-                    <Badge tone={helperGroups.length ? 'brand' : 'neutral'}>{helperGroups.length} helper{helperGroups.length === 1 ? '' : 's'}</Badge>
-                    <Badge tone={item.images.length ? 'success' : 'neutral'}>{item.images.length} image{item.images.length === 1 ? '' : 's'}</Badge>
-                    <Badge tone={item.persisted ? (item.active === false ? 'warning' : 'success') : 'neutral'}>
-                      {item.persisted ? (item.active === false ? 'Saved as paused' : 'Saved in Firestore') : 'Code only'}
-                    </Badge>
-                    <Badge tone={rows.length ? 'brand' : 'neutral'}>{rows.length} submission{rows.length === 1 ? '' : 's'}</Badge>
-                  </div>
-
-                  {item.persisted ? (
-                    <button
-                      type="button"
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        setDeleteErrorMessage('');
-                        setServiceToDelete({ item, helperGroups, rows });
-                      }}
-                      title={`Delete ${item.label}`}
-                      aria-label={`Delete ${item.label}`}
-                      className="inline-flex items-center gap-1.5 rounded-xl border border-rose-400/25 bg-rose-500/10 px-2.5 py-1.5 text-xs font-bold text-rose-200 transition hover:bg-rose-500/20"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      Delete
-                    </button>
-                  ) : null}
-                </div>
-              </div>
-            ))}
-          </div>
-        ) : null}
-
-        {!isLoadingCatalog && !isLoadingHelpers && !serviceSummaries.length ? (
-          <EmptyState
-            title="No services found"
-            description="The admin catalog has not been created yet."
-          />
-        ) : null}
-      </Card>
+        </>
+      )}
 
       <ConfirmDialog
         open={Boolean(serviceToDelete)}

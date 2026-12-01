@@ -25,7 +25,6 @@ import {
   listSupportTicketSummaries,
 } from '../services/adminService';
 import {
-  customerPrimaryAddress,
   formatCount,
   formatCurrencyZar,
   formatRelativeTime,
@@ -51,11 +50,6 @@ const WORKSPACE_SHORTCUTS = [
 function DashboardSkeleton() {
   return (
     <div className="space-y-6" aria-busy="true" aria-label="Loading operations overview">
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        {[0, 1, 2, 3].map((slot) => (
-          <div key={slot} className="h-[132px] animate-pulse rounded-2xl border border-white/10 bg-ink-800/70 p-5" />
-        ))}
-      </div>
       <div className="grid gap-6 xl:grid-cols-[1.45fr_0.95fr]">
         <div className="h-[420px] animate-pulse rounded-2xl border border-white/10 bg-ink-800/70" />
         <div className="h-[420px] animate-pulse rounded-2xl border border-white/10 bg-ink-800/70" />
@@ -115,20 +109,10 @@ export default function DashboardPage() {
     const approvedOfferings = serviceRows.filter((row) => row.offeringStatus === 'approved' && row.offeringActive !== false);
     const suspendedHelpers = helpers.filter((item) => item.suspended || item.adminStatus === 'suspended');
     const verifiedHelpers = helpers.filter((item) => String(item.verificationStatus || '').toLowerCase() === 'verified');
-    const businessHelpers = helpers.filter((item) => String(item.providerType || '').toLowerCase() === 'business');
     const onlineHelpers = helpers.filter((item) => String(item.onlineStatus || '').toLowerCase() === 'online');
     const clearanceQueue = helpers.filter((item) => resolveHelperClearanceMeta(item).pending);
     const clearanceApproved = helpers.filter((item) => resolveHelperClearanceMeta(item).approved);
     const agreementCurrent = helpers.filter((item) => resolveHelperAgreementMeta(item).current);
-
-    const businessCustomers = customers.filter((item) => String(item.customerProfile?.customerType || '').toLowerCase() === 'business' || Boolean(item.customerProfile?.businessName));
-    const customersWithAddress = customers.filter((item) => Boolean(customerPrimaryAddress(item)));
-    const totalCustomerWallet = customers.reduce((sum, item) => sum + (Number(item.wallet?.balance || 0) || 0), 0);
-
-    const activeStatuses = new Set(['collecting_details', 'matching', 'helper_found', 'accepted', 'arrived', 'in_progress']);
-    const activeRequests = requests.filter((req) => activeStatuses.has(req.status));
-    const completedRequests = requests.filter((req) => req.status === 'completed');
-    const requestVolumeZar = completedRequests.reduce((sum, req) => sum + (Number(req.totalAmount || 0) || 0), 0);
 
     const openTickets = tickets.filter((ticket) => !['resolved', 'closed'].includes(ticket.status));
 
@@ -171,22 +155,15 @@ export default function DashboardPage() {
       approvedOfferings,
       suspendedHelpers,
       verifiedHelpers,
-      businessHelpers,
       onlineHelpers,
       clearanceQueue,
       clearanceApproved,
       agreementCurrent,
-      businessCustomers,
-      customersWithAddress,
-      totalCustomerWallet,
-      activeRequests,
-      completedRequests,
-      requestVolumeZar,
       openTickets,
       topCities,
       topServices,
     };
-  }, [customers, helpers, requests, tickets]);
+  }, [customers, helpers, tickets]);
 
   return (
     <div className="space-y-6">
@@ -238,73 +215,6 @@ export default function DashboardPage() {
         <DashboardSkeleton />
       ) : (
         <>
-          {/* Top 4-Column Operational KPI Strip */}
-          <section aria-label="Key platform metrics" className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-            <div className="rounded-2xl border border-white/10 bg-ink-800/80 p-5">
-              <p className="text-xs font-medium text-slate-400">Helpers onboarded</p>
-              <p className="mt-2 font-mono text-3xl font-semibold tracking-tight text-white tabular-nums">
-                {formatCount(helpers.length)}
-              </p>
-              <p className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-300 tabular-nums">
-                <span className="text-emerald-400">{formatCount(metrics.verifiedHelpers.length)} verified</span>
-                <span aria-hidden="true" className="text-slate-600">·</span>
-                <span>{formatCount(metrics.onlineHelpers.length)} online</span>
-                <span aria-hidden="true" className="text-slate-600">·</span>
-                <span>{formatCount(metrics.businessHelpers.length)} business</span>
-              </p>
-            </div>
-
-            <div className="rounded-2xl border border-white/10 bg-ink-800/80 p-5">
-              <p className="text-xs font-medium text-slate-400">Customers</p>
-              <p className="mt-2 font-mono text-3xl font-semibold tracking-tight text-white tabular-nums">
-                {formatCount(customers.length)}
-              </p>
-              <p className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-300 tabular-nums">
-                <span>{formatCount(metrics.customersWithAddress.length)} with address</span>
-                <span aria-hidden="true" className="text-slate-600">·</span>
-                <span>{formatCount(metrics.businessCustomers.length)} business</span>
-                <span aria-hidden="true" className="text-slate-600">·</span>
-                <span>{formatCurrencyZar(metrics.totalCustomerWallet)} wallets</span>
-              </p>
-            </div>
-
-            <div className="rounded-2xl border border-white/10 bg-ink-800/80 p-5">
-              <p className="text-xs font-medium text-slate-400">Moderation backlog</p>
-              <p className="mt-2 font-mono text-3xl font-semibold tracking-tight text-white tabular-nums">
-                {formatCount(metrics.pendingOfferings.length + metrics.clearanceQueue.length)}
-              </p>
-              <p className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-300 tabular-nums">
-                <span className={metrics.pendingOfferings.length ? 'text-amber-400' : 'text-slate-300'}>
-                  {formatCount(metrics.pendingOfferings.length)} offerings
-                </span>
-                <span aria-hidden="true" className="text-slate-600">·</span>
-                <span className={metrics.clearanceQueue.length ? 'text-amber-400' : 'text-slate-300'}>
-                  {formatCount(metrics.clearanceQueue.length)} clearances
-                </span>
-                <span aria-hidden="true" className="text-slate-600">·</span>
-                <span className={metrics.suspendedHelpers.length ? 'text-rose-400' : 'text-slate-400'}>
-                  {formatCount(metrics.suspendedHelpers.length)} suspended
-                </span>
-              </p>
-            </div>
-
-            <div className="rounded-2xl border border-white/10 bg-ink-800/80 p-5">
-              <p className="text-xs font-medium text-slate-400">Recent requests & support</p>
-              <p className="mt-2 font-mono text-3xl font-semibold tracking-tight text-white tabular-nums">
-                {formatCount(requests.length)}
-              </p>
-              <p className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-300 tabular-nums">
-                <span className="text-teal-300">{formatCount(metrics.activeRequests.length)} active</span>
-                <span aria-hidden="true" className="text-slate-600">·</span>
-                <span>{formatCurrencyZar(metrics.requestVolumeZar)} completed</span>
-                <span aria-hidden="true" className="text-slate-600">·</span>
-                <span className={metrics.openTickets.length ? 'text-amber-400' : 'text-slate-400'}>
-                  {formatCount(metrics.openTickets.length)} open tickets
-                </span>
-              </p>
-            </div>
-          </section>
-
           {/* Main Operational Workspace */}
           <section className="grid gap-6 xl:grid-cols-[1.45fr_0.95fr]">
             {/* Left: Actionable Moderation & Request Queue */}

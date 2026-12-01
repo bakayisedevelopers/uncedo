@@ -10,10 +10,14 @@ import ServiceBulkImagesPage from './pages/ServiceBulkImagesPage';
 import ServiceDetailsPage from './pages/ServiceDetailsPage';
 import ServicesPage from './pages/ServicesPage';
 import CustomersPage from './pages/CustomersPage';
+import CustomerDetailsPage from './pages/CustomerDetailsPage';
 import RewardsPage from './pages/RewardsPage';
 import SupportTicketsPage from './pages/SupportTicketsPage';
 import SupportKnowledgePage from './pages/SupportKnowledgePage';
 import SystemLogsPage from './pages/SystemLogsPage';
+import CustomerMessagesPage from './pages/CustomerMessagesPage';
+import HelperMessagesPage from './pages/HelperMessagesPage';
+import WhatsAppMessagesPage from './pages/WhatsAppMessagesPage';
 
 export default function App() {
   return (
@@ -31,10 +35,14 @@ export default function App() {
         <Route path="/dashboard" element={<DashboardPage />} />
         <Route path="/helpers" element={<HelpersPage />} />
         <Route path="/helpers/:helperId" element={<HelperDetailsPage />} />
+        <Route path="/helpers/:helperId/messages" element={<HelperMessagesPage />} />
         <Route path="/services" element={<ServicesPage />} />
         <Route path="/services/bulk-images" element={<ServiceBulkImagesPage />} />
         <Route path="/services/:serviceId" element={<ServiceDetailsPage />} />
         <Route path="/customers" element={<CustomersPage />} />
+        <Route path="/customers/:customerId" element={<CustomerDetailsPage />} />
+        <Route path="/customers/:customerId/messages" element={<CustomerMessagesPage />} />
+        <Route path="/messages" element={<WhatsAppMessagesPage />} />
         <Route path="/helper-agreements" element={<HelperAgreementsPage />} />
         <Route path="/rewards" element={<RewardsPage />} />
         <Route path="/support" element={<SupportTicketsPage />} />
