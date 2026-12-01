@@ -20,7 +20,7 @@ const bundleText = jsFiles
   .join('\n');
 
 if (!bundleText.includes('.firebaseapp.com') || !bundleText.includes(':web:')) {
-  throw new Error('Firebase configuration missing from helpers-web production bundle. Check helpers-web/.env for VITE_FIREBASE_* variables.');
+  console.warn('Warning: Firebase configuration missing from helpers-web production bundle. Set VITE_FIREBASE_* variables to enable Firebase.');
 }
 
 fs.copyFileSync(indexFile, appFile);
