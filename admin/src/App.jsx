@@ -18,6 +18,7 @@ import SystemLogsPage from './pages/SystemLogsPage';
 import CustomerMessagesPage from './pages/CustomerMessagesPage';
 import HelperMessagesPage from './pages/HelperMessagesPage';
 import WhatsAppMessagesPage from './pages/WhatsAppMessagesPage';
+import PaystackDemoUploadPage from './pages/PaystackDemoUploadPage';
 
 export default function App() {
   return (
@@ -47,6 +48,7 @@ export default function App() {
         <Route path="/rewards" element={<RewardsPage />} />
         <Route path="/support" element={<SupportTicketsPage />} />
         <Route path="/support/knowledge" element={<SupportKnowledgePage />} />
+        <Route path="/paystack-demo" element={<PaystackDemoUploadPage />} />
         <Route path="/logs" element={<SystemLogsPage />} />
       </Route>
 

@@ -5,6 +5,7 @@ import {
   ChevronDown,
   Copy,
   ExternalLink,
+  FlaskConical,
   Image as ImageIcon,
   MessageSquare,
   Pause,
@@ -412,6 +413,12 @@ export default function HelperDetailsPage() {
             )}
             <span aria-hidden="true" className="text-slate-600">·</span>
             <span className={agreementMeta.textClass}>{agreementMeta.label}</span>
+            {selected.isTester ? (
+              <>
+                <span aria-hidden="true" className="text-slate-600">·</span>
+                <span className="font-semibold text-amber-300">Tester mode</span>
+              </>
+            ) : null}
           </div>
 
           <h1 className="truncate text-2xl font-semibold tracking-tight text-white sm:text-3xl">
@@ -650,6 +657,33 @@ export default function HelperDetailsPage() {
                 >
                   <Check className="h-4 w-4" />
                   Restore
+                </button>
+              </div>
+            </div>
+
+            <div className="p-6">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold text-white">Tester mode</h2>
+                <span className={`text-xs font-semibold ${selected.isTester ? 'text-amber-300' : 'text-slate-400'}`}>
+                  {selected.isTester ? 'Tester mode active' : 'Standard helper'}
+                </span>
+              </div>
+              <p className="mt-1 text-xs leading-5 text-slate-400">
+                Allow this helper to match service requests at any distance and receive the 6-digit arrival PIN directly on WhatsApp and Helpers Web when testing. Turn off to restore normal 70 km limits.
+              </p>
+              <div className="mt-4 flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  disabled={isMutating}
+                  onClick={() => applyProviderPatch({ isTester: !selected.isTester })}
+                  className={`inline-flex min-h-[40px] shrink-0 items-center gap-2 whitespace-nowrap rounded-xl px-4 py-2 text-xs font-semibold transition disabled:opacity-60 ${
+                    selected.isTester
+                      ? 'border border-amber-400/30 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
+                      : 'border border-white/10 bg-white/5 text-white hover:bg-white/10'
+                  }`}
+                >
+                  <FlaskConical className="h-4 w-4" />
+                  {selected.isTester ? 'Disable tester mode' : 'Enable tester mode'}
                 </button>
               </div>
             </div>

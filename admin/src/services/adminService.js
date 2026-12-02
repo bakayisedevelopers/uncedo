@@ -283,15 +283,40 @@ export async function updateCustomerModeration(uid, updates = {}) {
 }
 
 export async function updateHelperModeration(uid, updates = {}) {
-  const profile = await getUserProfile(uid);
-  if (!profile) {
+  const safeUid = String(uid || '').trim();
+  if (!safeUid) {
+    throw new Error('Helper UID is required.');
+  }
+  const clients = await getFirebaseClients();
+  if (!clients) {
+    throw new Error('Firebase is not configured for the admin app.');
+  }
+
+  const { db, firestoreModule } = clients;
+  const { doc, getDoc, setDoc, serverTimestamp } = firestoreModule;
+  const ref = doc(db, 'users', safeUid);
+  const existing = await getDoc(ref);
+  if (!existing.exists()) {
     throw new Error('Helper profile not found.');
   }
 
-  return saveUserProfile(uid, {
-    ...profile,
-    ...updates,
-  }, 'admin:updateHelperModeration');
+  console.info('[admin:user-write]', {
+    traceLabel: 'admin:updateHelperModeration',
+    uid: safeUid,
+    keys: Object.keys(updates || {}),
+  });
+
+  await setDoc(
+    ref,
+    {
+      ...updates,
+      updatedAt: serverTimestamp(),
+    },
+    { merge: true },
+  );
+
+  const saved = await getDoc(ref);
+  return saved.exists() ? normalizeAdminProfile({ uid: saved.id, ...saved.data() }) : null;
 }
 
 export async function getHelperPoliceClearanceReview(helperUid) {

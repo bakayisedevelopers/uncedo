@@ -3,19 +3,30 @@ import { Link, useSearchParams } from 'react-router-dom';
 import ServiceReelsView from '../components/ServiceReelsView';
 import WhatsAppIcon from '../components/WhatsAppIcon';
 import { UNCEDO_WHATSAPP_BOOK_URL } from '../components/Navbar';
+import { useAuth } from '../context/AuthContext';
 import {
   fetchLiveServiceFeed,
+  fetchUserLikedServiceOptionIds,
   filterBrowseServiceOptions,
   findMatchingServiceOptionId,
+  loadDeviceMlProfile,
   loadLikedServiceOptionIds,
+  mergeItemsWithStatsMap,
+  mergeLikedServiceOptionIdSets,
+  rankFeedItems,
+  recordDeviceMlEvent,
   saveLikedServiceOptionIds,
-  shuffleServiceOptions,
+  saveUserLikedServiceOptionIds,
   subscribeToPicturedServiceOptions,
+  subscribeToServiceOptionStats,
 } from '../services/serviceCatalogWebService';
 
 export default function HomeReelsPage() {
+  const { user } = useAuth();
+  const signedInUid = String(user?.firebaseUser?.uid || '').trim();
   const [searchParams, setSearchParams] = useSearchParams();
   const [options, setOptions] = useState([]);
+  const [liveStatsMap, setLiveStatsMap] = useState(() => new Map());
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState('');
   const [likedIds, setLikedIds] = useState(() => loadLikedServiceOptionIds());
@@ -91,29 +102,58 @@ export default function HomeReelsPage() {
       },
     );
 
+    const unsubscribeStats = subscribeToServiceOptionStats(
+      (statsMap) => {
+        if (!active) return;
+        setLiveStatsMap(statsMap);
+      },
+      () => {},
+    );
+
     return () => {
       active = false;
       unsubscribe?.();
+      unsubscribeStats?.();
     };
   }, []);
+
+  useEffect(() => {
+    if (!signedInUid) return;
+    let active = true;
+    fetchUserLikedServiceOptionIds(signedInUid)
+      .then((remoteLikes) => {
+        if (!active) return;
+        setLikedIds((prev) => {
+          const merged = mergeLikedServiceOptionIdSets(prev, remoteLikes);
+          saveLikedServiceOptionIds(merged);
+          if (merged.size > remoteLikes.size) {
+            saveUserLikedServiceOptionIds(signedInUid, merged);
+          }
+          return merged;
+        });
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [signedInUid]);
 
   useEffect(() => () => {
     window.clearTimeout(statusTimerRef.current);
   }, []);
 
-  const validOptions = useMemo(
-    () =>
-      options.filter((item) => {
-        if (brokenImageIds.has(item.id)) return false;
-        const serviceKey = String(item?.serviceId || '').trim().toLowerCase();
-        if (serviceKey && blockedServiceIds.has(serviceKey)) return false;
-        if (publishedServiceIds instanceof Set && serviceKey && !publishedServiceIds.has(serviceKey)) {
-          return false;
-        }
-        return true;
-      }),
-    [blockedServiceIds, brokenImageIds, options, publishedServiceIds],
-  );
+  const validOptions = useMemo(() => {
+    const filtered = options.filter((item) => {
+      if (brokenImageIds.has(item.id)) return false;
+      const serviceKey = String(item?.serviceId || '').trim().toLowerCase();
+      if (serviceKey && blockedServiceIds.has(serviceKey)) return false;
+      if (publishedServiceIds instanceof Set && serviceKey && !publishedServiceIds.has(serviceKey)) {
+        return false;
+      }
+      return true;
+    });
+    return mergeItemsWithStatsMap(filtered, liveStatsMap);
+  }, [blockedServiceIds, brokenImageIds, liveStatsMap, options, publishedServiceIds]);
 
   // Sync catalog updates without jolting active order once initialized
   useEffect(() => {
@@ -127,7 +167,11 @@ export default function HomeReelsPage() {
       initializedFeedRef.current = true;
       const requestedId = String(searchParams.get('service') || '').trim();
       const matchedId = findMatchingServiceOptionId(validOptions, requestedId);
-      setFeedItems(shuffleServiceOptions(validOptions, { priorityId: matchedId || requestedId }));
+      setFeedItems(
+        rankFeedItems(validOptions, loadDeviceMlProfile(), {
+          priorityId: matchedId || requestedId,
+        }),
+      );
       setFeedVersion((v) => v + 1);
       return;
     }
@@ -180,7 +224,9 @@ export default function HomeReelsPage() {
   const handleRefreshFeed = useCallback(
     (currentItemId = '') => {
       if (!validOptions.length) return;
-      const nextList = shuffleServiceOptions(validOptions, { excludeFirstId: currentItemId });
+      const nextList = rankFeedItems(validOptions, loadDeviceMlProfile(), {
+        excludeFirstId: currentItemId,
+      });
       setActiveSearchQuery('');
       setFeedItems(nextList);
       setFeedVersion((v) => v + 1);
@@ -213,8 +259,9 @@ export default function HomeReelsPage() {
 
       const matches = filterBrowseServiceOptions(validOptions, { searchQuery: cleanQuery });
       if (!matches.length) {
+        recordDeviceMlEvent({ type: 'search', query: cleanQuery });
         showBanner(`No items found for "${cleanQuery}". Feed refreshed.`);
-        const refreshed = shuffleServiceOptions(validOptions);
+        const refreshed = rankFeedItems(validOptions, loadDeviceMlProfile());
         setActiveSearchQuery('');
         setFeedItems(refreshed);
         setFeedVersion((v) => v + 1);
@@ -224,17 +271,21 @@ export default function HomeReelsPage() {
         return;
       }
 
-      let orderedMatches = matches;
-      if (priorityId) {
-        const targetIndex = matches.findIndex((item) => item.id === priorityId);
-        if (targetIndex > 0) {
-          orderedMatches = [
-            matches[targetIndex],
-            ...matches.slice(0, targetIndex),
-            ...matches.slice(targetIndex + 1),
-          ];
-        }
-      }
+      const prioritizedMatch = priorityId ? matches.find((item) => item.id === priorityId) : matches[0];
+      recordDeviceMlEvent({
+        type: 'search',
+        query: cleanQuery,
+        serviceId: prioritizedMatch?.serviceId || '',
+        optionId: prioritizedMatch?.optionId || '',
+        categoryId: prioritizedMatch?.categoryId || '',
+        title: prioritizedMatch?.title || '',
+        categoryName: prioritizedMatch?.categoryName || '',
+      });
+
+      const orderedMatches = rankFeedItems(matches, loadDeviceMlProfile(), {
+        priorityId,
+        explorationJitter: 0.25,
+      });
 
       setStatusBanner('');
       setActiveSearchQuery(cleanQuery);
@@ -257,9 +308,12 @@ export default function HomeReelsPage() {
         next.add(id);
       }
       saveLikedServiceOptionIds(next);
+      if (signedInUid) {
+        saveUserLikedServiceOptionIds(signedInUid, next);
+      }
       return next;
     });
-  }, []);
+  }, [signedInUid]);
 
   const handleImageError = useCallback((id) => {
     setBrokenImageIds((prev) => {

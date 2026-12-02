@@ -37,10 +37,12 @@ Firebase CLI loads `functions/.env` for local emulators and uploads configured v
 | `WHATSAPP_TRANSCRIPTION_MODEL` | Explicitly reviewed OpenAI audio transcription model identifier; no implicit model default is used. |
 | `OPENAI_API_KEY` | Server-only OpenAI API credential for primary structured intent and answer extraction. |
 | `OPENAI_MODEL` | Primary model identifier; defaults to `gpt-6-luna`. |
-| `GEMINI_MODEL` | Vertex AI/Agent Platform fallback model identifier; defaults to `gemini-3.5-flash-lite`. It is called only when the primary OpenAI call fails. |
+| `GEMINI_MODEL` | Vertex AI/Agent Platform fallback model identifier; defaults to `gemini-3.5-flash-lite`. It is called when the primary OpenAI call fails. |
 | `GEMINI_LOCATION` | Vertex AI/Agent Platform model location; defaults to `global`. |
+| `GEMINI_API_KEY` | Server-only Google AI Studio Gemini API key configured in `functions/.env` (not Secret Manager) as the 3rd fallback when OpenAI and Vertex Gemini fail (and fallback for Vertex-only admin AI endpoints). |
+| `GEMINI_API_MODEL` | Google AI Studio fallback model identifier; defaults to `GEMINI_MODEL` (`gemini-3.5-flash-lite`). |
 
-The Gemini fallback uses the Cloud Functions runtime identity (Application Default Credentials) and the Firebase project's Google Cloud billing. It does not read `GEMINI_API_KEY` and does not use Secret Manager. The runtime project is resolved from `GCLOUD_PROJECT`, `GOOGLE_CLOUD_PROJECT`, or the initialized Firebase Admin app. The project must have the Agent Platform API enabled, billing active, and the runtime identity authorized to invoke models. |
+The Vertex Gemini fallback (#2) uses the Cloud Functions runtime identity (Application Default Credentials) and the Firebase project's Google Cloud billing. The Google AI Studio fallback (#3) uses `GEMINI_API_KEY` from `functions/.env` via `@google/genai` only when earlier providers fail. |
 
 The WhatsApp values are placeholders only until Meta credentials and templates are available. Keep WhatsApp automation disabled operationally until the webhook is configured and tested. Request payment options also remain unavailable unless `REQUEST_PAYMENTS_ENABLED=true` is deliberately configured after staging validation.
 

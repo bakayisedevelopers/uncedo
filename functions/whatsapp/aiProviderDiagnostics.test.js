@@ -42,12 +42,14 @@ test('provider failure summaries are bounded and omit arbitrary fields and raw t
     provider: 'openai', model: 'gpt-6-luna', response: { status: 401 },
     payload: { error: { code: 'invalid_api_key', message: 'private key and prompt must not be stored' } },
   });
+  const third = { providerFailure: { provider: 'gemini', httpStatus: 429, model: 'gemini-3.5-flash-lite', failureClass: 'quota_or_rate_limit' } };
   const aggregate = attachProviderFailures(new Error('providers failed'), [primary, {
     providerFailure: { provider: 'gemini', httpStatus: 400, model: 'gemini-3.5-flash-lite', failureClass: 'invalid_request', raw: 'secret' },
-  }]);
+  }, third]);
   assert.deepEqual(safeProviderFailures(aggregate.providerFailures), [
     { provider: 'openai', httpStatus: 401, model: 'gpt-6-luna', failureClass: 'authentication', providerCode: 'INVALID_API_KEY' },
     { provider: 'gemini', httpStatus: 400, model: 'gemini-3.5-flash-lite', failureClass: 'invalid_request' },
+    { provider: 'gemini', httpStatus: 429, model: 'gemini-3.5-flash-lite', failureClass: 'quota_or_rate_limit' },
   ]);
   assert.doesNotMatch(JSON.stringify(aggregate.providerFailures), /private key|prompt|secret|raw/i);
 });

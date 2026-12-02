@@ -1,7 +1,9 @@
 'use strict';
 
 const {
+  createApiKeyGeminiClient,
   createVertexGeminiClient,
+  generateApiKeyGeminiContent,
   generateVertexGeminiContent,
   geminiResponseText,
 } = require('./whatsapp/vertexGemini');
@@ -299,6 +301,38 @@ async function callVertexGeminiChat({
   return { reply: text, provider: 'gemini', model };
 }
 
+async function callApiKeyGeminiChat({
+  apiKey,
+  model = 'gemini-3.5-flash-lite',
+  systemInstruction,
+  history,
+  message,
+  clientFactory = createApiKeyGeminiClient,
+  client,
+}) {
+  const geminiClient = client || clientFactory({ apiKey, timeoutMs: 25_000 });
+  const contents = buildGeminiContents(history, message);
+
+  const response = await generateApiKeyGeminiContent({
+    client: geminiClient,
+    model,
+    contents,
+    config: {
+      systemInstruction,
+      maxOutputTokens: 500,
+    },
+  });
+
+  const text = cleanText(geminiResponseText(response), 1600);
+  if (!text) {
+    const err = new Error('Gemini returned an empty reply.');
+    err.code = 'gemini_empty_response';
+    throw err;
+  }
+
+  return { reply: text, provider: 'gemini_ai_studio', model };
+}
+
 async function runServiceCatalogAskAi({
   catalogEntry = null,
   serviceId = '',
@@ -314,9 +348,13 @@ async function runServiceCatalogAskAi({
   geminiProjectId = '',
   geminiLocation = 'global',
   geminiModel = 'gemini-3.5-flash-lite',
+  geminiApiKey = '',
+  geminiApiModel = '',
   openAiFetchImpl = fetch,
   geminiClientFactory = createVertexGeminiClient,
+  geminiApiClientFactory = createApiKeyGeminiClient,
   geminiClient,
+  geminiApiClient,
 } = {}) {
   const cleanMessage = cleanText(message, MAX_MESSAGE_CHARS);
   if (!cleanMessage) {
@@ -339,14 +377,17 @@ async function runServiceCatalogAskAi({
 
   const hasOpenAi = Boolean(cleanText(openAiApiKey, 300));
   const hasGemini = Boolean(cleanText(geminiProjectId, 120) || geminiClient);
+  const resolvedApiKey = cleanText(geminiApiKey, 300);
+  const hasGeminiApiKey = Boolean(resolvedApiKey || geminiApiClient);
+  const resolvedApiModel = cleanText(geminiApiModel, 100) || cleanText(geminiModel, 100) || 'gemini-3.5-flash-lite';
 
-  if (!hasOpenAi && !hasGemini) {
+  if (!hasOpenAi && !hasGemini && !hasGeminiApiKey) {
     const error = new Error('AI assistant configuration is not available right now.');
     error.code = 'ai_not_configured';
     throw error;
   }
 
-  let primaryError = null;
+  const failures = [];
   if (hasOpenAi) {
     try {
       const result = await callOpenAiChat({
@@ -362,35 +403,59 @@ async function runServiceCatalogAskAi({
         serviceTitle: context.selectedTitle,
       };
     } catch (err) {
-      primaryError = err;
-      if (!hasGemini) throw err;
+      failures.push(err);
+      if (!hasGemini && !hasGeminiApiKey) throw err;
     }
   }
 
-  try {
-    const result = await callVertexGeminiChat({
-      projectId: cleanText(geminiProjectId, 120),
-      location: cleanText(geminiLocation, 80) || 'global',
-      model: cleanText(geminiModel, 100) || 'gemini-3.5-flash-lite',
-      systemInstruction,
-      history: sanitizedHistory,
-      message: cleanMessage,
-      clientFactory: geminiClientFactory,
-      client: geminiClient,
-    });
-    return {
-      ...result,
-      serviceTitle: context.selectedTitle,
-      fallbackReason: primaryError ? String(primaryError.code || 'primary_failed') : undefined,
-    };
-  } catch (fallbackError) {
-    if (primaryError) {
-      const combined = new Error('Service assistant is temporarily unavailable. Please try again shortly.');
-      combined.code = `ai_providers_failed:${String(primaryError.code || 'openai')}:${String(fallbackError.code || 'gemini')}`;
-      throw combined;
+  if (hasGemini) {
+    try {
+      const result = await callVertexGeminiChat({
+        projectId: cleanText(geminiProjectId, 120),
+        location: cleanText(geminiLocation, 80) || 'global',
+        model: cleanText(geminiModel, 100) || 'gemini-3.5-flash-lite',
+        systemInstruction,
+        history: sanitizedHistory,
+        message: cleanMessage,
+        clientFactory: geminiClientFactory,
+        client: geminiClient,
+      });
+      return {
+        ...result,
+        serviceTitle: context.selectedTitle,
+        fallbackReason: failures.length ? failures.map((e) => String(e.code || 'primary_failed')).join(':') : undefined,
+      };
+    } catch (err) {
+      failures.push(err);
+      if (!hasGeminiApiKey && failures.length === 1) throw err;
     }
-    throw fallbackError;
   }
+
+  if (hasGeminiApiKey) {
+    try {
+      const result = await callApiKeyGeminiChat({
+        apiKey: resolvedApiKey,
+        model: resolvedApiModel,
+        systemInstruction,
+        history: sanitizedHistory,
+        message: cleanMessage,
+        clientFactory: geminiApiClientFactory,
+        client: geminiApiClient,
+      });
+      return {
+        ...result,
+        serviceTitle: context.selectedTitle,
+        fallbackReason: failures.length ? failures.map((e) => String(e.code || 'failed')).join(':') : undefined,
+      };
+    } catch (err) {
+      failures.push(err);
+      if (failures.length === 1) throw err;
+    }
+  }
+
+  const combined = new Error('Service assistant is temporarily unavailable. Please try again shortly.');
+  combined.code = `ai_providers_failed:${failures.map((e, idx) => String(e.code || (idx === 0 && hasOpenAi ? 'openai' : 'gemini'))).join(':')}`;
+  throw combined;
 }
 
 module.exports = {

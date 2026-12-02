@@ -135,3 +135,43 @@ test('service response projections hide prices unless the current question asks 
   assert.match(pricePayload.verifiedResult, /ZAR 300\.00/);
   assert.match(pricePayload.verifiedResult, /ZAR 900\.00/);
 });
+
+test('response generator falls back to Google AI Studio API key when OpenAI and Vertex both fail', async () => {
+  const calls = [];
+  const generator = createWhatsAppResponseGenerator({
+    openAiApiKey: 'primary',
+    geminiProjectId: 'test-project-123',
+    geminiApiKey: 'ai-studio-key',
+    geminiApiModel: 'gemini-3.5-flash-lite',
+    openAiFetchImpl: async () => {
+      calls.push('openai');
+      return { ok: false, status: 401, json: async () => ({}) };
+    },
+    geminiClientFactory: () => ({
+      models: {
+        generateContent: async () => {
+          calls.push('vertex');
+          const err = new Error('billing hold');
+          err.status = 403;
+          throw err;
+        },
+      },
+    }),
+    geminiApiClientFactory: ({ apiKey }) => {
+      assert.equal(apiKey, 'ai-studio-key');
+      return {
+        models: {
+          generateContent: async () => {
+            calls.push('ai_studio');
+            return { text: JSON.stringify({ response: 'Your available amount is R1.00.' }) };
+          },
+        },
+      };
+    },
+  });
+
+  const result = await generator.generate({ toolName: 'getMyWalletSummary', toolResult: { availableMinor: 100 } });
+  assert.deepEqual(calls, ['openai', 'vertex', 'ai_studio']);
+  assert.equal(result.provider, 'gemini_ai_studio');
+  assert.equal(result.response, 'Your available amount is R1.00.');
+});

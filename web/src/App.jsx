@@ -13,6 +13,7 @@ import PaymentPage from './pages/PaymentPage';
 import BrowseServicesPage from './pages/BrowseServicesPage';
 import WhatsAppAccountLinkPage from './pages/WhatsAppAccountLinkPage';
 import WhatsAppAccountDeletionPage from './pages/WhatsAppAccountDeletionPage';
+import PaystackDemoPage from './pages/PaystackDemoPage';
 import { AuthProvider } from './context/AuthContext';
 
 export default function App() {
@@ -22,6 +23,7 @@ export default function App() {
         <Routes>
           <Route path="/" element={<HomeReelsPage />} />
           <Route path="/about" element={<LandingPage />} />
+          <Route path="/for-paystack" element={<PaystackDemoPage />} />
           <Route path="/policies" element={<PoliciesPage />} />
           <Route path="/services" element={<BrowseServicesPage />} />
           <Route path="/browse" element={<Navigate to="/services" replace />} />

@@ -17,6 +17,21 @@ const { generateAdminOptionImage: runAdminAiOptionImage } = require('./adminAiSe
 const { generateAdminFeedCopy: runAdminAiFeedCopy } = require('./adminAiFeedCopy');
 const { runServiceCatalogAskAi } = require('./serviceCatalogAskAi');
 const {
+  buildWhatsAppMlContextDigest,
+  rankWhatsAppServices,
+} = require('./feedRecommendationEngine');
+const {
+  attachStatsToFeedItems,
+  fetchServiceOptionStatsMap,
+  recordConfirmedBookingStatOnce,
+  recordOptionEngagement,
+} = require('./serviceOptionStatsService');
+const {
+  getOrInitWhatsAppMlProfile,
+  recordWhatsAppMlEvent,
+  resolveRequestServiceMeta,
+} = require('./whatsappCustomerMlService');
+const {
   LEGAL_ENTITY_NAME,
 } = require('./legalAgreements');
 const {
@@ -47,6 +62,12 @@ const { getMessaging } = require('firebase-admin/messaging');
 const { applyTrustedAdminRole, isTrustedAdminToken } = require('./security/adminAuthorization');
 const { ensureCustomerProfileRecord } = require('./account/customerProfileBootstrap');
 const { sendHelperOfferWebPush } = require('./helperOfferPushService');
+const {
+  buildTesterArrivalPinWhatsAppText,
+  isHelperTester,
+  rankEligibleHelpersWithTesterBypass,
+  shouldSendTesterArrivalPinWhatsApp,
+} = require('./helperTesterMode');
 // A single-concurrency fractional-CPU profile for Functions that previously
 // failed deployment under the project's regional CPU quota.
 const HALF_CPU_OPTIONS = Object.freeze({ cpu: 0.5, concurrency: 1 });
@@ -1410,6 +1431,7 @@ function buildHelperDispatchIndexDocument(helperId = '', helper = {}, catalogInd
   const dispatchServices = buildHelperDispatchServiceIds(helperOfferings, catalogIndex);
   const metrics = helper.metrics || {};
   const activeRole = String(helper.activeRole || helper.role || '').trim().toLowerCase();
+  const isTester = isHelperTester(helper);
   const onlineStatus = String(helper.onlineStatus || '').trim().toLowerCase();
   const dispatchPaused = isTruthyFlag(helper.dispatchPaused ?? helper.isDispatchPaused);
   const suspended = isTruthyFlag(helper.suspended ?? helper.isSuspended);
@@ -1444,6 +1466,7 @@ function buildHelperDispatchIndexDocument(helperId = '', helper = {}, catalogInd
   return {
     helperId,
     activeRole,
+    isTester,
     online,
     available,
     onlineStatus,
@@ -1554,6 +1577,22 @@ async function queryHelperDispatchCandidates(categoryId = '', requestServiceIds 
       const docs = await runCandidateQuery('categoryIds', [categoryToken], true);
       docs.forEach((docSnap) => byId.set(docSnap.id, { uid: docSnap.id, ...docSnap.data() }));
     }
+  }
+
+  const testerSnap = await db.collection('helperDispatchIndex')
+    .where('isTester', '==', true)
+    .get()
+    .catch((error) => {
+      logger.warn('dispatch_tester_query_failed', { error: error?.message || 'query_unavailable' });
+      return null;
+    });
+  if (testerSnap && !testerSnap.empty) {
+    testerSnap.docs.forEach((docSnap) => {
+      const data = docSnap.data() || {};
+      if (data.activeRole === 'helper' && data.online === true && data.available === true && !byId.has(docSnap.id)) {
+        byId.set(docSnap.id, { uid: docSnap.id, ...data });
+      }
+    });
   }
 
   return helperPoliceClearanceRequired()
@@ -1864,42 +1903,15 @@ function rankHelpersWithFairness(candidates = []) {
 }
 
 function rankEligibleHelpersForRequest(eligibleHelpers = [], requestLocation = null) {
-  if (!requestLocation) {
-    return rankHelpersWithFairness(eligibleHelpers);
-  }
-
-  const helpersByBand = new Map(HELPER_DISPATCH_DISTANCE_BANDS.map((band) => [band.key, []]));
-
-  eligibleHelpers.forEach((helper) => {
-    const helperLocation = getLiveLocationSnapshot(helper);
-    if (!helperLocation) {
-      return;
-    }
-
-    const distanceKm = computeDistanceKm(requestLocation, helperLocation);
-    if (!Number.isFinite(distanceKm) || distanceKm > HELPER_DISPATCH_MAX_RADIUS_KM) {
-      return;
-    }
-
-    const band = getDispatchDistanceBand(distanceKm);
-    if (!band) {
-      return;
-    }
-
-    helpersByBand.get(band.key)?.push({
-      ...helper,
-      dispatchDistanceKm: Number(distanceKm.toFixed(3)),
-      dispatchDistanceBand: band.key,
-    });
-  });
-
-  return HELPER_DISPATCH_DISTANCE_BANDS.flatMap((band) => {
-    const bandHelpers = helpersByBand.get(band.key) || [];
-    if (!bandHelpers.length) {
-      return [];
-    }
-
-    return rankHelpersWithFairness(bandHelpers);
+  return rankEligibleHelpersWithTesterBypass({
+    eligibleHelpers,
+    requestLocation,
+    maxRadiusKm: HELPER_DISPATCH_MAX_RADIUS_KM,
+    distanceBands: HELPER_DISPATCH_DISTANCE_BANDS,
+    getLiveLocationSnapshot,
+    computeDistanceKm,
+    getDispatchDistanceBand,
+    rankHelpersWithFairness,
   });
 }
 
@@ -2073,6 +2085,14 @@ async function getCachedCategorySignalContext(categoryId) {
 const PUBLIC_FEED_RESPONSE_CACHE_TTL_MS = 45 * 1000;
 let publicFeedResponseCache = null;
 
+async function getCachedServiceOptionStatsMap() {
+  return fetchServiceOptionStatsMap(db).catch(() => new Map());
+}
+
+function invalidateServiceOptionStatsCache() {
+  // Stats are fetched live per feed request so reloads immediately reflect likes/shares/asks/bookings.
+}
+
 exports.getPublicServiceFeed = onRequest({ cors: true, invoker: 'public', maxInstances: 5, ...HALF_CPU_OPTIONS, timeoutSeconds: 20 }, async (req, res) => {
   if (!['GET', 'POST'].includes(req.method)) {
     res.status(405).json({ success: false, message: 'Method not allowed.' });
@@ -2085,18 +2105,22 @@ exports.getPublicServiceFeed = onRequest({ cors: true, invoker: 'public', maxIns
       && (nowMs - publicFeedResponseCache.generatedAtMs) < PUBLIC_FEED_RESPONSE_CACHE_TTL_MS
       && Array.isArray(publicFeedResponseCache.items)
     ) {
-      res.set('Cache-Control', 'public, max-age=15, s-maxage=30');
+      const statsMap = await getCachedServiceOptionStatsMap().catch(() => new Map());
+      res.set('Cache-Control', 'no-store, max-age=0');
       res.status(200).json({
         success: true,
         generatedAtMs: publicFeedResponseCache.generatedAtMs,
         batchId: publicFeedResponseCache.batchId || '',
         quoteExpiresAtMs: publicFeedResponseCache.expiresAtMs || 0,
-        items: publicFeedResponseCache.items,
+        items: attachStatsToFeedItems(publicFeedResponseCache.items, statsMap),
       });
       return;
     }
 
-    const catalogEntries = await getLiveServiceCatalogEntries();
+    const [catalogEntries, statsMap] = await Promise.all([
+      getLiveServiceCatalogEntries(),
+      getCachedServiceOptionStatsMap().catch(() => new Map()),
+    ]);
     const activeEntries = catalogEntries.filter((entry) => isServiceCatalogEntryPublished(entry));
     const categories = [...new Set(
       activeEntries
@@ -2118,26 +2142,59 @@ exports.getPublicServiceFeed = onRequest({ cors: true, invoker: 'public', maxIns
       signalContextByCategory,
       nowMs,
     }).catch(() => ({ batchId: '', expiresAtMs: 0, items: baseItems }));
-    const items = Array.isArray(persistedBatch?.items) ? persistedBatch.items : baseItems;
+    const rawItems = Array.isArray(persistedBatch?.items) ? persistedBatch.items : baseItems;
     const responsePayload = {
       generatedAtMs: nowMs,
       batchId: persistedBatch?.batchId || '',
       expiresAtMs: Number(persistedBatch?.expiresAtMs || 0),
-      items,
+      items: rawItems,
     };
     publicFeedResponseCache = responsePayload;
 
-    res.set('Cache-Control', 'public, max-age=15, s-maxage=30');
+    res.set('Cache-Control', 'no-store, max-age=0');
     res.status(200).json({
       success: true,
       generatedAtMs: responsePayload.generatedAtMs,
       batchId: responsePayload.batchId,
       quoteExpiresAtMs: responsePayload.expiresAtMs,
-      items: responsePayload.items,
+      items: attachStatsToFeedItems(responsePayload.items, statsMap),
     });
   } catch (error) {
     logger.error('get_public_service_feed_failed', { error: error?.message || String(error) });
     res.status(500).json({ success: false, message: 'Unable to load live service feed right now.' });
+  }
+});
+
+exports.recordServiceReelEngagement = onRequest({ cors: true, invoker: 'public', maxInstances: 5, ...MICRO_CPU_OPTIONS, timeoutSeconds: 10 }, async (req, res) => {
+  if (req.method !== 'POST') {
+    res.status(405).json({ success: false, message: 'Method not allowed.' });
+    return;
+  }
+  try {
+    const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+    const serviceId = String(body.serviceId || '').trim().slice(0, 120);
+    const optionId = String(body.optionId || 'default').trim().slice(0, 120);
+    const action = String(body.action || '').trim().toLowerCase();
+    if (!serviceId || !['like', 'unlike', 'share', 'book_click'].includes(action)) {
+      res.status(400).json({ success: false, message: 'Invalid engagement payload.' });
+      return;
+    }
+    const result = await recordOptionEngagement({
+      db,
+      admin,
+      serviceId,
+      optionId,
+      action,
+    });
+    invalidateServiceOptionStatsCache();
+    res.status(200).json({
+      success: true,
+      statKey: result.statKey,
+      stats: result.stats,
+    });
+  } catch (error) {
+    logger.warn('record_service_reel_engagement_failed', { error: String(error?.message || error).slice(0, 140) });
+    res.status(500).json({ success: false, message: 'Unable to record engagement right now.' });
   }
 });
 
@@ -2152,6 +2209,9 @@ exports.createWebFeedBookingLock = onRequest({ cors: true, invoker: 'public', ma
     const structuredAnswers = req.body?.structuredAnswers && typeof req.body.structuredAnswers === 'object' && !Array.isArray(req.body.structuredAnswers)
       ? req.body.structuredAnswers
       : {};
+    const rawWebAffinities = req.body?.webAffinities && typeof req.body.webAffinities === 'object' && !Array.isArray(req.body.webAffinities)
+      ? req.body.webAffinities
+      : null;
     if (!serviceId) {
       res.status(400).json({ success: false, message: 'A serviceId is required.' });
       return;
@@ -2214,12 +2274,21 @@ exports.createWebFeedBookingLock = onRequest({ cors: true, invoker: 'public', ma
       subtotal: Math.round(Number(validated.quote?.subtotal || 0)),
       travelFee: Math.round(Number(validated.quote?.travelFee || 0)),
       quoteSnapshot: validated.quote,
+      ...(rawWebAffinities ? { webAffinities: rawWebAffinities } : {}),
       createdAtMs: now,
       expiresAtMs,
       createdAt: admin.firestore.FieldValue.serverTimestamp(),
     };
 
     await db.collection('webFeedQuotes').doc(lockCode).set(lockPayload);
+    await recordOptionEngagement({
+      db,
+      admin,
+      serviceId: validated.service.id,
+      optionId: validated.selectedOption?.id || 'default',
+      action: 'book_click',
+      nowMs: now,
+    }).then(() => invalidateServiceOptionStatsCache()).catch(() => null);
 
     const whatsappUrl = buildFeedWhatsAppBookingUrl({
       title: validated.title,
@@ -3106,6 +3175,13 @@ function whatsappGeminiVertexConfig() {
   return {
     geminiProjectId: projectId,
     geminiLocation: String(process.env.GEMINI_LOCATION || 'global').trim(),
+  };
+}
+
+function whatsappGeminiApiKeyConfig() {
+  return {
+    geminiApiKey: String(process.env.GEMINI_API_KEY || '').trim(),
+    geminiApiModel: String(process.env.GEMINI_API_MODEL || process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim(),
   };
 }
 
@@ -4552,6 +4628,22 @@ async function confirmWhatsAppServiceDraft({ identityId, identity, conversationR
         }, { merge: true });
       }
     });
+    if (outcome.code === 'submitted' && identityId) {
+      await recordWhatsAppMlEvent({
+        db,
+        admin,
+        identityId,
+        dedupeKey: `req_confirmed_${requestId}`,
+        event: {
+          type: 'booking_confirmed',
+          serviceId: draft.serviceId || '',
+          categoryId: draft.categoryId || '',
+          optionId: draft.selectedOptionId || '',
+          title: draft.selectedOptionTitle || draft.serviceId || '',
+          priceValue: Number(draft.quoteSnapshot?.total || 0),
+        },
+      }).catch(() => null);
+    }
     return { code: outcome.code === 'submitted' ? 'confirmed' : 'already-confirmed', requestId };
   }
   if (outcome.code === 'active-request') return { code: 'active-request', requestId: outcome.activeRequestId };
@@ -6270,11 +6362,23 @@ function buildWhatsAppAssistantToolRegistry({ identityId, conversationRef, event
         };
       },
       async sendServicesToUser(_args, context) {
-        const entries = (await getLiveServiceCatalogEntries())
-          .filter((service) => service.active === true && service.approved === true);
-        if (!entries.length) {
+        const [rawCatalogEntries, mlProfile, statsMap] = await Promise.all([
+          getLiveServiceCatalogEntries(),
+          identityId
+            ? getOrInitWhatsAppMlProfile({
+                db,
+                admin,
+                identityId,
+                identity: context.identity || {},
+              }).catch(() => null)
+            : Promise.resolve(null),
+          getCachedServiceOptionStatsMap().catch(() => new Map()),
+        ]);
+        const publishedEntries = rawCatalogEntries.filter((service) => service.active === true && service.approved === true);
+        if (!publishedEntries.length) {
           return { code: 'no-services', sentCount: 0 };
         }
+        const entries = rankWhatsAppServices(publishedEntries, mlProfile, { statsByOptionKey: statsMap });
         const textCatalog = renderWhatsAppCatalog(entries);
         const carousel = await buildVerifiedWhatsAppServiceCarousel(entries, { logger });
         if (!carousel && !textCatalog) {
@@ -6376,6 +6480,23 @@ function buildWhatsAppAssistantToolRegistry({ identityId, conversationRef, event
             lastViewedServiceId: matched.id,
             updatedAt: admin.firestore.FieldValue.serverTimestamp(),
           }, { merge: true }).catch(() => null);
+        }
+        if (identityId) {
+          await recordWhatsAppMlEvent({
+            db,
+            admin,
+            identityId,
+            dedupeKey: `wa_tool_details_${eventId || Date.now()}_${matched.id}`,
+            event: {
+              type: 'ask',
+              serviceId: matched.id,
+              categoryId: matched.categoryId || '',
+              optionId: resolvedOption?.id || '',
+              title: resolvedOption?.title || matched.label || matched.id,
+              priceValue: Number(resolvedOption?.price || 0),
+              message: query || serviceOptionQuery || '',
+            },
+          }).catch(() => null);
         }
 
         return {
@@ -6484,6 +6605,22 @@ function buildWhatsAppAssistantToolRegistry({ identityId, conversationRef, event
             lastViewedServiceId: matched.id,
             updatedAt: admin.firestore.FieldValue.serverTimestamp(),
           }, { merge: true }).catch(() => null);
+        }
+        if (identityId) {
+          await recordWhatsAppMlEvent({
+            db,
+            admin,
+            identityId,
+            dedupeKey: `wa_tool_start_${eventId || Date.now()}_${matched.id}`,
+            event: {
+              type: 'draft_started',
+              serviceId: matched.id,
+              categoryId: matched.categoryId || '',
+              optionId: resolvedOption?.id || '',
+              title: resolvedOption?.title || matched.label || matched.id,
+              priceValue: Number(resolvedOption?.price || 0),
+            },
+          }).catch(() => null);
         }
 
         return {
@@ -6893,6 +7030,22 @@ function buildWhatsAppAssistantToolRegistry({ identityId, conversationRef, event
           return { code: 'no-active-request', error: 'I could not find an active non-canceled booking on your account.' };
         }
         if (target.kind === 'draft-only' && target.activeDraftRef) {
+          if (identityId && target.activeDraft?.serviceId) {
+            await recordWhatsAppMlEvent({
+              db,
+              admin,
+              identityId,
+              dedupeKey: `wa_tool_cancel_draft_${eventId || Date.now()}`,
+              event: {
+                type: 'draft_abandoned',
+                serviceId: target.activeDraft.serviceId,
+                categoryId: target.activeDraft.categoryId || '',
+                optionId: target.activeDraft.selectedOptionId || '',
+                title: target.activeDraft.selectedOptionTitle || target.activeDraft.serviceId,
+                priceValue: Number(target.activeDraft.quoteSnapshot?.total || 0),
+              },
+            }).catch(() => null);
+          }
           await clearWhatsAppConversationCancellationState({
             conversationRef: targetConvRef,
             canceledRequestId: String(target.activeDraft?.requestId || ''),
@@ -11820,6 +11973,9 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
               mimeType: mediaResult.mimeType,
               apiKey: process.env.OPENAI_API_KEY,
               model: process.env.WHATSAPP_TRANSCRIPTION_MODEL,
+              geminiModel: String(process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim(),
+              ...whatsappGeminiVertexConfig(),
+              ...whatsappGeminiApiKeyConfig(),
             }),
           };
         } catch (error) {
@@ -12020,10 +12176,24 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
       const targetSvcId = String(inbound.actionChoice.serviceId || '').trim().toLowerCase();
       const infoService = catalog.find((service) => String(service.id || '').toLowerCase() === targetSvcId);
       if (infoService) {
-        await conversationRef.set({
-          lastViewedServiceId: infoService.id,
-          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-        }, { merge: true }).catch(() => null);
+        await Promise.all([
+          conversationRef.set({
+            lastViewedServiceId: infoService.id,
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          }, { merge: true }).catch(() => null),
+          recordWhatsAppMlEvent({
+            db,
+            admin,
+            identityId,
+            dedupeKey: `wa_info_${eventId}`,
+            event: {
+              type: 'ask',
+              serviceId: infoService.id,
+              categoryId: infoService.categoryId || '',
+              title: infoService.label || infoService.id,
+            },
+          }).catch(() => null),
+        ]);
         const questionServices = getWhatsAppQuestionnaireServices(infoService, catalog);
         const serviceDetailsQuestions = getQuestionnaireForSelection({
           services: questionServices,
@@ -12124,6 +12294,32 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
         const candidateSvcId = String(candidateLock.serviceId || '').trim().toLowerCase();
         if (catalog.some((service) => service.id === candidateSvcId)) {
           resolvedWebFeedQuote = { lockCode: candidateLockCode, ...candidateLock };
+          if (resolvedWebFeedQuote.webAffinities) {
+            await recordWhatsAppMlEvent({
+              db,
+              admin,
+              identityId,
+              dedupeKey: `wa_web_transfer_${eventId}`,
+              event: {
+                type: 'web_transfer',
+                webAffinities: resolvedWebFeedQuote.webAffinities,
+              },
+            }).catch(() => null);
+          }
+          await recordWhatsAppMlEvent({
+            db,
+            admin,
+            identityId,
+            dedupeKey: `wa_web_lock_${eventId}`,
+            event: {
+              type: 'book_click',
+              serviceId: candidateSvcId,
+              categoryId: resolvedWebFeedQuote.categoryId || '',
+              optionId: resolvedWebFeedQuote.selectedOptionId || '',
+              title: resolvedWebFeedQuote.selectedOptionTitle || resolvedWebFeedQuote.title || candidateSvcId,
+              priceValue: Number(resolvedWebFeedQuote.quotedTotal || 0),
+            },
+          }).catch(() => null);
         } else {
           const unpublishedFeedService = rawCatalogById.get(candidateSvcId);
           if (String(activeDraft?.serviceId || '').trim().toLowerCase() === candidateSvcId) {
@@ -12205,6 +12401,7 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
       openAiModel: String(process.env.OPENAI_MODEL || 'gpt-6-luna').trim(),
       geminiModel: String(process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim(),
       ...whatsappGeminiVertexConfig(),
+      ...whatsappGeminiApiKeyConfig(),
     });
     const toolPrincipal = await resolveWhatsAppToolAuthorization(identityId, identity);
     const toolIdentity = toolPrincipal.identity || identity;
@@ -12245,6 +12442,13 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
     const availableTools = isLearnMoreAction
       ? rawAvailableTools.filter((tool) => tool.name !== 'initiateServiceBooking')
       : rawAvailableTools;
+    const [whatsappMlProfile, statsMap] = await Promise.all([
+      getOrInitWhatsAppMlProfile({ db, admin, identityId, identity }).catch(() => null),
+      getCachedServiceOptionStatsMap().catch(() => new Map()),
+    ]);
+    const rankedCatalog = rankWhatsAppServices(catalog, whatsappMlProfile, { statsByOptionKey: statsMap });
+    const personalizationDigest = buildWhatsAppMlContextDigest(whatsappMlProfile, rankedCatalog);
+
     assistantPhase = 'classification';
     await jobRef.set({ phase: assistantPhase, updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
     const initialAgentInput = {
@@ -12269,8 +12473,9 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
         answers: activeDraft?.structuredAnswers || {},
         missingQuestionIds: activeDraft?.missingQuestionIds || [],
         locationPinRequired: activeDraft?.locationPinRequired === true,
+        ...(personalizationDigest ? { personalization: personalizationDigest } : {}),
       },
-      services: catalog.map((service) => ({
+      services: rankedCatalog.map((service) => ({
         id: service.id,
         categoryId: service.categoryId,
         label: service.label,
@@ -12570,8 +12775,8 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
         await completeCarouselAlreadySent();
         return;
       }
-      const carousel = await buildVerifiedWhatsAppServiceCarousel(catalog, { logger });
-      const textCatalog = renderWhatsAppCatalog(catalog, { includePricing: explicitlyAsksPricing });
+      const carousel = await buildVerifiedWhatsAppServiceCarousel(rankedCatalog, { logger });
+      const textCatalog = renderWhatsAppCatalog(rankedCatalog, { includePricing: explicitlyAsksPricing });
       await reply(textCatalog, carousel);
       await jobRef.set({ status: 'completed', intent: intentResult.intent, toolCallCount: agentOutcome.toolCallCount, updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
       return;
@@ -12592,8 +12797,8 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
           await completeCarouselAlreadySent();
           return;
         }
-        const carousel = await buildVerifiedWhatsAppServiceCarousel(catalog, { logger });
-        await reply(renderWhatsAppCatalog(catalog, { includePricing: explicitlyAsksPricing }), carousel);
+        const carousel = await buildVerifiedWhatsAppServiceCarousel(rankedCatalog, { logger });
+        await reply(renderWhatsAppCatalog(rankedCatalog, { includePricing: explicitlyAsksPricing }), carousel);
       } else if (intentResult.intent === 'price_enquiry' || explicitlyAsksPricing) {
         await conversationRef.set({
           lastViewedServiceId: matchedService.id,
@@ -12985,8 +13190,24 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
     const currentMediaAssetId = String(inbound.media?.assetId || '').trim();
     const currentMediaAssetRef = currentMediaAssetId ? db.collection('whatsappMediaAssets').doc(currentMediaAssetId) : null;
 
-    if (activeDraft?.serviceId && activeDraft.serviceId !== service.id && activeDraft.requestId) {
-      await deleteTemporaryRequestPaymentAuthorization({ db, requestId: String(activeDraft.requestId) }).catch(() => null);
+    if (activeDraft?.serviceId && activeDraft.serviceId !== service.id) {
+      await recordWhatsAppMlEvent({
+        db,
+        admin,
+        identityId,
+        dedupeKey: `wa_switch_abandon_${eventId}`,
+        event: {
+          type: 'draft_abandoned',
+          serviceId: activeDraft.serviceId,
+          categoryId: activeDraft.categoryId || '',
+          optionId: activeDraft.selectedOptionId || '',
+          title: activeDraft.selectedOptionTitle || activeDraft.serviceId,
+          priceValue: Number(activeDraft.quoteSnapshot?.total || 0),
+        },
+      }).catch(() => null);
+      if (activeDraft.requestId) {
+        await deleteTemporaryRequestPaymentAuthorization({ db, requestId: String(activeDraft.requestId) }).catch(() => null);
+      }
     }
     if (serviceHasOptions && !selectedOption) {
       await db.runTransaction(async (transaction) => {
@@ -13066,7 +13287,7 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
         questions: serviceQuestions,
         existingAnswers: activeDraft?.serviceId === service.id ? activeDraft.structuredAnswers || {} : {},
         fallbackAnswers: intentResult.extractedAnswers || {},
-      }), 18_000).catch((error) => ({
+      }), 30_000).catch((error) => ({
         answers: intentResult.extractedAnswers || {},
         attempted: true,
         fallback: true,
@@ -13603,14 +13824,16 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
       intent: intentResult.intent,
       aiProvider: intentResult.provider || null,
       aiModel: intentResult.model || null,
-      fallbackUsed: intentResult.provider === 'gemini',
+      fallbackUsed: intentResult.provider === 'gemini' || intentResult.provider === 'gemini_ai_studio' || Boolean(intentResult.fallbackReason),
       updatedAt: admin.firestore.FieldValue.serverTimestamp(),
     }, { merge: true });
   } catch (error) {
     const failedPhase = assistantPhase;
     logger.error('whatsapp_assistant_job_failed', {
       jobId: event.params.jobId,
+      phase: failedPhase,
       errorCode: String(error?.code || 'assistant_processing_failed').slice(0, 120),
+      errorName: String(error?.name || 'Error').slice(0, 60),
       providerFailures: safeProviderFailures(error?.providerFailures),
       // Deliberately omit inbound content, phone numbers, prompts, and credentials.
     });
@@ -15324,7 +15547,18 @@ exports.updateHelperServiceRequest = onRequest({ cors: true, invoker: 'public', 
 
       if (['driving', 'en_route', 'buying_resources', 'arrived', 'work_started'].includes(nextStatus)
         && currentStatusLower === nextStatus) {
-        return { changed: false, alreadyInStatus: true };
+        let retryTesterArrivalPin = '';
+        if (nextStatus === 'arrived' && isHelperTester(helperData) && request.arrivalVerification?.verified !== true) {
+          const pinSnap = await transaction.get(requestRef.collection('private').doc('arrivalPin'));
+          if (pinSnap.exists) {
+            retryTesterArrivalPin = String(pinSnap.data()?.pin || '').trim();
+          }
+        }
+        return {
+          changed: false,
+          alreadyInStatus: true,
+          ...(retryTesterArrivalPin ? { testerArrivalPin: retryTesterArrivalPin } : {}),
+        };
       }
 
       const decision = evaluateHelperRequestTransition(request, { helperId, nextStatus });
@@ -15342,6 +15576,7 @@ exports.updateHelperServiceRequest = onRequest({ cors: true, invoker: 'public', 
         statusDetail: statusDetails[nextStatus],
         updatedAt: admin.firestore.FieldValue.serverTimestamp(),
       };
+      let testerArrivalPin = '';
       if (nextStatus === 'arrived') {
         const arrivalPin = String(randomInt(100000, 1000000));
         const pinHash = createHash('sha256').update(`${requestId}:${arrivalPin}`).digest('hex');
@@ -15366,6 +15601,9 @@ exports.updateHelperServiceRequest = onRequest({ cors: true, invoker: 'public', 
           verified: false,
           updatedAt: admin.firestore.FieldValue.serverTimestamp(),
         });
+        if (isHelperTester(helperData)) {
+          testerArrivalPin = arrivalPin;
+        }
       }
       if (decision.currentStatus === 'arrived' && nextStatus === 'work_started' && request.arrivalVerification?.required === true) {
         if (!/^\d{6}$/.test(suppliedArrivalPin)) {
@@ -15397,7 +15635,10 @@ exports.updateHelperServiceRequest = onRequest({ cors: true, invoker: 'public', 
           updatedAt: admin.firestore.FieldValue.serverTimestamp(),
         }, { merge: true });
       }
-      return { changed: true };
+      return {
+        changed: true,
+        ...(testerArrivalPin ? { testerArrivalPin } : {}),
+      };
     });
 
     if (result.error) {
@@ -15507,7 +15748,11 @@ exports.updateHelperServiceRequest = onRequest({ cors: true, invoker: 'public', 
         .catch((err) => logger.warn('promote_queued_after_helper_cancel_failed', { helperId, requestId, error: err?.message }));
     }
     const refreshed = await requestRef.get();
-    res.status(200).json({ success: true, request: refreshed.exists ? { id: refreshed.id, ...refreshed.data() } : null });
+    res.status(200).json({
+      success: true,
+      request: refreshed.exists ? { id: refreshed.id, ...refreshed.data() } : null,
+      ...(result?.testerArrivalPin ? { testerArrivalPin: result.testerArrivalPin } : {}),
+    });
   } catch (error) {
     logger.error('helper_service_request_action_failed', {
       requestId,
@@ -16553,9 +16798,12 @@ exports.syncHelperQueueOnHelperOnline = onDocumentWritten({
   const isNowFresh = isHelperLocationFresh(getLiveLocationSnapshot(after));
   const wasBusy = Boolean(String(before?.activeServiceRequestId || '').trim());
   const isNowBusy = Boolean(String(after.activeServiceRequestId || '').trim());
+  const wasTester = isHelperTester(before || {});
+  const isTesterNow = isHelperTester(after);
   const becameAvailable = (!wasOnline && isOnline)
     || (wasOnline && !wasFresh && isNowFresh)
-    || (wasOnline && wasBusy && !isNowBusy);
+    || (wasOnline && wasBusy && !isNowBusy)
+    || (wasOnline && !wasTester && isTesterNow);
   if (!becameAvailable) return;
 
   await triggerPendingRequestsForAvailableHelper(event.params.uid, after);
@@ -19172,6 +19420,13 @@ function buildWhatsAppLifecycleText({
   const isCanceled = status === 'canceled' || status === 'cancelled';
 
   if (eventRole === 'helper') {
+    if (status === 'arrived' && beforeStatus !== 'arrived' && arrivalPin) {
+      return buildTesterArrivalPinWhatsAppText({
+        refPrefix,
+        serviceName,
+        arrivalPin,
+      });
+    }
     if (isCanceled && String(after.canceledBy || '').toLowerCase() === 'customer') {
       return `${refPrefix}❌ The customer canceled the *${serviceName}* request.`;
     }
@@ -19275,6 +19530,44 @@ exports.notifyWhatsAppServiceRequestLifecycle = onDocumentWritten({
   await syncWhatsAppRelayModeForRequestTransition({ before, after, status, beforeStatus, requestId }).catch((error) => {
     logger.warn('whatsapp_relay_mode_sync_failed', { requestId, status, errorCode: String(error?.code || 'conversation_sync_failed').slice(0, 80) });
   });
+  await recordConfirmedBookingStatOnce({
+    db,
+    admin,
+    requestId,
+    requestData: after,
+  }).then((res) => {
+    if (res?.counted) invalidateServiceOptionStatsCache();
+  }).catch(() => null);
+  if (status !== beforeStatus) {
+    const mlEventType = status === 'completed'
+      ? 'booking_completed'
+      : (status === 'canceled' || status === 'cancelled')
+        ? 'booking_canceled'
+        : status === 'expired'
+          ? 'draft_abandoned'
+          : (['scheduled_pending', 'matching', 'helper_found', 'accepted', 'arrived', 'work_started'].includes(status) && !beforeStatus)
+            ? 'booking_confirmed'
+            : '';
+    if (mlEventType) {
+      const mlIdentityId = await resolveCustomerWhatsAppIdentityId({
+        customerId: String(after.customerId || '').trim(),
+        request: after,
+      }).catch(() => '');
+      if (mlIdentityId) {
+        const meta = resolveRequestServiceMeta(after);
+        await recordWhatsAppMlEvent({
+          db,
+          admin,
+          identityId: mlIdentityId,
+          dedupeKey: `req_${mlEventType}_${requestId}`,
+          event: {
+            type: mlEventType,
+            ...meta,
+          },
+        }).catch(() => null);
+      }
+    }
+  }
   if (!whatsappNotificationsEnabled() || !whatsappMessagingEnabled()) return;
   const statusEvent = beforeStatus !== status ? WHATSAPP_STATUS_NOTIFICATION_CONFIG[status] : null;
   const afterPaymentStatus = String(after.paymentStatus || '').toLowerCase();
@@ -19295,26 +19588,36 @@ exports.notifyWhatsAppServiceRequestLifecycle = onDocumentWritten({
   } : null);
   if (!eventConfig || status === 'helper_found') return;
 
+  const isFreshArrived = status === 'arrived' && beforeStatus !== 'arrived';
+  const assignedHelperId = String(after.helperAssignment?.helperId || '').trim();
+  let arrivalPin = '';
+  let assignedHelperIsTester = false;
+  if (isFreshArrived) {
+    const [pinSnap, helperSnap] = await Promise.all([
+      db.collection('serviceRequests').doc(requestId).collection('private').doc('arrivalPin').get().catch(() => null),
+      assignedHelperId ? db.collection('users').doc(assignedHelperId).get().catch(() => null) : Promise.resolve(null),
+    ]);
+    if (pinSnap?.exists) {
+      arrivalPin = String(pinSnap.data()?.pin || '').trim();
+    }
+    assignedHelperIsTester = Boolean(helperSnap?.exists && isHelperTester(helperSnap.data() || {}));
+  }
+  const sendTesterHelperPin = shouldSendTesterArrivalPinWhatsApp({
+    status,
+    beforeStatus,
+    assignedHelperIsTester,
+    arrivalPin,
+  });
+
   const identities = [];
   const customerIdentityId = await resolveCustomerWhatsAppIdentityId({
     customerId: String(after.customerId || '').trim(),
     request: after,
   });
   if (customerIdentityId) identities.push({ identityId: customerIdentityId, eventRole: 'customer' });
-  if (status === 'canceled' || paymentChanged) {
-    const helperId = String(after.helperAssignment?.helperId || '').trim();
-    if (helperId) {
-      const link = await db.collection('whatsappUserLinks').doc(helperId).get();
-      if (link.exists) identities.push({ identityId: String(link.data()?.identityId || ''), eventRole: 'helper' });
-    }
-  }
-
-  let arrivalPin = '';
-  if (status === 'arrived' && beforeStatus !== 'arrived') {
-    const pinSnap = await db.collection('serviceRequests').doc(requestId).collection('private').doc('arrivalPin').get().catch(() => null);
-    if (pinSnap?.exists) {
-      arrivalPin = String(pinSnap.data()?.pin || '').trim();
-    }
+  if ((status === 'canceled' || paymentChanged || sendTesterHelperPin) && assignedHelperId) {
+    const link = await db.collection('whatsappUserLinks').doc(assignedHelperId).get();
+    if (link.exists) identities.push({ identityId: String(link.data()?.identityId || ''), eventRole: 'helper' });
   }
 
   let customerPaymentUrl = '';
@@ -19348,13 +19651,14 @@ exports.notifyWhatsAppServiceRequestLifecycle = onDocumentWritten({
 
   for (const recipient of identities) {
     if (!recipient.identityId) continue;
+    const isTesterHelperArrivalRecipient = recipient.eventRole === 'helper' && sendTesterHelperPin;
     const messageBody = buildWhatsAppLifecycleText({
       after,
       status,
       beforeStatus,
       paymentChanged,
       eventRole: recipient.eventRole,
-      arrivalPin: recipient.eventRole === 'customer' ? arrivalPin : '',
+      arrivalPin: (recipient.eventRole === 'customer' || isTesterHelperArrivalRecipient) ? arrivalPin : '',
       paymentUrl: recipient.eventRole === 'customer' ? customerPaymentUrl : '',
       helperAcceptanceSummary: recipient.eventRole === 'customer' ? helperAcceptanceSummary : null,
     });
@@ -19373,10 +19677,11 @@ exports.notifyWhatsAppServiceRequestLifecycle = onDocumentWritten({
     const inServiceWindow = isWithinCustomerServiceWindow(lastInboundAtMs);
     const optedIn = Number(identity.whatsappNotificationsConsentAtMs || 0) > 0 || identity.whatsappNotificationsEnabled === true;
     const isCustomerActiveBooking = recipient.eventRole === 'customer' && inServiceWindow;
+    const isTesterHelperActiveWindow = isTesterHelperArrivalRecipient && inServiceWindow;
     const isNewlyPaidForCustomer = recipient.eventRole === 'customer'
       && afterPaymentStatus === 'paid'
       && (!before || String(before.paymentStatus || '').toLowerCase() !== 'paid');
-    if (!isCustomerActiveBooking && !optedIn) {
+    if (!isCustomerActiveBooking && !isTesterHelperActiveWindow && !optedIn) {
       if (isNewlyPaidForCustomer) {
         await ensureAndSendServiceRequestInvoice({
           db,
@@ -19390,6 +19695,9 @@ exports.notifyWhatsAppServiceRequestLifecycle = onDocumentWritten({
           logger,
         }).catch(() => null);
       }
+      continue;
+    }
+    if (isTesterHelperArrivalRecipient && !inServiceWindow) {
       continue;
     }
     if (!inServiceWindow && !templateAvailable) {
@@ -19588,10 +19896,16 @@ exports.notifyWhatsAppServiceRequestLifecycle = onDocumentWritten({
       },
       action: buildRatingListAction(),
     } : null;
-    const interactivePayload = preCashInteractive || cardRecoveryInteractive || completedPaymentInteractive || ratingInteractive;
-    const sendMode = inServiceWindow ? (interactivePayload ? 'interactive' : 'text') : 'template';
+    const interactivePayload = isTesterHelperArrivalRecipient
+      ? null
+      : (preCashInteractive || cardRecoveryInteractive || completedPaymentInteractive || ratingInteractive);
+    const sendMode = isTesterHelperArrivalRecipient
+      ? 'text'
+      : (inServiceWindow ? (interactivePayload ? 'interactive' : 'text') : 'template');
 
-    const notificationId = stableEventId(`lifecycle:${requestId}:${eventKey}:${recipient.identityId}`);
+    const notificationId = isTesterHelperArrivalRecipient
+      ? stableEventId(`lifecycle:${requestId}:${eventKey}:helper:${recipient.identityId}`)
+      : stableEventId(`lifecycle:${requestId}:${eventKey}:${recipient.identityId}`);
     const outboundRef = db.collection('whatsappMessages').doc(notificationId);
     const claimed = await db.runTransaction(async (transaction) => {
       const [outboundSnap, currentRequestSnap] = await Promise.all([transaction.get(outboundRef), transaction.get(db.collection('serviceRequests').doc(requestId))]);
@@ -25743,6 +26057,7 @@ exports.generateAdminServiceDraft = onCall({ maxInstances: 1, ...MICRO_CPU_OPTIO
       catalogServices,
       geminiModel: String(process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim(),
       ...whatsappGeminiVertexConfig(),
+      ...whatsappGeminiApiKeyConfig(),
     });
 
     return {
@@ -25756,13 +26071,14 @@ exports.generateAdminServiceDraft = onCall({ maxInstances: 1, ...MICRO_CPU_OPTIO
     const code = String(error?.code || 'ai_service_draft_failed');
     const failureClass = String(error?.providerFailure?.failureClass || '').trim();
     logger.warn('admin_ai_service_draft_failed', { code, failureClass, error: error?.message || 'unknown' });
-    if (code === 'gemini_vertex_service_disabled' || code === 'gemini_vertex_billing_disabled' || code === 'gemini_vertex_project_missing') {
+    if (code === 'gemini_vertex_service_disabled' || code === 'gemini_vertex_billing_disabled' || code === 'gemini_vertex_project_missing'
+      || code === 'gemini_api_key_service_disabled' || code === 'gemini_api_key_billing_disabled' || code === 'gemini_api_key_missing') {
       throw new HttpsError('failed-precondition', 'Gemini service is not enabled or configured for this project.');
     }
-    if (code === 'gemini_vertex_timeout') {
+    if (code === 'gemini_vertex_timeout' || code === 'gemini_api_key_timeout') {
       throw new HttpsError('deadline-exceeded', 'Gemini took too long to generate the service draft. Please try again.');
     }
-    if (code === 'gemini_vertex_http_429' || failureClass === 'rate_limited') {
+    if (code === 'gemini_vertex_http_429' || code === 'gemini_api_key_http_429' || failureClass === 'rate_limited' || failureClass === 'quota_or_rate_limit') {
       throw new HttpsError('resource-exhausted', 'Gemini is temporarily rate-limited. Please wait a moment and try again.');
     }
     throw new HttpsError('internal', error?.message || 'Unable to generate AI service suggestions right now.');
@@ -25794,6 +26110,8 @@ exports.generateAdminOptionImage = onCall({ maxInstances: 1, ...MICRO_CPU_OPTION
       referenceImageDataUrl: String(data.referenceImageDataUrl || ''),
       referenceImageUrl: String(data.referenceImageUrl || ''),
       geminiImageModel: String(process.env.GEMINI_IMAGE_MODEL || 'gemini-3.1-flash-lite-image').trim(),
+      geminiApiKey: String(process.env.GEMINI_API_KEY || '').trim(),
+      geminiApiImageModel: String(process.env.GEMINI_API_IMAGE_MODEL || process.env.GEMINI_IMAGE_MODEL || 'gemini-3.1-flash-lite-image').trim(),
       ...whatsappGeminiVertexConfig(),
     });
 
@@ -25809,13 +26127,14 @@ exports.generateAdminOptionImage = onCall({ maxInstances: 1, ...MICRO_CPU_OPTION
     const code = String(error?.code || 'ai_option_image_failed');
     const failureClass = String(error?.providerFailure?.failureClass || '').trim();
     logger.warn('admin_ai_option_image_failed', { code, failureClass, error: error?.message || 'unknown' });
-    if (code === 'gemini_vertex_service_disabled' || code === 'gemini_vertex_billing_disabled' || code === 'gemini_vertex_project_missing') {
+    if (code === 'gemini_vertex_service_disabled' || code === 'gemini_vertex_billing_disabled' || code === 'gemini_vertex_project_missing'
+      || code === 'gemini_api_key_service_disabled' || code === 'gemini_api_key_billing_disabled' || code === 'gemini_api_key_missing') {
       throw new HttpsError('failed-precondition', 'Gemini image generation is not enabled or configured for this project.');
     }
-    if (code === 'gemini_vertex_timeout') {
+    if (code === 'gemini_vertex_timeout' || code === 'gemini_api_key_timeout') {
       throw new HttpsError('deadline-exceeded', 'Gemini took too long to generate the image. Please try again.');
     }
-    if (code === 'gemini_vertex_http_429' || failureClass === 'rate_limited') {
+    if (code === 'gemini_vertex_http_429' || code === 'gemini_api_key_http_429' || failureClass === 'rate_limited' || failureClass === 'quota_or_rate_limit') {
       throw new HttpsError('resource-exhausted', 'Gemini image generation is temporarily rate-limited. Please wait a moment and try again.');
     }
     throw new HttpsError('internal', error?.message || 'Unable to generate an option image right now.');
@@ -25840,6 +26159,7 @@ exports.generateAdminFeedCopy = onCall({ maxInstances: 1, ...MICRO_CPU_OPTIONS, 
       targetOptions: Array.isArray(data.targetOptions) ? data.targetOptions : [],
       geminiModel: String(process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim(),
       ...whatsappGeminiVertexConfig(),
+      ...whatsappGeminiApiKeyConfig(),
     });
 
     return {
@@ -25853,13 +26173,14 @@ exports.generateAdminFeedCopy = onCall({ maxInstances: 1, ...MICRO_CPU_OPTIONS, 
     const code = String(error?.code || 'ai_feed_copy_failed');
     const failureClass = String(error?.providerFailure?.failureClass || '').trim();
     logger.warn('admin_ai_feed_copy_failed', { code, failureClass, error: error?.message || 'unknown' });
-    if (code === 'gemini_vertex_service_disabled' || code === 'gemini_vertex_billing_disabled' || code === 'gemini_vertex_project_missing') {
+    if (code === 'gemini_vertex_service_disabled' || code === 'gemini_vertex_billing_disabled' || code === 'gemini_vertex_project_missing'
+      || code === 'gemini_api_key_service_disabled' || code === 'gemini_api_key_billing_disabled' || code === 'gemini_api_key_missing') {
       throw new HttpsError('failed-precondition', 'Gemini service is not enabled or configured for this project.');
     }
-    if (code === 'gemini_vertex_timeout') {
+    if (code === 'gemini_vertex_timeout' || code === 'gemini_api_key_timeout') {
       throw new HttpsError('deadline-exceeded', 'Gemini took too long to generate reel copy. Please try again.');
     }
-    if (code === 'gemini_vertex_http_429' || failureClass === 'rate_limited') {
+    if (code === 'gemini_vertex_http_429' || code === 'gemini_api_key_http_429' || failureClass === 'rate_limited' || failureClass === 'quota_or_rate_limit') {
       throw new HttpsError('resource-exhausted', 'Gemini is temporarily rate-limited. Please wait a moment and try again.');
     }
     throw new HttpsError('internal', error?.message || 'Unable to generate natural-language reel copy right now.');
@@ -26726,7 +27047,19 @@ exports.askServiceCatalogAi = onRequest({
       openAiModel: String(process.env.OPENAI_MODEL || 'gpt-6-luna').trim(),
       geminiModel: String(process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim(),
       ...whatsappGeminiVertexConfig(),
+      ...whatsappGeminiApiKeyConfig(),
     });
+
+    let statsUpdate = null;
+    if (serviceId) {
+      statsUpdate = await recordOptionEngagement({
+        db,
+        admin,
+        serviceId: catalogEntry?.id || serviceId,
+        optionId: optionId || 'default',
+        action: 'ask',
+      }).catch(() => null);
+    }
 
     return res.status(200).json({
       success: true,
@@ -26734,6 +27067,7 @@ exports.askServiceCatalogAi = onRequest({
       serviceTitle: result.serviceTitle,
       provider: result.provider,
       model: result.model,
+      ...(statsUpdate?.stats ? { stats: statsUpdate.stats, statKey: statsUpdate.statKey } : {}),
     });
   } catch (error) {
     const code = String(error?.code || 'ask_service_ai_failed');

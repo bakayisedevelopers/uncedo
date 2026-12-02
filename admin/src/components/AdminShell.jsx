@@ -13,6 +13,7 @@ import {
   X,
   Headphones,
   BookOpen,
+  Film,
   Terminal,
   MessageSquare,
 } from 'lucide-react';
@@ -29,6 +30,7 @@ const NAV_ITEMS = [
   { to: '/rewards', label: 'Rewards', icon: Gift },
   { to: '/support', label: 'Support inbox', icon: Headphones },
   { to: '/support/knowledge', label: 'Support knowledge', icon: BookOpen },
+  { to: '/paystack-demo', label: 'Paystack demo', icon: Film },
   { to: '/logs', label: 'System logs', icon: Terminal },
 ];
 
@@ -68,6 +70,7 @@ export default function AdminShell() {
     if (location.pathname.startsWith('/rewards')) return 'Rewards operations';
     if (location.pathname.startsWith('/support/knowledge')) return 'Support knowledge';
     if (location.pathname.startsWith('/support')) return 'Support inbox';
+    if (location.pathname.startsWith('/paystack-demo')) return 'Paystack walkthrough video';
     if (location.pathname.startsWith('/logs')) return 'System logs';
     return 'Operations overview';
   }, [location.pathname]);

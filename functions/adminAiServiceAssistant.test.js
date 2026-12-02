@@ -253,3 +253,66 @@ test('generateAdminServiceDraft invokes gemini-3.5-flash-lite via Vertex Gemini 
   assert.equal(result.draft.questions[1].dependencyRule.dependsOnQuestionId, 'occasion_type');
   assert.deepEqual(result.draft.questions[1].dependencyRule.dependsOnOptionValues, ['event']);
 });
+
+test('generateAdminServiceDraft falls back to Google AI Studio API key when Vertex fails', async () => {
+  const calls = [];
+  const result = await generateAdminServiceDraft({
+    mode: 'create',
+    instructions: 'Create a simple home cleaning service.',
+    currentDraft: { categoryId: 'cleaning' },
+    catalogServices: [],
+    geminiProjectId: 'test-project-123',
+    geminiApiKey: 'ai-studio-key',
+    geminiApiModel: 'gemini-3.5-flash-lite',
+    clientFactory: () => ({
+      models: {
+        generateContent: async () => {
+          calls.push('vertex');
+          const err = new Error('billing disabled');
+          err.status = 403;
+          throw err;
+        },
+      },
+    }),
+    apiKeyClientFactory: ({ apiKey }) => {
+      assert.equal(apiKey, 'ai-studio-key');
+      return {
+        models: {
+          generateContent: async () => {
+            calls.push('ai_studio');
+            return {
+              text: JSON.stringify({
+                summary: 'Drafted Home Cleaning service.',
+                serviceId: 'cleaning_home',
+                categoryId: 'cleaning',
+                type: 'service',
+                label: 'Home Cleaning',
+                promptLabel: 'I need home cleaning',
+                description: 'Standard home cleaning service.',
+                active: true,
+                requiresPortfolioSelection: false,
+                optionApplicationMode: 'unified',
+                includedServiceIds: [],
+                inheritBundleImages: true,
+                pricing: { travelFee: 35, minimumTotal: 120, maximumTotal: 450 },
+                options: [{
+                  id: 'standard_clean',
+                  title: 'Standard Clean',
+                  description: 'General room cleaning',
+                  price: 120,
+                  requiresNoOptionSpecificQuestions: true,
+                  selectedQuestionIds: [],
+                }],
+                questions: [],
+              }),
+            };
+          },
+        },
+      };
+    },
+  });
+
+  assert.deepEqual(calls, ['vertex', 'ai_studio']);
+  assert.equal(result.draft.serviceId, 'cleaning_home');
+  assert.equal(result.model, 'gemini-3.5-flash-lite');
+});

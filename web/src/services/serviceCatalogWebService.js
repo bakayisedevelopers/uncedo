@@ -1,6 +1,7 @@
-import { collection, onSnapshot, query } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, onSnapshot, query, serverTimestamp, setDoc } from 'firebase/firestore';
 import { db, firebaseConfigured } from '../firebase/config';
 import {
+  DEVICE_ML_PROFILE_STORAGE_KEY,
   LIKED_SERVICES_STORAGE_KEY,
   SERVICE_AI_CHATS_STORAGE_KEY,
   SERVICE_NOTES_STORAGE_KEY,
@@ -13,21 +14,37 @@ import {
   extractPicturedServiceOptions,
   filterBrowseServiceOptions,
   findMatchingServiceOptionId,
+  formatCompactStatCount,
   formatOptionPriceLabel,
+  normalizeItemStats,
   shuffleServiceOptions,
 } from './serviceCatalogModel';
+import {
+  buildCompactWebAffinitiesForLock,
+  buildOptionStatKey,
+  createEmptyMlProfile,
+  getSouthAfricanContext,
+  normalizeMlProfile,
+  rankFeedItems,
+  recordMlInteraction,
+} from './feedRecommendationEngine';
 
 export {
   WHATSAPP_BOOK_PHONE,
   buildAskAiRequestPayload,
   buildCatalogCategories,
+  buildOptionStatKey,
   buildShareServiceUrl,
   buildWhatsAppOptionBookingUrl,
   buildWhatsAppQuestionUrl,
   extractPicturedServiceOptions,
   filterBrowseServiceOptions,
   findMatchingServiceOptionId,
+  formatCompactStatCount,
   formatOptionPriceLabel,
+  getSouthAfricanContext,
+  normalizeItemStats,
+  rankFeedItems,
   shuffleServiceOptions,
 };
 
@@ -60,6 +77,128 @@ export function saveLikedServiceOptionIds(idSet) {
   } catch {
     // Ignore storage quota errors
   }
+}
+
+export function mergeLikedServiceOptionIdSets(...sets) {
+  const merged = new Set();
+  sets.forEach((source) => {
+    if (!source) return;
+    const list = source instanceof Set ? Array.from(source) : Array.isArray(source) ? source : [];
+    list.forEach((id) => {
+      const clean = String(id || '').trim();
+      if (clean) merged.add(clean);
+    });
+  });
+  return merged;
+}
+
+export async function fetchUserLikedServiceOptionIds(uid) {
+  const cleanUid = String(uid || '').trim();
+  if (!cleanUid || !firebaseConfigured || !db) return new Set();
+  try {
+    const snap = await getDoc(doc(db, 'users', cleanUid));
+    if (!snap.exists()) return new Set();
+    const data = snap.data() || {};
+    return mergeLikedServiceOptionIdSets(data.likedServiceOptionIds);
+  } catch {
+    return new Set();
+  }
+}
+
+export async function saveUserLikedServiceOptionIds(uid, idSet) {
+  const cleanUid = String(uid || '').trim();
+  if (!cleanUid || !firebaseConfigured || !db) return false;
+  try {
+    const ids = Array.from(mergeLikedServiceOptionIdSets(idSet)).slice(-500);
+    await setDoc(
+      doc(db, 'users', cleanUid),
+      {
+        likedServiceOptionIds: ids,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true },
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function mergeLikedServiceOptionIdSets(...sets) {
+  const merged = new Set();
+  sets.forEach((source) => {
+    if (!source) return;
+    const list = source instanceof Set ? Array.from(source) : Array.isArray(source) ? source : [];
+    list.forEach((id) => {
+      const clean = String(id || '').trim();
+      if (clean) merged.add(clean);
+    });
+  });
+  return merged;
+}
+
+export async function fetchUserLikedServiceOptionIds(uid) {
+  const cleanUid = String(uid || '').trim();
+  if (!cleanUid || !firebaseConfigured || !db) return new Set();
+  try {
+    const snap = await getDoc(doc(db, 'users', cleanUid));
+    if (!snap.exists()) return new Set();
+    const data = snap.data() || {};
+    return mergeLikedServiceOptionIdSets(data.likedServiceOptionIds);
+  } catch {
+    return new Set();
+  }
+}
+
+export async function saveUserLikedServiceOptionIds(uid, idSet) {
+  const cleanUid = String(uid || '').trim();
+  if (!cleanUid || !firebaseConfigured || !db) return false;
+  try {
+    const ids = Array.from(mergeLikedServiceOptionIdSets(idSet)).slice(-500);
+    await setDoc(
+      doc(db, 'users', cleanUid),
+      {
+        likedServiceOptionIds: ids,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true },
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function loadDeviceMlProfile() {
+  if (typeof window === 'undefined') return createEmptyMlProfile();
+  try {
+    const raw = window.localStorage.getItem(DEVICE_ML_PROFILE_STORAGE_KEY);
+    if (!raw) return createEmptyMlProfile();
+    const parsed = JSON.parse(raw);
+    return normalizeMlProfile(parsed);
+  } catch {
+    return createEmptyMlProfile();
+  }
+}
+
+export function saveDeviceMlProfile(profile) {
+  if (typeof window === 'undefined') return;
+  try {
+    const normalized = normalizeMlProfile(profile);
+    window.localStorage.setItem(
+      DEVICE_ML_PROFILE_STORAGE_KEY,
+      JSON.stringify(normalized),
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function recordDeviceMlEvent(event = {}) {
+  const current = loadDeviceMlProfile();
+  const next = recordMlInteraction(current, event);
+  saveDeviceMlProfile(next);
+  return next;
 }
 
 export function loadServiceOptionNotes() {
@@ -110,6 +249,41 @@ export function saveServiceAiChats(chatsMap) {
   }
 }
 
+export async function reportReelEngagement({ item, action } = {}) {
+  const serviceId = String(item?.serviceId || '').trim();
+  const optionId = String(item?.optionId || 'default').trim();
+  const cleanAction = String(action || '').trim().toLowerCase();
+  if (!serviceId || !['like', 'unlike', 'share', 'book_click'].includes(cleanAction)) {
+    return null;
+  }
+
+  try {
+    const response = await fetch(`${functionsBase()}/recordServiceReelEngagement`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        serviceId,
+        optionId,
+        action: cleanAction,
+      }),
+      cache: 'no-store',
+      credentials: 'omit',
+      referrerPolicy: 'no-referrer',
+      keepalive: true,
+    });
+    const data = await response.json().catch(() => null);
+    if (!response.ok || !data || data.success === false) {
+      return null;
+    }
+    return {
+      statKey: String(data.statKey || buildOptionStatKey(serviceId, optionId)),
+      stats: normalizeItemStats(data.stats),
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function askServiceOptionAi({ item, message, history = [] } = {}) {
   const payload = buildAskAiRequestPayload({ item, message, history });
   if (!payload.message) {
@@ -138,6 +312,67 @@ export async function askServiceOptionAi({ item, message, history = [] } = {}) {
   return data;
 }
 
+export async function fetchServiceOptionStatsMap() {
+  const map = new Map();
+  if (!firebaseConfigured || !db) return map;
+  try {
+    const snap = await getDocs(collection(db, 'serviceOptionStats'));
+    snap.forEach((docSnap) => {
+      const data = docSnap.data() || {};
+      const key = String(data.statKey || docSnap.id || '').trim()
+        || buildOptionStatKey(data.serviceId, data.optionId);
+      if (key) {
+        map.set(key, normalizeItemStats(data));
+      }
+    });
+  } catch {
+    // Fallback to zero counts on transient Firestore read failures
+  }
+  return map;
+}
+
+export function subscribeToServiceOptionStats(onStatsMap, onError) {
+  if (!firebaseConfigured || !db) {
+    onStatsMap?.(new Map());
+    return () => {};
+  }
+
+  return onSnapshot(
+    collection(db, 'serviceOptionStats'),
+    (snapshot) => {
+      const map = new Map();
+      snapshot.forEach((docSnap) => {
+        const data = docSnap.data() || {};
+        const key = String(data.statKey || docSnap.id || '').trim()
+          || buildOptionStatKey(data.serviceId, data.optionId);
+        if (key) {
+          map.set(key, normalizeItemStats(data));
+        }
+      });
+      onStatsMap?.(map);
+    },
+    (error) => {
+      onError?.(error);
+    },
+  );
+}
+
+export function mergeItemsWithStatsMap(items = [], statsMap = new Map()) {
+  if (!Array.isArray(items) || !(statsMap instanceof Map) || statsMap.size === 0) {
+    return Array.isArray(items) ? items : [];
+  }
+  return items.map((item) => {
+    if (!item || typeof item !== 'object') return item;
+    const key = buildOptionStatKey(item.serviceId, item.optionId || 'default');
+    const liveStats = key ? statsMap.get(key) : null;
+    if (!liveStats) return item;
+    return {
+      ...item,
+      stats: normalizeItemStats(liveStats),
+    };
+  });
+}
+
 export function subscribeToPicturedServiceOptions(onData, onError, onPublishedIds) {
   if (!firebaseConfigured || !db) {
     onData([]);
@@ -145,22 +380,38 @@ export function subscribeToPicturedServiceOptions(onData, onError, onPublishedId
     return () => {};
   }
 
+  let latestEntries = null;
+  let latestStatsMap = new Map();
+
+  const emitCombined = () => {
+    if (!latestEntries) return;
+    const baseItems = extractPicturedServiceOptions(latestEntries);
+    onData(mergeItemsWithStatsMap(baseItems, latestStatsMap));
+  };
+
+  fetchServiceOptionStatsMap()
+    .then((map) => {
+      latestStatsMap = map;
+      emitCombined();
+    })
+    .catch(() => {});
+
   const catalogQuery = query(collection(db, 'serviceCatalog'));
   return onSnapshot(
     catalogQuery,
     (snapshot) => {
-      const entries = snapshot.docs.map((docSnap) => ({
+      latestEntries = snapshot.docs.map((docSnap) => ({
         id: docSnap.id,
         ...docSnap.data(),
       }));
       const publishedIds = new Set(
-        entries
+        latestEntries
           .filter((entry) => entry && entry.active !== false && entry.approved !== false)
           .map((entry) => String(entry.id || entry.serviceId || entry.catalogId || '').trim().toLowerCase())
           .filter(Boolean),
       );
       onPublishedIds?.(publishedIds);
-      onData(extractPicturedServiceOptions(entries));
+      emitCombined();
     },
     (error) => {
       onError?.(error);
@@ -177,7 +428,7 @@ export async function fetchLiveServiceFeed({ timeoutMs = 6000 } = {}) {
   try {
     const response = await fetch(`${functionsBase()}/getPublicServiceFeed`, {
       method: 'GET',
-      cache: 'default',
+      cache: 'no-store',
       credentials: 'omit',
       referrerPolicy: 'no-referrer',
       ...(controller ? { signal: controller.signal } : {}),
@@ -191,6 +442,7 @@ export async function fetchLiveServiceFeed({ timeoutMs = 6000 } = {}) {
       .filter((item) => item && typeof item === 'object' && item.imageUrl && item.title)
       .map((item) => ({
         ...item,
+        stats: normalizeItemStats(item.stats),
         whatsappUrl: item.whatsappUrl || buildWhatsAppOptionBookingUrl(item),
       }));
 
@@ -218,6 +470,7 @@ export async function createFeedBookingLock(item, { timeoutMs = 2500 } = {}) {
     : null;
 
   try {
+    const webAffinities = buildCompactWebAffinitiesForLock(loadDeviceMlProfile());
     const response = await fetch(`${functionsBase()}/createWebFeedBookingLock`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -227,6 +480,7 @@ export async function createFeedBookingLock(item, { timeoutMs = 2500 } = {}) {
         structuredAnswers: item?.structuredAnswers && typeof item.structuredAnswers === 'object'
           ? item.structuredAnswers
           : {},
+        ...(webAffinities ? { webAffinities } : {}),
       }),
       cache: 'no-store',
       credentials: 'omit',

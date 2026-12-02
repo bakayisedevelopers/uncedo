@@ -164,6 +164,7 @@ export default function HelpersPage() {
           item.profile.businessName,
           item.profile.city,
           item.serviceNames.join(' '),
+          item.profile.isTester ? 'tester' : '',
         ].some((value) => String(value || '').toLowerCase().includes(normalizedSearch));
       })
       .sort((left, right) => {
@@ -386,6 +387,9 @@ export default function HelpersPage() {
                           <td className="px-4 py-4 align-top whitespace-nowrap">
                             <p className={`font-semibold ${item.accountMeta.textClass}`}>
                               {item.accountMeta.label}
+                              {profile.isTester ? (
+                                <span className="text-amber-300"> · Tester</span>
+                              ) : null}
                             </p>
                             <p className={`mt-1 ${item.isOnline ? 'text-emerald-400' : 'text-slate-400'}`}>
                               {item.isOnline ? 'Online' : 'Offline'}

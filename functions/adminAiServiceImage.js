@@ -2,7 +2,12 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { createVertexGeminiClient, generateVertexGeminiContent } = require('./whatsapp/vertexGemini');
+const {
+  createApiKeyGeminiClient,
+  createVertexGeminiClient,
+  generateApiKeyGeminiContent,
+  generateVertexGeminiContent,
+} = require('./whatsapp/vertexGemini');
 
 const DEFAULT_IMAGE_MODEL = 'gemini-3.1-flash-lite-image';
 const DEFAULT_OPTION_IMAGE_ASPECT_RATIO = '9:16';
@@ -397,9 +402,13 @@ async function generateAdminOptionImage({
   geminiProjectId = '',
   geminiLocation = 'global',
   geminiImageModel = DEFAULT_IMAGE_MODEL,
+  geminiApiKey = '',
+  geminiApiImageModel = '',
   timeoutMs = 55_000,
   clientFactory = createVertexGeminiClient,
+  apiKeyClientFactory = createApiKeyGeminiClient,
   client = null,
+  apiKeyClient = null,
   fetchImpl = globalThis.fetch,
   helpersLogoPart = undefined,
 } = {}) {
@@ -413,7 +422,8 @@ async function generateAdminOptionImage({
     ? DEFAULT_SERVICE_IMAGE_ASPECT_RATIO
     : DEFAULT_OPTION_IMAGE_ASPECT_RATIO;
   const modelId = String(geminiImageModel || DEFAULT_IMAGE_MODEL).trim();
-  if (!/^[a-zA-Z0-9._-]{1,100}$/.test(modelId)) {
+  const apiImageModelId = String(geminiApiImageModel || modelId || DEFAULT_IMAGE_MODEL).trim();
+  if (!/^[a-zA-Z0-9._-]{1,100}$/.test(modelId) || !/^[a-zA-Z0-9._-]{1,100}$/.test(apiImageModelId)) {
     throw new Error('Gemini image model configuration is invalid.');
   }
 
@@ -468,22 +478,54 @@ async function generateAdminOptionImage({
   if (resolvedHelpersLogoPart) parts.push(resolvedHelpersLogoPart);
   parts.push({ text: prompt });
 
-  const geminiClient = client || clientFactory({
-    projectId: geminiProjectId,
-    location: geminiLocation,
-    timeoutMs,
-  });
-
-  const response = await generateVertexGeminiContent({
-    client: geminiClient,
-    model: modelId,
-    contents: [{ role: 'user', parts }],
-    config: {
-      imageConfig: {
-        aspectRatio,
-      },
+  const contents = [{ role: 'user', parts }];
+  const generationConfig = {
+    imageConfig: {
+      aspectRatio,
     },
-  });
+  };
+
+  const hasVertex = Boolean(client || String(geminiProjectId || '').trim());
+  const resolvedApiKey = String(geminiApiKey || '').trim();
+  const hasApiFallback = Boolean(apiKeyClient || resolvedApiKey);
+
+  let response = null;
+  let usedModel = modelId;
+  let lastError = null;
+
+  if (hasVertex || !hasApiFallback) {
+    try {
+      const geminiClient = client || clientFactory({
+        projectId: geminiProjectId,
+        location: geminiLocation,
+        timeoutMs,
+      });
+      response = await generateVertexGeminiContent({
+        client: geminiClient,
+        model: modelId,
+        contents,
+        config: generationConfig,
+      });
+    } catch (error) {
+      lastError = error;
+    }
+  }
+
+  if (!response && hasApiFallback) {
+    const fallbackClient = apiKeyClient || apiKeyClientFactory({
+      apiKey: resolvedApiKey,
+      timeoutMs,
+    });
+    usedModel = apiImageModelId;
+    response = await generateApiKeyGeminiContent({
+      client: fallbackClient,
+      model: apiImageModelId,
+      contents,
+      config: generationConfig,
+    });
+  } else if (!response) {
+    throw lastError || new Error('AI image generation failed.');
+  }
 
   const extracted = extractGeneratedImagePart(response);
   if (!extracted) {
@@ -493,7 +535,7 @@ async function generateAdminOptionImage({
   return {
     imageDataUrl: extracted.imageDataUrl,
     mimeType: extracted.mimeType,
-    model: modelId,
+    model: usedModel,
     aspectRatio,
     usedReferenceImage: Boolean(referencePart),
     contextImagesCount: resolvedContextImages.length,

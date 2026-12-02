@@ -132,3 +132,15 @@ test('matchCustomerRequests reconciles guest bookings onto both guests and linke
   );
   assert.deepEqual(matched.map((item) => item.id), ['r1', 'r2']);
 });
+
+test('normalizeAdminProfile exposes helper isTester flag cleanly without leaking to customer classification', async () => {
+  const { normalizeAdminProfile } = await import('./adminDirectory.js');
+  const helper = normalizeAdminProfile({ uid: 'h-test', role: 'helper', isTester: true });
+  const standard = normalizeAdminProfile({ uid: 'h-std', role: 'helper' });
+
+  assert.equal(helper.isTester, true);
+  assert.equal(standard.isTester, false);
+  assert.equal(isStrictHelperProfile(helper), true);
+  assert.equal(isStrictCustomerProfile(helper), false);
+});
+

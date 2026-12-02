@@ -132,6 +132,7 @@ export function normalizeAdminProfile(profile = {}) {
     homeAddress: String(profile.homeAddress || helperProfile.homeAddress || '').trim(),
     phoneNumber: String(profile.phoneNumber || helperProfile.phoneNumber || '').trim(),
     suspended: Boolean(profile.suspended ?? helperProfile.suspended ?? false),
+    isTester: Boolean(profile.isTester ?? helperProfile.isTester ?? false),
     verificationStatus: String(profile.verificationStatus || helperProfile.verificationStatus || '').trim().toLowerCase(),
     adminStatus: String(profile.adminStatus || helperProfile.adminStatus || '').trim().toLowerCase(),
     isGuest: Boolean(profile.isGuest),
