@@ -145,3 +145,47 @@ test('generateAdminFeedCopy supports service_option target without question prom
   assert.equal(result.items.length, 1);
   assert.equal(result.items[0].feedTitle, 'Classic Brush Cut');
 });
+
+test('generateAdminFeedCopy falls back to Google AI Studio API key when Vertex fails', async () => {
+  const calls = [];
+  const result = await generateAdminFeedCopy({
+    targetType: 'service_option',
+    serviceContext: { label: 'Haircut', categoryName: 'Barber' },
+    serviceOptionContext: { id: 'brush_cut', title: 'Brush Cut', description: 'Clean uniform brush cut.', price: 120 },
+    geminiProjectId: 'test-project-123',
+    geminiApiKey: 'ai-studio-key',
+    geminiApiModel: 'gemini-3.5-flash-lite',
+    clientFactory: () => ({
+      models: {
+        generateContent: async () => {
+          calls.push('vertex');
+          const err = new Error('billing hold');
+          err.status = 403;
+          throw err;
+        },
+      },
+    }),
+    apiKeyClientFactory: ({ apiKey }) => {
+      assert.equal(apiKey, 'ai-studio-key');
+      return {
+        models: {
+          generateContent: async () => {
+            calls.push('ai_studio');
+            return {
+              text: JSON.stringify({
+                items: [{
+                  optionKey: 'brush_cut',
+                  feedTitle: 'Classic Brush Cut',
+                  feedDescription: 'A crisp, even brush cut shaped cleanly at your home.',
+                }],
+              }),
+            };
+          },
+        },
+      };
+    },
+  });
+
+  assert.deepEqual(calls, ['vertex', 'ai_studio']);
+  assert.equal(result.items[0].feedTitle, 'Classic Brush Cut');
+});

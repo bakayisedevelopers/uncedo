@@ -1,7 +1,13 @@
 'use strict';
 
 const { attachProviderFailures, createProviderHttpError } = require('./aiProviderDiagnostics');
-const { createVertexGeminiClient, generateVertexGeminiContent, geminiResponseText } = require('./vertexGemini');
+const {
+  createApiKeyGeminiClient,
+  createVertexGeminiClient,
+  generateApiKeyGeminiContent,
+  generateVertexGeminiContent,
+  geminiResponseText,
+} = require('./vertexGemini');
 
 const ALLOWED_INTENTS = new Set([
   'greeting',
@@ -274,6 +280,7 @@ function buildPrompt({ message, recentHistory = [], conversationState = {}, conv
       'Use getCustomerRequestHistory when a customer or guest asks to see their bookings, booking history, past/recent requests, or current active bookings (intent "booking_status" or "booking_management"). Use getServiceRequestDetails (with optional requestId, or {} for their active/latest request) when a customer, guest, or helper asks for booking status, arrival PIN, assigned helper/customer name, quoted/final amount, or job details (intent "booking_status"). Use checkWalletBalance whenever a customer, guest, or verified helper asks to check their wallet balance or overall balance owed (intent "payment_question" for customers/guests, "provider_support" for helpers); when it returns a negative balance with a settlementMessage and paymentUrl (customer/guest) or bankDetails (helper), include the message and exact payment link or Capitec banking details verbatim in your reply. Use getRequestPaymentDetails when a customer or guest asks whether a specific request is paid, how much is owed on a request, or about saved cards (intent "payment_question"). Use createRequestPaymentLink when a customer or guest asks for a payment link, wants to pay by card, or asks how to pay an unpaid completed or canceled request in natural language (intent "payment_initiation"). Use rateServiceHelper when a customer or guest gives a 1–5 star rating for a completed or post-arrival canceled service (e.g. "5 stars for Thabo", "rate my helper 4", optional comment) (intent "customer_support" or "booking_management"). Use escalateToHumanSupport when the user explicitly asks to speak with a human/support agent or log a support issue (intent "human_escalation").',
       'For verified linked helpers: use getHelperOnboardingStatus when a helper asks about their verification status, missing onboarding requirements, approved/pending services, police clearance, agreement, or payout setup (intent "provider_support"). Use checkWalletBalance when a helper specifically asks to check their wallet balance; use getHelperWalletAndPayouts when a helper asks about their earnings, payouts, ledger transactions, or pending cash confirmations (intent "provider_support"). Use getHelperJobsAndOffers when a helper asks about pending job offers, current active/queued jobs, or recent jobs (intent "provider_support" or "booking_status"). Use setHelperAvailability ("online", "offline", or "status") when a helper asks to go online, go offline, or check whether they are online (intent "provider_support"). Use respondToHelperJobOffer ("accept" or "decline") ONLY when a helper explicitly asks to accept or decline a pending job offer (intent "provider_support"). Use confirmCashPaymentReceipt ("confirm" or "reject") ONLY when a helper explicitly confirms or denies receiving cash from a customer for a completed request (intent "provider_support"). Use relayMessageToCustomer (when open activeServiceRequest is present for a helper) to forward messages intended for the customer in the active job.',
       'Greetings and ordinary conversation do not need a tool. Reply naturally and personally. Uncedo connects customers with helpers for requested services. Do not claim live information such as current weather, traffic, or availability unless the supplied context contains it.',
+      'If conversationState.personalization is supplied, use its topRecommendedServices, recentAbandonedService, repeatDueService, and South African seasonal/payday context only as soft helpful framing (for example, highlighting relevant services first or gently offering to resume an unfinished booking). Never claim private tracking details or invent records not supported by approved tools.',
       'When conversationState.activeServiceRequest is present and isOpen is true, decide carefully whether the message is directed to the other job participant or meant for the Uncedo assistant/platform: (1) For a customer or guest: if the message is directed to the helper (for example: sharing a gate code or directions, asking "Where are you?", "I am outside", replying to a recent [Helper] message, coordinating arrival/tools/access, or saying ok/thanks to the helper), call relayMessageToHelper with messageText containing the customer’s exact message and set intent to "provider_relay", then confirm briefly that the message was passed to their helper; NEVER invent or guess the helper’s ETA or response. (2) For a helper: if the message is directed to their customer on the active job, call relayMessageToCustomer with messageText and set intent to "provider_relay". (3) If the message is NOT directed to the other participant—such as requesting cancellation ("I would like to cancel request" -> intent "cancellation", call cancelServiceRequest), reporting or complaining about the other person ("helper isn’t answering" -> intent "human_escalation", call escalateToHumanSupport), or asking Uncedo about billing, payments, PINs, wallet, policies, or status (call getServiceRequestDetails, getRequestPaymentDetails, createRequestPaymentLink, etc.)—do NOT call a relay tool; handle it directly with the matching tool and intent.',
       'When conversationState.mode is "booking_intake" and a selected service and questionnaire are supplied, treat a message that answers or changes those details as part of that service booking unless the user is asking to cancel, asking about a different service, asking for service details/options/pricing, asking what services exist, checking status/payment, or clicking Learn more.',
       'When conversationState.mode is "helper_service_application" and conversationState.selectedServiceId is non-empty, if a linked helper replies with one or more option names, call applyForHelperService with that serviceId and pass the requested option name(s) in serviceOption.',
@@ -321,6 +328,9 @@ function buildPrompt({ message, recentHistory = [], conversationState = {}, conv
             isOpen: conversationState.activeServiceRequest.isOpen === true,
           },
         } : {}),
+        ...(conversationState.personalization && typeof conversationState.personalization === 'object' ? {
+          personalization: conversationState.personalization,
+        } : {}),
       },
       allowedIntents: [...ALLOWED_INTENTS],
       allowedToolNames: [...new Set([
@@ -357,6 +367,42 @@ function createGeminiIntentRouter({
     async classify(input = {}) {
       const image = imageInputPart(input.message || {});
       const response = await generateVertexGeminiContent({
+        client: geminiClient,
+        model: modelId,
+        contents: [{ role: 'user', parts: [
+          { text: buildPrompt(input) },
+          ...(image ? [{ inlineData: { mimeType: image.mimeType, data: image.base64 } }] : []),
+        ] }],
+        config: {
+          temperature: 0,
+          maxOutputTokens: 1100,
+          responseMimeType: 'application/json',
+          responseSchema: GEMINI_INTENT_SCHEMA,
+        },
+      });
+      const parsed = parseJsonObject(geminiResponseText(response));
+      return normalizeModelResult(parsed, input.knownServiceIds || (input.services || []).map((service) => service.id));
+    },
+  };
+}
+
+function createApiKeyGeminiIntentRouter({
+  apiKey,
+  model = 'gemini-3.5-flash-lite',
+  timeoutMs = 28_000,
+  clientFactory = createApiKeyGeminiClient,
+  client,
+} = {}) {
+  const modelId = String(model || '').trim();
+  if (!/^[a-zA-Z0-9._-]{1,100}$/.test(modelId)) {
+    throw new Error('Gemini AI Studio model configuration is incomplete.');
+  }
+  const geminiClient = client || clientFactory({ apiKey, timeoutMs });
+
+  return {
+    async classify(input = {}) {
+      const image = imageInputPart(input.message || {});
+      const response = await generateApiKeyGeminiContent({
         client: geminiClient,
         model: modelId,
         contents: [{ role: 'user', parts: [
@@ -432,8 +478,11 @@ function createWhatsAppIntentRouter({
   geminiProjectId,
   geminiLocation = 'global',
   geminiModel = 'gemini-3.5-flash-lite',
+  geminiApiKey = '',
+  geminiApiModel = '',
   openAiFetchImpl = fetch,
   geminiClientFactory = createVertexGeminiClient,
+  geminiApiClientFactory = createApiKeyGeminiClient,
 } = {}) {
   const openAi = String(openAiApiKey || '').trim()
     ? createOpenAIIntentRouter({ apiKey: openAiApiKey, model: openAiModel, fetchImpl: openAiFetchImpl })
@@ -441,26 +490,63 @@ function createWhatsAppIntentRouter({
   const gemini = String(geminiProjectId || '').trim()
     ? createGeminiIntentRouter({ projectId: geminiProjectId, location: geminiLocation, model: geminiModel, clientFactory: geminiClientFactory })
     : null;
-  if (!openAi) throw new Error('The primary OpenAI provider must be configured.');
+  const resolvedGeminiApiModel = String(geminiApiModel || geminiModel || 'gemini-3.5-flash-lite').trim();
+  const geminiApi = String(geminiApiKey || '').trim()
+    ? createApiKeyGeminiIntentRouter({ apiKey: geminiApiKey, model: resolvedGeminiApiModel, clientFactory: geminiApiClientFactory })
+    : null;
+  if (!openAi && !gemini && !geminiApi) {
+    throw new Error('The primary OpenAI provider must be configured.');
+  }
 
   return {
     async classify(input = {}) {
-      try {
-        return { ...(await openAi.classify(input)), provider: 'openai', model: openAiModel };
-      } catch (primaryError) {
-        if (!gemini) {
-          const error = new Error('The primary AI provider failed and no fallback provider is configured.');
-          error.code = `openai_failed_no_fallback:${String(primaryError?.code || 'openai_failed')}`;
-          throw error;
-        }
+      const failures = [];
+      let primaryError = null;
+      if (openAi) {
         try {
-          return { ...(await gemini.classify(input)), provider: 'gemini', model: geminiModel, fallbackReason: String(primaryError?.code || 'primary_failed') };
-        } catch (fallbackError) {
-          const error = new Error('Both configured AI providers failed.');
-          error.code = `ai_providers_failed:${String(primaryError?.code || 'openai_failed')}:${String(fallbackError?.code || 'gemini_failed')}`;
-          throw attachProviderFailures(error, [primaryError, fallbackError]);
+          return { ...(await openAi.classify(input)), provider: 'openai', model: openAiModel };
+        } catch (err) {
+          primaryError = err;
+          failures.push(err);
         }
       }
+
+      if (!gemini && !geminiApi) {
+        const error = new Error('The primary AI provider failed and no fallback provider is configured.');
+        error.code = `openai_failed_no_fallback:${String(primaryError?.code || 'openai_failed')}`;
+        throw error;
+      }
+
+      if (gemini) {
+        try {
+          return {
+            ...(await gemini.classify(input)),
+            provider: 'gemini',
+            model: geminiModel,
+            ...(primaryError ? { fallbackReason: String(primaryError?.code || 'primary_failed') } : {}),
+          };
+        } catch (err) {
+          failures.push(err);
+        }
+      }
+
+      if (geminiApi) {
+        try {
+          return {
+            ...(await geminiApi.classify(input)),
+            provider: 'gemini_ai_studio',
+            model: resolvedGeminiApiModel,
+            ...(failures.length ? { fallbackReason: failures.map((item) => String(item?.code || 'failed')).join(':') } : {}),
+          };
+        } catch (err) {
+          failures.push(err);
+        }
+      }
+
+      const error = new Error('All configured AI providers failed.');
+      const codeParts = failures.map((item, idx) => String(item?.code || (idx === 0 && openAi ? 'openai_failed' : 'gemini_failed')));
+      error.code = `ai_providers_failed:${codeParts.join(':')}`;
+      throw attachProviderFailures(error, failures);
     },
   };
 }
@@ -469,6 +555,7 @@ module.exports = {
   ALLOWED_INTENTS,
   ALLOWED_TOOL_NAMES,
   buildPrompt,
+  createApiKeyGeminiIntentRouter,
   createGeminiIntentRouter,
   createOpenAIIntentRouter,
   createWhatsAppIntentRouter,

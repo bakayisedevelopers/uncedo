@@ -1,7 +1,13 @@
 'use strict';
 
 const { attachProviderFailures, createProviderHttpError } = require('./aiProviderDiagnostics');
-const { createVertexGeminiClient, generateVertexGeminiContent, geminiResponseText } = require('./vertexGemini');
+const {
+  createApiKeyGeminiClient,
+  createVertexGeminiClient,
+  generateApiKeyGeminiContent,
+  generateVertexGeminiContent,
+  geminiResponseText,
+} = require('./vertexGemini');
 
 const MAX_QUESTION_CHARS = 700;
 const MAX_RESULT_CHARS = 2400;
@@ -216,43 +222,89 @@ async function requestGemini({ client, model, prompt }) {
   return parseResponse(geminiResponseText(response));
 }
 
+async function requestApiKeyGemini({ client, model, prompt }) {
+  const response = await generateApiKeyGeminiContent({
+    client,
+    model,
+    contents: [{ role: 'user', parts: [{ text: prompt }] }],
+    config: {
+      temperature: 0.2,
+      maxOutputTokens: 300,
+      responseMimeType: 'application/json',
+      responseSchema: { type: 'OBJECT', properties: { response: { type: 'STRING' } }, required: ['response'] },
+    },
+  });
+  return parseResponse(geminiResponseText(response));
+}
+
 function createWhatsAppResponseGenerator({
   openAiApiKey,
   openAiModel = 'gpt-6-luna',
   geminiProjectId = '',
   geminiLocation = 'global',
   geminiModel = 'gemini-3.5-flash-lite',
+  geminiApiKey = '',
+  geminiApiModel = '',
   openAiFetchImpl = fetch,
   geminiClientFactory = createVertexGeminiClient,
+  geminiApiClientFactory = createApiKeyGeminiClient,
 } = {}) {
   const primaryKey = String(openAiApiKey || '').trim();
   const primaryModel = String(openAiModel || '').trim();
   const fallbackModel = String(geminiModel || '').trim();
-  if (!primaryKey || !/^[A-Za-z0-9._-]{1,100}$/.test(primaryModel)) throw new Error('Primary response model configuration is incomplete.');
+  const apiFallbackKey = String(geminiApiKey || '').trim();
+  const apiFallbackModel = String(geminiApiModel || fallbackModel || 'gemini-3.5-flash-lite').trim();
+  if (primaryKey && !/^[A-Za-z0-9._-]{1,100}$/.test(primaryModel)) throw new Error('Primary response model configuration is incomplete.');
   if (geminiProjectId && !/^[A-Za-z0-9._-]{1,100}$/.test(fallbackModel)) throw new Error('Fallback response model configuration is invalid.');
+  if (apiFallbackKey && !/^[A-Za-z0-9._-]{1,100}$/.test(apiFallbackModel)) throw new Error('API key fallback response model configuration is invalid.');
   const geminiClient = String(geminiProjectId || '').trim()
     ? geminiClientFactory({ projectId: geminiProjectId, location: geminiLocation, timeoutMs: MAX_PROVIDER_TIMEOUT_MS })
     : null;
+  const geminiApiClient = apiFallbackKey
+    ? geminiApiClientFactory({ apiKey: apiFallbackKey, timeoutMs: 15_000 })
+    : null;
+  if (!primaryKey && !geminiClient && !geminiApiClient) throw new Error('Primary response model configuration is incomplete.');
   return {
     async generate(input = {}) {
       if (!supportsNaturalResponse(input.toolName)) throw new Error('Natural response is not enabled for this tool.');
       const prompt = buildResponsePrompt(input);
       const projectedResult = compactToolResult(input.toolName, input.toolResult, { includePricing: input.includePricing === true });
-      try {
-        const response = await requestOpenAI({ apiKey: primaryKey, model: primaryModel, prompt, fetchImpl: openAiFetchImpl });
-        assertNoUnsupportedMoney(response, projectedResult);
-        return { response, provider: 'openai', model: primaryModel };
-      } catch (primaryError) {
-        if (!geminiClient) throw Object.assign(new Error('Primary response generation failed and no fallback is configured.'), { code: `openai_failed_no_fallback:${String(primaryError?.code || 'failed')}` });
+      const failures = [];
+      let primaryError = null;
+      if (primaryKey) {
+        try {
+          const response = await requestOpenAI({ apiKey: primaryKey, model: primaryModel, prompt, fetchImpl: openAiFetchImpl });
+          assertNoUnsupportedMoney(response, projectedResult);
+          return { response, provider: 'openai', model: primaryModel };
+        } catch (err) {
+          primaryError = err;
+          failures.push(err);
+        }
+      }
+      if (!geminiClient && !geminiApiClient) {
+        throw Object.assign(new Error('Primary response generation failed and no fallback is configured.'), { code: `openai_failed_no_fallback:${String(primaryError?.code || 'failed')}` });
+      }
+      if (geminiClient) {
         try {
           const response = await requestGemini({ client: geminiClient, model: fallbackModel, prompt });
           assertNoUnsupportedMoney(response, projectedResult);
           return { response, provider: 'gemini', model: fallbackModel };
-        } catch (fallbackError) {
-          const error = Object.assign(new Error('Both response generators failed.'), { code: `response_providers_failed:${String(primaryError?.code || 'primary_failed')}:${String(fallbackError?.code || 'fallback_failed')}` });
-          throw attachProviderFailures(error, [primaryError, fallbackError]);
+        } catch (err) {
+          failures.push(err);
         }
       }
+      if (geminiApiClient) {
+        try {
+          const response = await requestApiKeyGemini({ client: geminiApiClient, model: apiFallbackModel, prompt });
+          assertNoUnsupportedMoney(response, projectedResult);
+          return { response, provider: 'gemini_ai_studio', model: apiFallbackModel };
+        } catch (err) {
+          failures.push(err);
+        }
+      }
+      const codeParts = failures.map((item, idx) => String(item?.code || (idx === 0 && primaryKey ? 'primary_failed' : 'fallback_failed')));
+      const error = Object.assign(new Error('All configured response generators failed.'), { code: `response_providers_failed:${codeParts.join(':')}` });
+      throw attachProviderFailures(error, failures);
     },
   };
 }

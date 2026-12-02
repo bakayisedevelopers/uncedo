@@ -1,6 +1,12 @@
 'use strict';
 
-const { createVertexGeminiClient, generateVertexGeminiContent, geminiResponseText } = require('./whatsapp/vertexGemini');
+const {
+  createApiKeyGeminiClient,
+  createVertexGeminiClient,
+  generateApiKeyGeminiContent,
+  generateVertexGeminiContent,
+  geminiResponseText,
+} = require('./whatsapp/vertexGemini');
 
 const DEFAULT_MODEL = 'gemini-3.5-flash-lite';
 const ALLOWED_TARGET_TYPES = new Set([
@@ -269,12 +275,17 @@ async function generateAdminFeedCopy({
   geminiProjectId = '',
   geminiLocation = 'global',
   geminiModel = DEFAULT_MODEL,
+  geminiApiKey = '',
+  geminiApiModel = '',
   timeoutMs = 45_000,
   clientFactory = createVertexGeminiClient,
+  apiKeyClientFactory = createApiKeyGeminiClient,
   client = null,
+  apiKeyClient = null,
 } = {}) {
   const modelId = String(geminiModel || DEFAULT_MODEL).trim();
-  if (!/^[a-zA-Z0-9._-]{1,100}$/.test(modelId)) {
+  const apiModelId = String(geminiApiModel || modelId || DEFAULT_MODEL).trim();
+  if (!/^[a-zA-Z0-9._-]{1,100}$/.test(modelId) || !/^[a-zA-Z0-9._-]{1,100}$/.test(apiModelId)) {
     throw new Error('Gemini model configuration is invalid.');
   }
 
@@ -288,25 +299,56 @@ async function generateAdminFeedCopy({
     targetOptions,
   });
 
-  const geminiClient = client || clientFactory({
-    projectId: geminiProjectId,
-    location: geminiLocation,
-    timeoutMs,
-  });
-
   const prompt = buildAdminFeedCopyPrompt(sanitizedInput);
+  const generationConfig = {
+    temperature: 0.35,
+    maxOutputTokens: 2048,
+    responseMimeType: 'application/json',
+    responseSchema: FEED_COPY_RESPONSE_SCHEMA,
+  };
+  const contents = [{ role: 'user', parts: [{ text: prompt }] }];
 
-  const response = await generateVertexGeminiContent({
-    client: geminiClient,
-    model: modelId,
-    contents: [{ role: 'user', parts: [{ text: prompt }] }],
-    config: {
-      temperature: 0.35,
-      maxOutputTokens: 2048,
-      responseMimeType: 'application/json',
-      responseSchema: FEED_COPY_RESPONSE_SCHEMA,
-    },
-  });
+  const hasVertex = Boolean(client || String(geminiProjectId || '').trim());
+  const resolvedApiKey = String(geminiApiKey || '').trim();
+  const hasApiFallback = Boolean(apiKeyClient || resolvedApiKey);
+
+  let response = null;
+  let usedModel = modelId;
+  let lastError = null;
+
+  if (hasVertex || !hasApiFallback) {
+    try {
+      const geminiClient = client || clientFactory({
+        projectId: geminiProjectId,
+        location: geminiLocation,
+        timeoutMs,
+      });
+      response = await generateVertexGeminiContent({
+        client: geminiClient,
+        model: modelId,
+        contents,
+        config: generationConfig,
+      });
+    } catch (error) {
+      lastError = error;
+    }
+  }
+
+  if (!response && hasApiFallback) {
+    const fallbackClient = apiKeyClient || apiKeyClientFactory({
+      apiKey: resolvedApiKey,
+      timeoutMs,
+    });
+    usedModel = apiModelId;
+    response = await generateApiKeyGeminiContent({
+      client: fallbackClient,
+      model: apiModelId,
+      contents,
+      config: generationConfig,
+    });
+  } else if (!response) {
+    throw lastError || new Error('Gemini feed copy generation failed.');
+  }
 
   const rawJson = parseJsonResponse(geminiResponseText(response));
   const items = sanitizeFeedCopyOutput(rawJson, sanitizedInput.targetOptions);
@@ -314,7 +356,7 @@ async function generateAdminFeedCopy({
   return {
     targetType: sanitizedInput.targetType,
     items,
-    model: modelId,
+    model: usedModel,
   };
 }
 

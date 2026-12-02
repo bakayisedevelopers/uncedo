@@ -123,3 +123,47 @@ test('runServiceCatalogAskAi validates non-empty messages', async () => {
     { code: 'missing_message' },
   );
 });
+
+test('runServiceCatalogAskAi falls back to Google AI Studio API key when OpenAI and Vertex Gemini both fail', async () => {
+  const calls = [];
+  const result = await runServiceCatalogAskAi({
+    serviceId: 'cleaning',
+    optionTitle: 'Deep Kitchen Clean',
+    priceLabel: 'From R280',
+    message: 'Do helpers bring supplies?',
+    openAiApiKey: 'test-key',
+    geminiProjectId: 'bakayise-uncedo-latest',
+    geminiApiKey: 'ai-studio-key',
+    geminiApiModel: 'gemini-3.5-flash-lite',
+    openAiFetchImpl: async () => {
+      calls.push('openai');
+      return { ok: false, status: 401, json: async () => ({ error: { message: 'Invalid API key' } }) };
+    },
+    geminiClient: {
+      models: {
+        generateContent: async () => {
+          calls.push('vertex');
+          const err = new Error('billing hold');
+          err.status = 403;
+          throw err;
+        },
+      },
+    },
+    geminiApiClientFactory: ({ apiKey }) => {
+      assert.equal(apiKey, 'ai-studio-key');
+      return {
+        models: {
+          generateContent: async ({ model }) => {
+            calls.push(`ai_studio:${model}`);
+            return { text: 'Yes, you can choose whether cleaning supplies are included when booking on WhatsApp.' };
+          },
+        },
+      };
+    },
+  });
+
+  assert.deepEqual(calls, ['openai', 'vertex', 'ai_studio:gemini-3.5-flash-lite']);
+  assert.equal(result.provider, 'gemini_ai_studio');
+  assert.equal(result.fallbackReason, 'openai_http_401:gemini_vertex_http_403');
+  assert.match(result.reply, /cleaning supplies/i);
+});

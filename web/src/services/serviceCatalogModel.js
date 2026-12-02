@@ -2,6 +2,26 @@ export const WHATSAPP_BOOK_PHONE = '27605239926';
 export const LIKED_SERVICES_STORAGE_KEY = 'uncedo_web_liked_service_options_v1';
 export const SERVICE_NOTES_STORAGE_KEY = 'uncedo_web_service_notes_v1';
 export const SERVICE_AI_CHATS_STORAGE_KEY = 'uncedo_web_service_ai_chats_v1';
+export const DEVICE_ML_PROFILE_STORAGE_KEY = 'uncedo_web_device_ml_profile_v1';
+
+export function normalizeItemStats(rawStats = null) {
+  const source = rawStats && typeof rawStats === 'object' ? rawStats : {};
+  return {
+    likes: Math.max(0, Math.round(Number(source.likes ?? source.likesCount ?? 0) || 0)),
+    shares: Math.max(0, Math.round(Number(source.shares ?? source.sharesCount ?? 0) || 0)),
+    asks: Math.max(0, Math.round(Number(source.asks ?? source.asksCount ?? 0) || 0)),
+    bookings: Math.max(0, Math.round(Number(source.bookings ?? source.bookingsCount ?? 0) || 0)),
+  };
+}
+
+export function formatCompactStatCount(value = 0) {
+  const num = Math.max(0, Math.round(Number(value) || 0));
+  if (num < 1000) return String(num);
+  if (num < 1000000) {
+    return `${(num / 1000).toFixed(num >= 10000 ? 0 : 1).replace(/\.0$/, '')}K`;
+  }
+  return `${(num / 1000000).toFixed(1).replace(/\.0$/, '')}M`;
+}
 
 function formatAnsweredQuestionsSummary(item = null) {
   const answers = Array.isArray(item?.answeredQuestions) ? item.answeredQuestions : [];
@@ -243,6 +263,7 @@ export function extractPicturedServiceOptions(catalogEntries = []) {
         travelFee,
         priceLabel,
         imageUrl,
+        stats: normalizeItemStats(option.stats),
         whatsappUrl: buildWhatsAppOptionBookingUrl({
           title: feedTitle,
           parentServiceLabel,

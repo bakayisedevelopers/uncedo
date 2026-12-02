@@ -104,7 +104,7 @@ function safeProviderFailures(errors = []) {
   return (Array.isArray(errors) ? errors : [])
     .map((error) => safeProviderFailure(error))
     .filter(Boolean)
-    .slice(0, 2);
+    .slice(0, 3);
 }
 
 function attachProviderFailures(error, errors = []) {

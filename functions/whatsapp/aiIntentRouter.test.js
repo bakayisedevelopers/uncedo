@@ -460,3 +460,75 @@ test('buildPrompt includes >20 approved tools without truncation and includes cu
   assert.match(prompt, /"allowedToolNames":\[.*"confirmCashPaymentReceipt"\]/);
 });
 
+test('intent router falls back to Google AI Studio API key as 3rd fallback when OpenAI and Vertex Gemini both fail', async () => {
+  const calls = [];
+  const router = createWhatsAppIntentRouter({
+    openAiApiKey: 'openai-test-key',
+    geminiProjectId: 'test-project-123',
+    geminiApiKey: 'ai-studio-test-key',
+    geminiApiModel: 'gemini-3.5-flash-lite',
+    openAiFetchImpl: async () => {
+      calls.push('openai');
+      return { ok: false, status: 401, json: async () => ({ error: { code: 'invalid_api_key' } }) };
+    },
+    geminiClientFactory: () => ({
+      models: {
+        generateContent: async () => {
+          calls.push('vertex');
+          const err = new Error('billing disabled');
+          err.status = 403;
+          throw err;
+        },
+      },
+    }),
+    geminiApiClientFactory: ({ apiKey }) => {
+      assert.equal(apiKey, 'ai-studio-test-key');
+      return {
+        models: {
+          generateContent: async ({ model }) => {
+            calls.push(`ai_studio:${model}`);
+            return {
+              text: JSON.stringify({
+                intent: 'greeting',
+                serviceId: '',
+                confidence: 0.99,
+                extractedAnswersJson: '{}',
+                toolName: '',
+                toolArgumentsJson: '{}',
+                assistantResponse: 'Hi there! How can I help you today?',
+              }),
+            };
+          },
+        },
+      };
+    },
+  });
+
+  const result = await router.classify({ message: { text: 'Hi' }, services: [] });
+  assert.deepEqual(calls, ['openai', 'vertex', 'ai_studio:gemini-3.5-flash-lite']);
+  assert.equal(result.provider, 'gemini_ai_studio');
+  assert.equal(result.model, 'gemini-3.5-flash-lite');
+  assert.equal(result.fallbackReason, 'openai_http_401:gemini_vertex_billing_disabled');
+  assert.equal(result.intent, 'greeting');
+});
+
+test('intent router records all 3 provider failures when OpenAI, Vertex, and Google AI Studio all fail', async () => {
+  const router = createWhatsAppIntentRouter({
+    openAiApiKey: 'openai-test-key',
+    geminiProjectId: 'test-project-123',
+    geminiApiKey: 'ai-studio-test-key',
+    openAiFetchImpl: async () => ({ ok: false, status: 401, json: async () => ({ error: { code: 'invalid_api_key' } }) }),
+    geminiClientFactory: () => ({ models: { generateContent: async () => { const e = new Error('forbidden'); e.status = 403; throw e; } } }),
+    geminiApiClientFactory: () => ({ models: { generateContent: async () => { const e = new Error('rate limit'); e.status = 429; throw e; } } }),
+  });
+
+  await assert.rejects(router.classify({ message: { text: 'Hi' }, services: [] }), (error) => {
+    assert.equal(error.code, 'ai_providers_failed:openai_http_401:gemini_vertex_http_403:gemini_api_key_http_429');
+    assert.equal(error.providerFailures.length, 3);
+    assert.equal(error.providerFailures[0].provider, 'openai');
+    assert.equal(error.providerFailures[1].httpStatus, 403);
+    assert.equal(error.providerFailures[2].httpStatus, 429);
+    return true;
+  });
+});
+

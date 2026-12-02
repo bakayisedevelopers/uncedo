@@ -293,4 +293,42 @@ test('generateAdminOptionImage attaches full upstream Service Option & parent de
   assert.match(promptText, /IMAGE 4 is the official pure-white "uncedo helpers" logo reference/i);
 });
 
+test('generateAdminOptionImage falls back to Google AI Studio API key when Vertex fails', async () => {
+  const calls = [];
+  const result = await generateAdminOptionImage({
+    targetType: 'service_image',
+    serviceContext: { label: 'Home Cleaning', categoryName: 'Cleaning' },
+    serviceImageContext: { imageNumber: 1 },
+    geminiProjectId: 'test-project-123',
+    geminiApiKey: 'ai-studio-key',
+    geminiApiImageModel: DEFAULT_IMAGE_MODEL,
+    clientFactory: () => ({
+      models: {
+        generateContent: async () => {
+          calls.push('vertex');
+          const err = new Error('billing hold');
+          err.status = 403;
+          throw err;
+        },
+      },
+    }),
+    apiKeyClientFactory: ({ apiKey }) => {
+      assert.equal(apiKey, 'ai-studio-key');
+      return {
+        models: {
+          generateContent: async () => {
+            calls.push('ai_studio');
+            return {
+              candidates: [{ content: { parts: [{ inlineData: { mimeType: 'image/png', data: 'RkFMTEJBQ0s=' } }] } }],
+            };
+          },
+        },
+      };
+    },
+  });
+
+  assert.deepEqual(calls, ['vertex', 'ai_studio']);
+  assert.equal(result.imageDataUrl, 'data:image/png;base64,RkFMTEJBQ0s=');
+});
+
 

@@ -81,7 +81,17 @@ export default function AuthPage({ mode = 'login' }) {
     finishWhatsAppLink().catch(() => null);
   }, [signupLinkLoaded, user?.uid, signupLink?.token, linking]);
 
-  if (!initializing && user && signupLinkLoaded && !signupLink?.token) return <Navigate to="/account" replace />;
+  const rawFrom = typeof location.state?.from === 'string' ? location.state.from.trim() : '';
+  const returnDestination = (
+    rawFrom.startsWith('/')
+    && !rawFrom.startsWith('//')
+    && !rawFrom.startsWith('/sign-in')
+    && !rawFrom.startsWith('/sign-up')
+  )
+    ? rawFrom
+    : '/account';
+
+  if (!initializing && user && signupLinkLoaded && !signupLink?.token) return <Navigate to={returnDestination} replace />;
 
   async function run(action) {
     setBusy(true);
@@ -93,7 +103,7 @@ export default function AuthPage({ mode = 'login' }) {
       if (signupLink?.token) {
         await finishWhatsAppLink();
       } else {
-        navigate('/account', { replace: true });
+        navigate(returnDestination, { replace: true });
       }
     } catch (nextError) {
       const message = nextError?.message || 'Unable to continue. Please try again.';

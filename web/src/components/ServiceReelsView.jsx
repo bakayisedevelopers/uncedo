@@ -4,24 +4,32 @@ import {
   ChevronUp,
   Heart,
   Loader2,
+  LogIn,
   MessageCircle,
   MoreHorizontal,
   RotateCcw,
   Search,
   Send,
   Share2,
+  User,
   X,
 } from 'lucide-react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
+import { useAuth } from '../context/AuthContext';
 import UncedoLogo from './UncedoLogo';
 import WhatsAppIcon from './WhatsAppIcon';
 import {
   askServiceOptionAi,
+  buildOptionStatKey,
   buildShareServiceUrl,
   buildWhatsAppQuestionUrl,
   createFeedBookingLock,
   filterBrowseServiceOptions,
+  formatCompactStatCount,
   loadServiceAiChats,
+  normalizeItemStats,
+  recordDeviceMlEvent,
+  reportReelEngagement,
   saveServiceAiChats,
 } from '../services/serviceCatalogWebService';
 
@@ -60,6 +68,17 @@ export default function ServiceReelsView({
     return found >= 0 ? found : 0;
   }, [initialItemId, items]);
 
+  const location = useLocation();
+  const { user, initializing: authInitializing } = useAuth();
+  const displayFirstName = useMemo(() => {
+    const raw = String(user?.profile?.fullName || user?.profile?.displayName || user?.firebaseUser?.displayName || '').trim();
+    return raw ? raw.split(/\s+/)[0] : 'Account';
+  }, [user]);
+  const loginState = useMemo(
+    () => ({ from: `${location.pathname || '/'}${location.search || ''}` }),
+    [location.pathname, location.search],
+  );
+
   const [snappedIndex, setSnappedIndex] = useState(initialIndex);
   const [expandedIds, setExpandedIds] = useState(() => new Set());
   const [copiedId, setCopiedId] = useState('');
@@ -74,6 +93,10 @@ export default function ServiceReelsView({
   const [searchDraft, setSearchDraft] = useState(activeSearchQuery);
   const [lockingBookingId, setLockingBookingId] = useState('');
   const [bookingNotice, setBookingNotice] = useState('');
+  const [statsOverridesByKey, setStatsOverridesByKey] = useState({});
+  const statsRequestSeqRef = useRef({});
+  const statsPendingCountRef = useRef({});
+  const slideViewStartRef = useRef({ item: null, startedAtMs: 0 });
 
   const effectiveStatusBanner = statusBanner || bookingNotice;
   const handleDismissBanner = useCallback(() => {
@@ -82,6 +105,63 @@ export default function ServiceReelsView({
   }, [onDismissStatusBanner]);
 
   const currentItem = items[snappedIndex] || items[0] || null;
+  const currentStatKey = currentItem
+    ? buildOptionStatKey(currentItem.serviceId, currentItem.optionId || 'default')
+    : '';
+  const currentItemStatsJson = currentItem ? JSON.stringify(normalizeItemStats(currentItem.stats)) : '';
+
+  useEffect(() => {
+    if (!currentStatKey || statsPendingCountRef.current[currentStatKey] > 0) return;
+    setStatsOverridesByKey((prev) => {
+      if (!prev[currentStatKey]) return prev;
+      const next = { ...prev };
+      delete next[currentStatKey];
+      return next;
+    });
+  }, [currentItemStatsJson, currentStatKey]);
+
+  const currentStats = useMemo(() => {
+    if (!currentItem) return normalizeItemStats(null);
+    return (currentStatKey && statsOverridesByKey[currentStatKey]) || normalizeItemStats(currentItem.stats);
+  }, [currentItem, currentStatKey, statsOverridesByKey]);
+
+  const applyStatDelta = useCallback((item, field, delta) => {
+    if (!item?.serviceId || !field || !delta) return '';
+    const statKey = buildOptionStatKey(item.serviceId, item.optionId || 'default');
+    if (!statKey) return '';
+    setStatsOverridesByKey((prev) => {
+      const base = prev[statKey] || normalizeItemStats(item.stats);
+      return {
+        ...prev,
+        [statKey]: {
+          ...base,
+          [field]: Math.max(0, Number(base[field] || 0) + delta),
+        },
+      };
+    });
+    return statKey;
+  }, []);
+
+  const syncEngagementToServer = useCallback((item, action) => {
+    if (!item?.serviceId) return;
+    const statKey = buildOptionStatKey(item.serviceId, item.optionId || 'default');
+    if (!statKey) return;
+    const seq = (statsRequestSeqRef.current[statKey] || 0) + 1;
+    statsRequestSeqRef.current[statKey] = seq;
+    statsPendingCountRef.current[statKey] = (statsPendingCountRef.current[statKey] || 0) + 1;
+    reportReelEngagement({ item, action })
+      .then((res) => {
+        if (!res?.stats || statsRequestSeqRef.current[statKey] !== seq) return;
+        setStatsOverridesByKey((prev) => ({
+          ...prev,
+          [statKey]: res.stats,
+        }));
+      })
+      .catch(() => {})
+      .finally(() => {
+        statsPendingCountRef.current[statKey] = Math.max(0, (statsPendingCountRef.current[statKey] || 1) - 1);
+      });
+  }, []);
 
   const markImageLoaded = useCallback((id) => {
     if (!id || loadedIdsRef.current.has(id)) return;
@@ -150,7 +230,49 @@ export default function ServiceReelsView({
     if (currentItem?.id) {
       onActiveItemChange?.(currentItem);
     }
+
+    const nowMs = Date.now();
+    const prev = slideViewStartRef.current;
+    if (prev.item && prev.startedAtMs > 0 && prev.item.id !== currentItem?.id) {
+      const dwellMs = nowMs - prev.startedAtMs;
+      if (dwellMs >= 400) {
+        recordDeviceMlEvent({
+          type: 'dwell',
+          serviceId: prev.item.serviceId,
+          optionId: prev.item.optionId,
+          categoryId: prev.item.categoryId,
+          title: prev.item.title,
+          categoryName: prev.item.categoryName,
+          priceValue: prev.item.priceValue,
+          dwellMs,
+          timestampMs: nowMs,
+        });
+      }
+    }
+    slideViewStartRef.current = {
+      item: currentItem || null,
+      startedAtMs: currentItem ? nowMs : 0,
+    };
   }, [currentItem, onActiveItemChange]);
+
+  useEffect(() => () => {
+    const prev = slideViewStartRef.current;
+    if (prev.item && prev.startedAtMs > 0) {
+      const dwellMs = Date.now() - prev.startedAtMs;
+      if (dwellMs >= 400) {
+        recordDeviceMlEvent({
+          type: 'dwell',
+          serviceId: prev.item.serviceId,
+          optionId: prev.item.optionId,
+          categoryId: prev.item.categoryId,
+          title: prev.item.title,
+          categoryName: prev.item.categoryName,
+          priceValue: prev.item.priceValue,
+          dwellMs,
+        });
+      }
+    }
+  }, []);
 
   const scrollToSlide = useCallback(
     (nextIndex) => {
@@ -233,6 +355,25 @@ export default function ServiceReelsView({
     }
   };
 
+  const handleLikeAction = useCallback((item, event) => {
+    event?.stopPropagation?.();
+    if (!item?.id) return;
+    const wasLiked = likedIds.has(item.id);
+    const action = wasLiked ? 'unlike' : 'like';
+    onToggleLike?.(item.id, event);
+    applyStatDelta(item, 'likes', wasLiked ? -1 : 1);
+    recordDeviceMlEvent({
+      type: action,
+      serviceId: item.serviceId,
+      optionId: item.optionId,
+      categoryId: item.categoryId,
+      title: item.title,
+      categoryName: item.categoryName,
+      priceValue: item.priceValue,
+    });
+    syncEngagementToServer(item, action);
+  }, [applyStatDelta, likedIds, onToggleLike, syncEngagementToServer]);
+
   const handleShare = async (item, event) => {
     event?.stopPropagation?.();
     if (!item) return;
@@ -242,9 +383,24 @@ export default function ServiceReelsView({
     const shareTitle = `${item.title} · ${item.priceLabel}`;
     const shareText = `Check out ${item.title} (${item.priceLabel}) on Uncedo`;
 
+    const recordConfirmedShare = () => {
+      applyStatDelta(item, 'shares', 1);
+      recordDeviceMlEvent({
+        type: 'share',
+        serviceId: item.serviceId,
+        optionId: item.optionId,
+        categoryId: item.categoryId,
+        title: item.title,
+        categoryName: item.categoryName,
+        priceValue: item.priceValue,
+      });
+      syncEngagementToServer(item, 'share');
+    };
+
     if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
       try {
         await navigator.share({ title: shareTitle, text: shareText, url: shareUrl });
+        recordConfirmedShare();
         return;
       } catch (err) {
         if (err?.name === 'AbortError') return;
@@ -254,6 +410,7 @@ export default function ServiceReelsView({
     try {
       await navigator.clipboard?.writeText?.(shareUrl);
       setCopiedId(item.id);
+      recordConfirmedShare();
       window.setTimeout(() => {
         setCopiedId((curr) => (curr === item.id ? '' : curr));
       }, 2000);
@@ -279,7 +436,7 @@ export default function ServiceReelsView({
   const handleDoubleTapImage = (item) => {
     if (!item) return;
     if (!likedIds.has(item.id)) {
-      onToggleLike?.(item.id);
+      handleLikeAction(item);
     }
     setPulseHeartId(item.id);
     window.setTimeout(() => {
@@ -294,6 +451,15 @@ export default function ServiceReelsView({
     const itemId = item.id || 'booking';
     setLockingBookingId(itemId);
     setBookingNotice('');
+    recordDeviceMlEvent({
+      type: 'book_click',
+      serviceId: item.serviceId,
+      optionId: item.optionId,
+      categoryId: item.categoryId,
+      title: item.title,
+      categoryName: item.categoryName,
+      priceValue: item.priceValue,
+    });
     try {
       const result = await createFeedBookingLock(item);
       if (result?.unavailable) {
@@ -305,6 +471,10 @@ export default function ServiceReelsView({
           setBookingNotice(message);
         }
         return;
+      }
+
+      if (!result?.locked) {
+        syncEngagementToServer(item, 'book_click');
       }
 
       const expiresAtMs = Number(item.quoteExpiresAtMs || 0);
@@ -322,7 +492,7 @@ export default function ServiceReelsView({
     } finally {
       setLockingBookingId((curr) => (curr === itemId ? '' : curr));
     }
-  }, [lockingBookingId, onServiceUnavailable]);
+  }, [lockingBookingId, onServiceUnavailable, syncEngagementToServer]);
 
   const sendAskQuestion = useCallback(async (questionText, { appendUserTurn = true } = {}) => {
     const target = commentsItem;
@@ -370,12 +540,47 @@ export default function ServiceReelsView({
     });
     setChatSendingServiceId(targetKey);
 
+    const statKey = buildOptionStatKey(target.serviceId, target.optionId || 'default');
+    if (statKey) {
+      statsPendingCountRef.current[statKey] = (statsPendingCountRef.current[statKey] || 0) + 1;
+    }
+
+    const statKey = buildOptionStatKey(target.serviceId, target.optionId || 'default');
+    if (statKey) {
+      statsPendingCountRef.current[statKey] = (statsPendingCountRef.current[statKey] || 0) + 1;
+    }
+
     try {
+      applyStatDelta(target, 'asks', 1);
+      recordDeviceMlEvent({
+        type: 'ask',
+        serviceId: target.serviceId,
+        optionId: target.optionId,
+        categoryId: target.categoryId,
+        title: target.title,
+        categoryName: target.categoryName,
+        priceValue: target.priceValue,
+        message: trimmed,
+      });
       const response = await askServiceOptionAi({
         item: target,
         message: trimmed,
         history: historyForApi,
       });
+
+      if (statKey && response?.stats) {
+        setStatsOverridesByKey((prev) => ({
+          ...prev,
+          [statKey]: normalizeItemStats(response.stats),
+        }));
+      }
+
+      if (statKey && response?.stats) {
+        setStatsOverridesByKey((prev) => ({
+          ...prev,
+          [statKey]: normalizeItemStats(response.stats),
+        }));
+      }
 
       const assistantTurn = {
         id: `msg_${Date.now()}_a`,
@@ -397,6 +602,7 @@ export default function ServiceReelsView({
         return next;
       });
     } catch (error) {
+      applyStatDelta(target, 'asks', -1);
       setChatErrorByServiceId((prev) => ({
         ...prev,
         [targetKey]: {
@@ -405,9 +611,12 @@ export default function ServiceReelsView({
         },
       }));
     } finally {
+      if (statKey) {
+        statsPendingCountRef.current[statKey] = Math.max(0, (statsPendingCountRef.current[statKey] || 1) - 1);
+      }
       setChatSendingServiceId((curr) => (curr === targetKey ? '' : curr));
     }
-  }, [chatSendingServiceId, chatsByService, commentsItem]);
+  }, [applyStatDelta, chatSendingServiceId, chatsByService, commentsItem]);
 
   const handleAskSubmit = (event) => {
     event.preventDefault();
@@ -464,9 +673,10 @@ export default function ServiceReelsView({
   const isLiked = currentItem ? likedIds.has(currentItem.id) : false;
   const isExpanded = currentItem ? expandedIds.has(currentItem.id) : false;
   const isCopied = currentItem ? copiedId === currentItem.id : false;
-  const chatCount = currentItem && Array.isArray(chatsByService[currentItem.id])
-    ? chatsByService[currentItem.id].length
-    : 0;
+  const likesCountText = formatCompactStatCount(currentStats.likes);
+  const sharesCountText = formatCompactStatCount(currentStats.shares);
+  const asksCountText = formatCompactStatCount(currentStats.asks);
+  const bookingsCountText = formatCompactStatCount(currentStats.bookings);
   const showParentName =
     currentItem?.parentServiceLabel
     && currentItem.parentServiceLabel.toLowerCase() !== currentItem.title.toLowerCase();
@@ -570,6 +780,27 @@ export default function ServiceReelsView({
 
             {mode === 'page' ? (
               <>
+                {!authInitializing && (
+                  user ? (
+                    <Link
+                      to="/account"
+                      aria-label="Customer account"
+                      className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border border-emerald-400/35 bg-emerald-500/20 px-3 text-xs font-bold text-emerald-100 shadow-sm backdrop-blur-md transition-colors hover:bg-emerald-500/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+                    >
+                      <User className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span className="max-w-[72px] truncate">{displayFirstName}</span>
+                    </Link>
+                  ) : (
+                    <Link
+                      to="/sign-in"
+                      state={loginState}
+                      className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border border-white/25 bg-black/40 px-3 text-xs font-bold text-white shadow-sm backdrop-blur-md transition-colors hover:border-emerald-400/60 hover:bg-black/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+                    >
+                      <LogIn className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span>Log in</span>
+                    </Link>
+                  )
+                )}
                 <button
                   type="button"
                   onClick={() => onRefreshFeed?.(currentItem?.id)}
@@ -631,10 +862,10 @@ export default function ServiceReelsView({
             {/* 1. Like */}
             <button
               type="button"
-              onClick={(event) => onToggleLike?.(currentItem.id, event)}
+              onClick={(event) => handleLikeAction(currentItem, event)}
               aria-pressed={isLiked}
-              aria-label={isLiked ? `Unlike ${currentItem.title}` : `Like ${currentItem.title}`}
-              className="group flex min-h-[44px] min-w-[44px] flex-col items-center justify-center gap-1 text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+              aria-label={isLiked ? `Unlike ${currentItem.title} (${likesCountText} likes)` : `Like ${currentItem.title} (${likesCountText} likes)`}
+              className="group flex min-h-[44px] min-w-[44px] flex-col items-center justify-center gap-0.5 text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
             >
               <Heart
                 className={`h-7 w-7 drop-shadow-[0_2px_6px_rgba(0,0,0,0.75)] transition-transform duration-150 group-hover:scale-110 group-active:scale-90 ${
@@ -642,7 +873,10 @@ export default function ServiceReelsView({
                 }`}
                 aria-hidden="true"
               />
-              <span className="text-[11px] font-semibold tracking-tight text-white drop-shadow">
+              <span className="text-[11px] font-bold tabular-nums leading-none tracking-tight text-white drop-shadow">
+                {likesCountText}
+              </span>
+              <span className="text-[10px] font-medium leading-none tracking-tight text-white/85 drop-shadow">
                 {isLiked ? 'Liked' : 'Like'}
               </span>
             </button>
@@ -651,14 +885,17 @@ export default function ServiceReelsView({
             <button
               type="button"
               onClick={(event) => handleShare(currentItem, event)}
-              aria-label={`Share ${currentItem.title}`}
-              className="group flex min-h-[44px] min-w-[44px] flex-col items-center justify-center gap-1 text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+              aria-label={`Share ${currentItem.title} (${sharesCountText} shares)`}
+              className="group flex min-h-[44px] min-w-[44px] flex-col items-center justify-center gap-0.5 text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
             >
               <Share2
                 className="h-6 w-6 text-white drop-shadow-[0_2px_6px_rgba(0,0,0,0.75)] transition-transform duration-150 group-hover:scale-110 group-active:scale-90"
                 aria-hidden="true"
               />
-              <span className="text-[11px] font-semibold tracking-tight text-white drop-shadow">
+              <span className="text-[11px] font-bold tabular-nums leading-none tracking-tight text-white drop-shadow">
+                {sharesCountText}
+              </span>
+              <span className="text-[10px] font-medium leading-none tracking-tight text-white/85 drop-shadow">
                 {isCopied ? 'Copied' : 'Share'}
               </span>
             </button>
@@ -671,15 +908,18 @@ export default function ServiceReelsView({
                 setCommentsItem(currentItem);
                 setDraftQuestion('');
               }}
-              aria-label={`Ask about ${currentItem.title}`}
-              className="group flex min-h-[44px] min-w-[44px] flex-col items-center justify-center gap-1 text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+              aria-label={`Ask about ${currentItem.title} (${asksCountText} asks)`}
+              className="group flex min-h-[44px] min-w-[44px] flex-col items-center justify-center gap-0.5 text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
             >
               <MessageCircle
                 className="h-6 w-6 text-white drop-shadow-[0_2px_6px_rgba(0,0,0,0.75)] transition-transform duration-150 group-hover:scale-110 group-active:scale-90"
                 aria-hidden="true"
               />
-              <span className="text-[11px] font-semibold tabular-nums tracking-tight text-white drop-shadow">
-                {chatCount > 0 ? `Ask (${chatCount})` : 'Ask'}
+              <span className="text-[11px] font-bold tabular-nums leading-none tracking-tight text-white drop-shadow">
+                {asksCountText}
+              </span>
+              <span className="text-[10px] font-medium leading-none tracking-tight text-white/85 drop-shadow">
+                Ask
               </span>
             </button>
 
@@ -772,6 +1012,8 @@ export default function ServiceReelsView({
                   <>
                     <WhatsAppIcon className="h-4 w-4 shrink-0" />
                     <span>Book on WhatsApp</span>
+                    <span aria-hidden="true" className="text-emerald-200/75">·</span>
+                    <span className="tabular-nums text-emerald-100">{bookingsCountText}</span>
                   </>
                 )}
               </button>
@@ -878,7 +1120,7 @@ export default function ServiceReelsView({
               </div>
             )}
 
-            <div className="flex shrink-0 items-center gap-5">
+            <div className="flex shrink-0 items-center gap-4">
               {mode === 'page' ? (
                 <>
                   <nav aria-label="Desktop navigation" className="flex items-center gap-5 text-sm font-medium text-zinc-300">
@@ -901,6 +1143,26 @@ export default function ServiceReelsView({
                     <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>Refresh</span>
                   </button>
+                  {!authInitializing && (
+                    user ? (
+                      <Link
+                        to="/account"
+                        className="inline-flex h-10 shrink-0 items-center gap-2 rounded-xl border border-emerald-400/35 bg-emerald-500/15 px-3.5 text-xs font-bold text-emerald-200 transition-colors hover:bg-emerald-500/25 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+                      >
+                        <User className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span className="max-w-[110px] truncate">{displayFirstName}</span>
+                      </Link>
+                    ) : (
+                      <Link
+                        to="/sign-in"
+                        state={loginState}
+                        className="inline-flex h-10 shrink-0 items-center gap-2 rounded-xl border border-emerald-400/40 bg-emerald-500/15 px-4 text-xs font-bold text-emerald-200 transition-colors hover:border-emerald-400/70 hover:bg-emerald-500/25 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+                      >
+                        <LogIn className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span>Log in</span>
+                      </Link>
+                    )
+                  )}
                 </>
               ) : (
                 <button
@@ -1062,25 +1324,27 @@ export default function ServiceReelsView({
                 <div className="grid grid-cols-3 gap-2">
                   <button
                     type="button"
-                    onClick={(event) => onToggleLike?.(currentItem.id, event)}
+                    onClick={(event) => handleLikeAction(currentItem, event)}
                     aria-pressed={isLiked}
-                    className={`inline-flex h-11 items-center justify-center gap-1.5 rounded-xl border text-xs font-semibold transition-colors ${
+                    aria-label={isLiked ? `Unlike ${currentItem.title} (${likesCountText} likes)` : `Like ${currentItem.title} (${likesCountText} likes)`}
+                    className={`inline-flex h-11 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border px-2 text-xs font-semibold transition-colors ${
                       isLiked
                         ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
                         : 'border-white/10 bg-white/5 text-zinc-200 hover:bg-white/10 hover:text-white'
                     }`}
                   >
-                    <Heart className={`h-4 w-4 ${isLiked ? 'fill-emerald-400 text-emerald-400' : ''}`} aria-hidden="true" />
-                    <span>{isLiked ? 'Liked' : 'Like'}</span>
+                    <Heart className={`h-4 w-4 shrink-0 ${isLiked ? 'fill-emerald-400 text-emerald-400' : ''}`} aria-hidden="true" />
+                    <span className="tabular-nums">{isLiked ? 'Liked' : 'Like'} · {likesCountText}</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={(event) => handleShare(currentItem, event)}
-                    className="inline-flex h-11 items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-white/5 text-xs font-semibold text-zinc-200 transition-colors hover:bg-white/10 hover:text-white"
+                    aria-label={`Share ${currentItem.title} (${sharesCountText} shares)`}
+                    className="inline-flex h-11 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-white/10 bg-white/5 px-2 text-xs font-semibold text-zinc-200 transition-colors hover:bg-white/10 hover:text-white"
                   >
-                    <Share2 className="h-4 w-4" aria-hidden="true" />
-                    <span>{isCopied ? 'Copied' : 'Share'}</span>
+                    <Share2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span className="tabular-nums">{isCopied ? 'Copied' : 'Share'} · {sharesCountText}</span>
                   </button>
 
                   <button
@@ -1090,10 +1354,11 @@ export default function ServiceReelsView({
                       setCommentsItem(currentItem);
                       setDraftQuestion('');
                     }}
-                    className="inline-flex h-11 items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-white/5 text-xs font-semibold text-zinc-200 transition-colors hover:bg-white/10 hover:text-white"
+                    aria-label={`Ask about ${currentItem.title} (${asksCountText} asks)`}
+                    className="inline-flex h-11 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-white/10 bg-white/5 px-2 text-xs font-semibold text-zinc-200 transition-colors hover:bg-white/10 hover:text-white"
                   >
-                    <MessageCircle className="h-4 w-4" aria-hidden="true" />
-                    <span className="tabular-nums">{chatCount > 0 ? `Ask (${chatCount})` : 'Ask'}</span>
+                    <MessageCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span className="tabular-nums">Ask · {asksCountText}</span>
                   </button>
                 </div>
 
@@ -1101,6 +1366,7 @@ export default function ServiceReelsView({
                   type="button"
                   disabled={lockingBookingId === currentItem.id}
                   onClick={(event) => handleBookOnWhatsApp(currentItem, event)}
+                  aria-label={`Book ${currentItem.title} on WhatsApp (${bookingsCountText} bookings)`}
                   className="inline-flex min-h-[50px] w-full items-center justify-center gap-2 whitespace-nowrap rounded-2xl bg-brand-dark px-5 py-3 text-sm font-bold text-white shadow-lg transition-colors hover:bg-emerald-600 disabled:cursor-wait disabled:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
                 >
                   {lockingBookingId === currentItem.id ? (
@@ -1112,6 +1378,8 @@ export default function ServiceReelsView({
                     <>
                       <WhatsAppIcon className="h-4 w-4 shrink-0" />
                       <span>Book on WhatsApp</span>
+                      <span aria-hidden="true" className="text-emerald-200/75">·</span>
+                      <span className="tabular-nums text-emerald-100">{bookingsCountText}</span>
                     </>
                   )}
                 </button>

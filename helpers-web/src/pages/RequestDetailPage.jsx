@@ -137,7 +137,7 @@ export function RequestDetailPage({ requestId, onNavigate }) {
     setActionError('');
     setActionNotice('');
     try {
-      await updateHelperServiceRequestApi({
+      const responsePayload = await updateHelperServiceRequestApi({
         requestId,
         action: 'transition',
         status: nextStatus,
@@ -145,7 +145,12 @@ export function RequestDetailPage({ requestId, onNavigate }) {
       });
       if (nextStatus === 'arrived') {
         setArrivalPin('');
-        setActionNotice('Arrival marked. A 6-digit PIN has been sent to the customer via WhatsApp.');
+        const testerPin = String(responsePayload?.testerArrivalPin || '').trim();
+        setActionNotice(
+          testerPin
+            ? `Arrival marked. Tester Mode Arrival PIN: ${testerPin} (also sent to your linked WhatsApp).`
+            : 'Arrival marked. A 6-digit PIN has been sent to the customer via WhatsApp.',
+        );
       } else if (nextStatus === 'work_started') {
         setArrivalPin('');
         setActionNotice('Arrival PIN verified — job is now in progress.');

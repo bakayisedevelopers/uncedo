@@ -4,14 +4,22 @@ import { useSearchParams } from 'react-router-dom';
 import MainLayout from '../layouts/MainLayout';
 import ServiceReelsModal from '../components/ServiceReelsModal';
 import WhatsAppIcon from '../components/WhatsAppIcon';
+import { useAuth } from '../context/AuthContext';
 import {
   buildCatalogCategories,
   fetchLiveServiceFeed,
+  fetchUserLikedServiceOptionIds,
   filterBrowseServiceOptions,
   findMatchingServiceOptionId,
   loadLikedServiceOptionIds,
+  mergeItemsWithStatsMap,
+  mergeLikedServiceOptionIdSets,
+  recordDeviceMlEvent,
+  reportReelEngagement,
   saveLikedServiceOptionIds,
+  saveUserLikedServiceOptionIds,
   subscribeToPicturedServiceOptions,
+  subscribeToServiceOptionStats,
 } from '../services/serviceCatalogWebService';
 import { UNCEDO_WHATSAPP_BOOK_URL } from '../components/Navbar';
 
@@ -27,8 +35,11 @@ const SKELETON_ASPECTS = [
 ];
 
 export default function BrowseServicesPage() {
+  const { user } = useAuth();
+  const signedInUid = String(user?.firebaseUser?.uid || '').trim();
   const [searchParams, setSearchParams] = useSearchParams();
   const [options, setOptions] = useState([]);
+  const [liveStatsMap, setLiveStatsMap] = useState(() => new Map());
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
@@ -103,29 +114,58 @@ export default function BrowseServicesPage() {
       },
     );
 
+    const unsubscribeStats = subscribeToServiceOptionStats(
+      (statsMap) => {
+        if (!active) return;
+        setLiveStatsMap(statsMap);
+      },
+      () => {},
+    );
+
     return () => {
       active = false;
       unsubscribe?.();
+      unsubscribeStats?.();
     };
   }, []);
+
+  useEffect(() => {
+    if (!signedInUid) return;
+    let active = true;
+    fetchUserLikedServiceOptionIds(signedInUid)
+      .then((remoteLikes) => {
+        if (!active) return;
+        setLikedIds((prev) => {
+          const merged = mergeLikedServiceOptionIdSets(prev, remoteLikes);
+          saveLikedServiceOptionIds(merged);
+          if (merged.size > remoteLikes.size) {
+            saveUserLikedServiceOptionIds(signedInUid, merged);
+          }
+          return merged;
+        });
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [signedInUid]);
 
   useEffect(() => () => {
     window.clearTimeout(statusTimerRef.current);
   }, []);
 
-  const validOptions = useMemo(
-    () =>
-      options.filter((item) => {
-        if (brokenImageIds.has(item.id)) return false;
-        const serviceKey = String(item?.serviceId || '').trim().toLowerCase();
-        if (serviceKey && blockedServiceIds.has(serviceKey)) return false;
-        if (publishedServiceIds instanceof Set && serviceKey && !publishedServiceIds.has(serviceKey)) {
-          return false;
-        }
-        return true;
-      }),
-    [blockedServiceIds, brokenImageIds, options, publishedServiceIds],
-  );
+  const validOptions = useMemo(() => {
+    const filtered = options.filter((item) => {
+      if (brokenImageIds.has(item.id)) return false;
+      const serviceKey = String(item?.serviceId || '').trim().toLowerCase();
+      if (serviceKey && blockedServiceIds.has(serviceKey)) return false;
+      if (publishedServiceIds instanceof Set && serviceKey && !publishedServiceIds.has(serviceKey)) {
+        return false;
+      }
+      return true;
+    });
+    return mergeItemsWithStatsMap(filtered, liveStatsMap);
+  }, [blockedServiceIds, brokenImageIds, liveStatsMap, options, publishedServiceIds]);
 
   // Open shared ?service=<id> deep link automatically once options load
   useEffect(() => {
@@ -199,8 +239,10 @@ export default function BrowseServicesPage() {
     [searchParams, syncServiceParam],
   );
 
-  const toggleLike = (id, event) => {
+  const toggleLike = useCallback((id, event, { reportRemote = false } = {}) => {
     event?.stopPropagation?.();
+    const wasLiked = likedIds.has(id);
+    const action = wasLiked ? 'unlike' : 'like';
     setLikedIds((prev) => {
       const next = new Set(prev);
       if (next.has(id)) {
@@ -209,9 +251,27 @@ export default function BrowseServicesPage() {
         next.add(id);
       }
       saveLikedServiceOptionIds(next);
+      if (signedInUid) {
+        saveUserLikedServiceOptionIds(signedInUid, next);
+      }
       return next;
     });
-  };
+    if (reportRemote) {
+      const targetItem = validOptions.find((entry) => entry.id === id);
+      if (targetItem) {
+        recordDeviceMlEvent({
+          type: action,
+          serviceId: targetItem.serviceId,
+          optionId: targetItem.optionId,
+          categoryId: targetItem.categoryId,
+          title: targetItem.title,
+          categoryName: targetItem.categoryName,
+          priceValue: targetItem.priceValue,
+        });
+        reportReelEngagement({ item: targetItem, action });
+      }
+    }
+  }, [likedIds, signedInUid, validOptions]);
 
   const handleImageError = (id) => {
     setBrokenImageIds((prev) => {
@@ -469,7 +529,7 @@ export default function BrowseServicesPage() {
 
                         <button
                           type="button"
-                          onClick={(event) => toggleLike(item.id, event)}
+                          onClick={(event) => toggleLike(item.id, event, { reportRemote: true })}
                           aria-pressed={isLiked}
                           aria-label={isLiked ? `Unlike ${item.title}` : `Like ${item.title}`}
                           className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full shadow-sm backdrop-blur-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white ${

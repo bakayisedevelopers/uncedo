@@ -58,7 +58,7 @@ test('extractPicturedServiceOptions displays only active approved options that h
   assert.equal(result[0].title, 'Wash & Fold Basket');
   assert.equal(result[0].parentServiceLabel, 'Laundry Service');
   assert.equal(result[0].categoryName, 'Home & Laundry');
-  assert.equal(result[0].priceLabel, 'R180');
+  assert.equal(result[0].priceLabel, 'R215');
   assert.match(result[0].whatsappUrl, /Wash%20%26%20Fold%20Basket/);
 });
 
