@@ -149,12 +149,13 @@ function formatWhatsAppBookingConfirmation({ service = {}, selectedOption = null
     `*Final quote: ${formattedAmount}*`,
     paymentLabel ? `*Payment method:* ${paymentLabel}` : '',
     'This amount comes from the current Uncedo pricing calculation.',
+    '*_PRICES CAN BE NEGOTIATED WITH THE HELPER ONCE THEY ARRIVE (you can adjust details or negotiate, subject to helper approval)._*',
     'Choose *Confirm* to submit this request or *Edit details* to make a change.',
   ].filter(Boolean);
 
   return {
     text: formatWhatsAppText(sections.join('\n\n')),
-    buttonBody: formatWhatsAppText(`*${displayService}*\n*Final quote: ${formattedAmount}*${paymentLabel ? `\n*Payment:* ${paymentLabel}` : ''}\nConfirm to submit or edit the details.`).slice(0, 1024),
+    buttonBody: formatWhatsAppText(`*${displayService}*\n*Final quote: ${formattedAmount}*${paymentLabel ? `\n*Payment:* ${paymentLabel}` : ''}\n\n*_PRICES CAN BE NEGOTIATED WITH THE HELPER ONCE THEY ARRIVE (subject to helper approval)._*\n\nConfirm to submit or edit the details.`).slice(0, 1024),
   };
 }
 
@@ -226,6 +227,7 @@ function formatWhatsAppSubmittedRequestConfirmation({
     '🎉 *Awesome — your service request is confirmed!*',
     `*Request summary*\n${summaryLines.join('\n')}`,
     detailLines.length ? `📋 *Your details:*\n${detailLines.join('\n')}` : '',
+    '*_PRICES CAN BE NEGOTIATED WITH THE HELPER ONCE THEY ARRIVE (you can adjust details or negotiate, subject to helper approval)._*',
     '🔍 We’re now reaching out to nearby verified helpers for you. Hang tight — we’ll message you right here as soon as a helper accepts! 🙌',
   ].filter(Boolean);
 

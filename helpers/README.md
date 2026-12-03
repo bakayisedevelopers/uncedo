@@ -20,6 +20,7 @@ This folder contains the Expo React Native app for helpers.
 - Automatic Monday helper payout batching backed by Firestore payout records (transfers only run when `balanceMinor > 0`)
 - New wallet-accounted earnings are settled directly to the single wallet balance (reset to zero upon Paystack confirmation; kept unchanged if a transfer fails or is rejected) and excluded from the legacy request-based earnings summary so the same amount is not counted twice.
 - Map-driven job and route views
+- On-site service & price adjustment (`src/components/provider/OnSitePriceAdjustmentCard.js` inside `JobDetailsScreen.js`, linked from `ActiveJobScreen.js`) during `arrived` and `work_started` stages: helpers can switch options or update scoped questionnaire details, recalculate the catalog total, propose an inclusive customer-agreed total (enforcing a 50% minimum floor and previewing travel + booking fee first with 75/25 remaining labor split), and dispatch a WhatsApp/in-app confirmation lock before completion billing
 - Browser onboarding and account routes (`/`, `/sign-in`, `/sign-up`, `/onboarding`, `/sign-agreement`, `/service-photos`, `/profile-photo`, `/payout-details`, `/whatsapp-link`) are served from Firebase Hosting `helpers/dist`, built by the dedicated React + Vite web portal in `../helpers-web`. It shares the same Firebase project, Firestore schemas, Cloud Functions, and verification rules while providing a dedicated 7-step web onboarding UI separate from the mobile app.
 
 ## Stack

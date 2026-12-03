@@ -13,6 +13,7 @@ This folder contains the Expo React Native app for the customer experience, with
 - Customer home discovery feed with recommendation ranking from recorded activity, full-catalog search overlay, helper work photos, and optional category personalization
 - Customer service selection details flow that collects required answers, calculates the live quote, and then submits directly into helper matching and tracking, with automatic category backfill when a customer selects a service from a new category and live Firestore-backed custom services or bundles
 - Customer-side service cancellation now applies the cancellation rules in-app, updates Firestore and live tracking directly, and calls the backend only for secure post-assignment cancellation billing
+- On-site service & price adjustment confirmation inside `ServiceRequestTrackingScreen.js` provides an in-app Confirm / Keep-original fallback alongside interactive WhatsApp confirmation when a helper proposes updated service details or negotiated pricing on-site
 - Session room entry and live session flow
 - Wallet, payment methods, and billing follow-up
 - Student/customer profile, service-category preferences, and notifications

@@ -532,3 +532,66 @@ test('intent router records all 3 provider failures when OpenAI, Vertex, and Goo
   });
 });
 
+test('intent router accepts lookupWebsiteBookingReference and instructs resolving website references before guessing serviceId', () => {
+  const normalized = normalizeModelResult({
+    intent: 'service_booking',
+    serviceId: '',
+    confidence: 0.98,
+    extractedAnswers: {},
+    toolName: 'lookupWebsiteBookingReference',
+    toolArgumentsJson: '{"referenceCode":"UNC-7K4M9P"}',
+  }, ['laundry', 'curtain_laundry_support']);
+  assert.equal(normalized.intent, 'service_booking');
+  assert.equal(normalized.toolName, 'lookupWebsiteBookingReference');
+  assert.deepEqual(normalized.toolArguments, { referenceCode: 'UNC-7K4M9P' });
+
+  const prompt = buildPrompt({
+    message: { text: 'Hi Uncedo, I found this service on your website and would like to book it (Ref: UNC-7K4M9P): Curtain Laundry Support' },
+    conversationState: {
+      websiteBookingReference: {
+        referenceCode: 'UNC-7K4M9P',
+        serviceId: 'curtain_laundry_support',
+        serviceName: 'Curtain Laundry Support',
+        selectedOptionId: 'heavy_curtains',
+        selectedOptionTitle: 'Heavy Curtains',
+        title: 'Curtain Laundry & Re-Hang',
+        quotedTotal: 357,
+        locked: true,
+      },
+    },
+    availableTools: [{ name: 'lookupWebsiteBookingReference', description: 'Lookup website booking ref.' }],
+  });
+  assert.match(prompt, /"allowedToolNames":\["","lookupWebsiteBookingReference"\]/);
+  assert.match(prompt, /ALWAYS call lookupWebsiteBookingReference/);
+  assert.match(prompt, /"websiteBookingReference":\{/);
+  assert.match(prompt, /curtain_laundry_support/);
+});
+
+test('intent router accepts bug_report and safety_incident intents plus extended FAQ/blocker/payment/safety tools', () => {
+  for (const [intent, toolName, rawArgs, expectedArgs] of [
+    ['platform_information', 'getPlatformHelpAndFaqs', '{"query":"waiting fee"}', { query: 'waiting fee' }],
+    ['bug_report', 'reportSystemBug', '{"summary":"Address picker freezes","severity":"high"}', { summary: 'Address picker freezes', severity: 'high' }],
+    ['booking_status', 'inspectBookingBlockerAndResumeDraft', '{"action":"inspect"}', { action: 'inspect' }],
+    ['payment_question', 'verifyAndReconcileRequestPayment', '{"paystackReference":"PSK_123"}', { paystackReference: 'PSK_123' }],
+    ['safety_incident', 'reportSafetyOrConductIncident', '{"summary":"Helper threatened me","incidentType":"harassment_or_intimidation"}', { summary: 'Helper threatened me', incidentType: 'harassment_or_intimidation' }],
+  ]) {
+    const res = normalizeModelResult({ intent, toolName, toolArgumentsJson: rawArgs });
+    assert.equal(res.intent, intent);
+    assert.equal(res.toolName, toolName);
+    assert.deepEqual(res.toolArguments, expectedArgs);
+  }
+
+  const prompt = buildPrompt({
+    message: { text: 'The helper was abusive and charged twice' },
+    availableTools: [
+      { name: 'reportSystemBug', description: 'Report bug.' },
+      { name: 'verifyAndReconcileRequestPayment', description: 'Verify Paystack.' },
+      { name: 'reportSafetyOrConductIncident', description: 'Safety report.' },
+    ],
+  });
+  assert.match(prompt, /reportSafetyOrConductIncident/);
+  assert.match(prompt, /verifyAndReconcileRequestPayment/);
+  assert.match(prompt, /reportSystemBug/);
+});
+
+

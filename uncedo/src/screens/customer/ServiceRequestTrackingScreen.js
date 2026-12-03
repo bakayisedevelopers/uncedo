@@ -22,6 +22,7 @@ import { useAuth } from '../../context/AuthContext';
 import { getCustomerServiceById } from '../../constants/serviceCatalog';
 import {
   cancelServiceRequestByCustomer,
+  respondToServicePriceAdjustment,
   submitServiceRequestRating,
   subscribeToServiceRequestById,
 } from '../../services/customerServiceRequestService';
@@ -264,6 +265,8 @@ export function ServiceRequestTrackingScreen({ route, goBack, systemInsets = {} 
   const [ratingComment, setRatingComment] = useState('');
   const [ratingTarget, setRatingTarget] = useState(null);
   const [submittingRating, setSubmittingRating] = useState(false);
+  const [respondingAdjustmentChoice, setRespondingAdjustmentChoice] = useState('');
+  const [adjustmentActionError, setAdjustmentActionError] = useState('');
   const [nowTime, setNowTime] = useState(Date.now());
   const [trackingClockMs, setTrackingClockMs] = useState(Date.now());
   const scrollOffsetYRef = useRef(0);
@@ -862,13 +865,27 @@ export function ServiceRequestTrackingScreen({ route, goBack, systemInsets = {} 
         .map((serviceId) => getCustomerServiceById(serviceId)?.label || '')
         .filter(Boolean)
       : [];
+    const optionTitle = String(
+      request?.selectedOptionTitle
+      || request?.requestPayload?.selectedOptionTitle
+      || request?.pricingSnapshot?.selectedOptionTitle
+      || '',
+    ).trim();
 
     if (serviceLabels.length) {
-      return serviceLabels.join(', ');
+      const joined = serviceLabels.join(', ');
+      return optionTitle ? `${joined} — ${optionTitle}` : joined;
     }
 
-    return request?.subject || 'Standard service';
-  }, [request?.serviceIds, request?.subject]);
+    const baseTitle = request?.subject || 'Standard service';
+    return optionTitle ? `${baseTitle} — ${optionTitle}` : baseTitle;
+  }, [
+    request?.pricingSnapshot?.selectedOptionTitle,
+    request?.requestPayload?.selectedOptionTitle,
+    request?.selectedOptionTitle,
+    request?.serviceIds,
+    request?.subject,
+  ]);
 
   const helperMarkers = helperLocation ? [{
     id: request?.helperAssignment?.helperId || 'helper',
@@ -1003,6 +1020,104 @@ export function ServiceRequestTrackingScreen({ route, goBack, systemInsets = {} 
     );
   };
 
+  const handlePriceAdjustmentDecision = async (choice) => {
+    const pendingProposal = request?.pendingPriceAdjustment;
+    if (!pendingProposal?.proposalId || respondingAdjustmentChoice) return;
+    setRespondingAdjustmentChoice(choice);
+    setAdjustmentActionError('');
+    try {
+      await respondToServicePriceAdjustment({
+        requestId: request?.id || requestId,
+        proposalId: pendingProposal.proposalId,
+        choice,
+      });
+    } catch (nextError) {
+      setAdjustmentActionError(nextError?.message || 'Unable to save your response right now.');
+    } finally {
+      setRespondingAdjustmentChoice('');
+    }
+  };
+
+  const renderPriceAdjustmentCard = () => {
+    const proposal = request?.pendingPriceAdjustment || null;
+    if (!proposal) return null;
+    const status = String(proposal.status || '').toLowerCase();
+    const expiresAtMs = Number(proposal.expiresAtMs || 0);
+    const isExpired = expiresAtMs > 0 && expiresAtMs <= nowTime;
+
+    if (status === 'awaiting_customer_confirmation' && !isExpired && ['arrived', 'work_started'].includes(String(request?.status || '').toLowerCase())) {
+      const prevTotal = Number(proposal.previousLockedTotal || proposal.originalQuotedTotal || quotedTotal || 0);
+      const nextTotal = Number(proposal.negotiatedTotal || 0);
+      const optionTitle = String(proposal.proposedSelection?.selectedOptionTitle || '').trim();
+      const details = (Array.isArray(proposal.proposedSelection?.questionAnswers) ? proposal.proposedSelection.questionAnswers : [])
+        .filter((item) => item?.prompt && item?.answerLabel)
+        .slice(0, 3);
+
+      return (
+        <View style={styles.adjustmentCard}>
+          <View style={styles.adjustmentHeader}>
+            <Ionicons name="pricetag-outline" size={18} color="#92400e" />
+            <Text style={styles.adjustmentTitle}>Confirm updated price & details</Text>
+          </View>
+          <Text style={styles.adjustmentCopy}>
+            {`${request?.helperAssignment?.helperName || 'Your helper'} updated your on-site quote from ${formatCurrency(prevTotal)} to ${formatCurrency(nextTotal)}.`}
+          </Text>
+          {optionTitle ? (
+            <Text style={styles.adjustmentDetail}>{`Option: ${optionTitle}`}</Text>
+          ) : null}
+          {details.map((item) => (
+            <Text key={String(item.questionId || item.prompt)} style={styles.adjustmentDetail}>
+              {`${item.prompt}: ${item.answerLabel}`}
+            </Text>
+          ))}
+          {adjustmentActionError ? (
+            <Text style={styles.adjustmentError}>{adjustmentActionError}</Text>
+          ) : null}
+          <View style={styles.adjustmentActionRow}>
+            <Pressable
+              accessibilityRole="button"
+              disabled={Boolean(respondingAdjustmentChoice)}
+              onPress={() => handlePriceAdjustmentDecision('decline')}
+              style={[styles.adjustmentDeclineBtn, Boolean(respondingAdjustmentChoice) && styles.disabledBtn]}
+            >
+              <Text style={styles.adjustmentDeclineText}>
+                {respondingAdjustmentChoice === 'decline' ? 'Updating...' : `Keep ${formatCurrency(prevTotal)}`}
+              </Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              disabled={Boolean(respondingAdjustmentChoice)}
+              onPress={() => handlePriceAdjustmentDecision('confirm')}
+              style={[styles.adjustmentConfirmBtn, Boolean(respondingAdjustmentChoice) && styles.disabledBtn]}
+            >
+              <Text style={styles.adjustmentConfirmText}>
+                {respondingAdjustmentChoice === 'confirm' ? 'Confirming...' : `Confirm ${formatCurrency(nextTotal)}`}
+              </Text>
+            </Pressable>
+          </View>
+        </View>
+      );
+    }
+
+    if (status === 'confirmed') {
+      return (
+        <View style={[styles.infoBanner, { backgroundColor: '#dcfce7', borderColor: '#86efac' }]}>
+          <Ionicons name="checkmark-circle-outline" size={18} color="#166534" />
+          <View style={styles.infoBannerBody}>
+            <Text style={[styles.infoBannerTitle, { color: '#166534' }]}>
+              {`Final price confirmed: ${formatCurrency(proposal.negotiatedTotal)}`}
+            </Text>
+            <Text style={[styles.infoBannerText, { color: '#15803d' }]}>
+              Your updated service details and final total are locked for billing.
+            </Text>
+          </View>
+        </View>
+      );
+    }
+
+    return null;
+  };
+
   const renderCancelAction = () => {
     if (!canCancelRequest) return null;
 
@@ -1074,6 +1189,7 @@ export function ServiceRequestTrackingScreen({ route, goBack, systemInsets = {} 
         </View>
       )}
 
+      {renderPriceAdjustmentCard()}
       {renderWaitCard()}
 
       {expanded ? (
@@ -1631,6 +1747,79 @@ const styles = StyleSheet.create({
   feeBanner: {
     backgroundColor: '#fef2f2',
     borderColor: '#fecaca',
+  },
+  adjustmentCard: {
+    marginTop: 14,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: '#fcd34d',
+    backgroundColor: '#fffbeb',
+    padding: 14,
+    gap: 8,
+  },
+  adjustmentHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  adjustmentTitle: {
+    fontSize: 14,
+    fontWeight: '900',
+    color: '#92400e',
+  },
+  adjustmentCopy: {
+    fontSize: 13,
+    lineHeight: 19,
+    color: '#78350f',
+    fontWeight: '600',
+  },
+  adjustmentDetail: {
+    fontSize: 12,
+    lineHeight: 17,
+    color: '#92400e',
+  },
+  adjustmentError: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#b91c1c',
+  },
+  adjustmentActionRow: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 4,
+  },
+  adjustmentDeclineBtn: {
+    flex: 1,
+    minHeight: 44,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#d97706',
+    backgroundColor: '#ffffff',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 10,
+  },
+  adjustmentDeclineText: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#92400e',
+  },
+  adjustmentConfirmBtn: {
+    flex: 1,
+    minHeight: 44,
+    borderRadius: 12,
+    backgroundColor: '#166534',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 10,
+  },
+  adjustmentConfirmText: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#ffffff',
+  },
+  disabledBtn: {
+    opacity: 0.6,
   },
   primaryAction: {
     minHeight: 50,

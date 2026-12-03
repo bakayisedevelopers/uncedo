@@ -1521,3 +1521,114 @@ export async function confirmWhatsAppHelperDeletionLink({ token, action, confirm
   });
   return res.data || {};
 }
+
+export function computeLocalNegotiatedBreakdown({
+  negotiatedTotal = 0,
+  travelFeeAmount = 35,
+  bookingFeeAmount = 0,
+  referenceSystemTotal = 0,
+} = {}) {
+  const numericTotal = Number(negotiatedTotal || 0);
+  const customerChargeAmount = Number.isFinite(numericTotal) && numericTotal > 0 ? Math.round(numericTotal) : 0;
+  const rawTravel = Number.isFinite(Number(travelFeeAmount)) && Number(travelFeeAmount) >= 0 ? Number(travelFeeAmount) : 35;
+  const rawBooking = Number.isFinite(Number(bookingFeeAmount)) && Number(bookingFeeAmount) >= 0
+    ? Math.round(Number(bookingFeeAmount))
+    : Math.round(Math.min(5, customerChargeAmount * 0.01));
+
+  const bookingFee = Math.min(customerChargeAmount, rawBooking);
+  const afterBooking = Math.max(0, customerChargeAmount - bookingFee);
+  const travelAmount = Math.min(afterBooking, rawTravel);
+  const laborPool = Math.max(0, afterBooking - travelAmount);
+  const helperLaborAmount = Number((laborPool * 0.75).toFixed(2));
+  const platformLaborAmount = Number((laborPool - helperLaborAmount).toFixed(2));
+  const helperAmount = Number((travelAmount + helperLaborAmount).toFixed(2));
+  const platformAmount = Number((bookingFee + platformLaborAmount).toFixed(2));
+  const numericRef = Number(referenceSystemTotal || 0);
+  const minAllowedTotal = Number.isFinite(numericRef) && numericRef > 0 ? Math.max(1, Math.ceil(numericRef * 0.5)) : 0;
+
+  return {
+    customerChargeAmount,
+    travelAmount,
+    bookingFeeAmount: bookingFee,
+    laborAmount: Number(laborPool.toFixed(2)),
+    helperLaborAmount,
+    platformLaborAmount,
+    helperAmount,
+    platformAmount,
+    minAllowedTotal,
+    meetsMinimumFloor: minAllowedTotal <= 0 || customerChargeAmount >= minAllowedTotal,
+  };
+}
+
+export async function previewHelperServiceAdjustmentApi({
+  requestId,
+  serviceIds,
+  selectedPackageId,
+  selectedOptionId,
+  structuredAnswers,
+  negotiatedTotal,
+}) {
+  if (!requestId) throw new Error('A service request ID is required.');
+  const { auth } = getFirebaseClients();
+  const token = await auth.currentUser?.getIdToken();
+  if (!token) throw new Error('You must be signed in as a helper.');
+
+  return fetchJsonWithRetry(
+    getFunctionEndpoint('previewHelperServiceAdjustment'),
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        requestId,
+        ...(serviceIds !== undefined ? { serviceIds } : {}),
+        ...(selectedPackageId !== undefined ? { selectedPackageId } : {}),
+        ...(selectedOptionId !== undefined ? { selectedOptionId } : {}),
+        ...(structuredAnswers !== undefined ? { structuredAnswers } : {}),
+        ...(negotiatedTotal !== undefined ? { negotiatedTotal } : {}),
+      }),
+    },
+    { defaultErrorMessage: 'Unable to recalculate the updated quote.' },
+  );
+}
+
+export async function submitHelperServiceAdjustmentApi({
+  requestId,
+  action,
+  serviceIds,
+  selectedPackageId,
+  selectedOptionId,
+  structuredAnswers,
+  negotiatedTotal,
+  reason = '',
+}) {
+  if (!requestId || !action) throw new Error('A request ID and action are required.');
+  const { auth } = getFirebaseClients();
+  const token = await auth.currentUser?.getIdToken();
+  if (!token) throw new Error('You must be signed in as a helper.');
+
+  return fetchJsonWithRetry(
+    getFunctionEndpoint('submitHelperServiceAdjustment'),
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        requestId,
+        action,
+        ...(serviceIds !== undefined ? { serviceIds } : {}),
+        ...(selectedPackageId !== undefined ? { selectedPackageId } : {}),
+        ...(selectedOptionId !== undefined ? { selectedOptionId } : {}),
+        ...(structuredAnswers !== undefined ? { structuredAnswers } : {}),
+        ...(negotiatedTotal !== undefined ? { negotiatedTotal } : {}),
+        ...(reason ? { reason } : {}),
+      }),
+    },
+    { defaultErrorMessage: 'Unable to submit the price adjustment.' },
+  );
+}
+

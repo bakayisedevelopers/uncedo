@@ -207,12 +207,22 @@ export function mapServiceRequestToActiveJob(request) {
     ).trim(),
     serviceId: request.categoryId || 'cleaning',
     categoryId: request.categoryId || '',
+    serviceIds: Array.isArray(request.serviceIds)
+      ? request.serviceIds
+      : (Array.isArray(request.requestPayload?.serviceIds) ? request.requestPayload.serviceIds : []),
+    selectedPackageId: String(request.selectedPackageId || request.requestPayload?.selectedPackageId || '').trim(),
     selectedOptionId,
     selectedOptionTitle,
+    questionAnswers: Array.isArray(request.questionAnswers)
+      ? request.questionAnswers
+      : (Array.isArray(request.requestPayload?.questionAnswers) ? request.requestPayload.questionAnswers : []),
     requestedServiceOfferings: getRequestedServiceLabels(request.categoryId, request.serviceIds, selectedOptionTitle),
     status: request.status || 'accepted',
     statusDetail: request.statusDetail || '',
     pricingSnapshot: request.pricingSnapshot || null,
+    helperPayoutBreakdown: request.helperPayoutBreakdown || null,
+    pendingPriceAdjustment: request.pendingPriceAdjustment || null,
+    adjustmentHistory: Array.isArray(request.adjustmentHistory) ? request.adjustmentHistory : [],
     totalAmount: mapPricingTotal(request.pricingSnapshot),
     startedAt: request.helperAssignment?.acceptedAt || request.updatedAt || request.createdAt || null,
     address: request.requestPayload?.serviceAddress || request.serviceAddress || 'Location pending',
@@ -235,9 +245,15 @@ export function mapServiceRequestToHistoryItem(request) {
     customerPhone: request.customerPhone || request.customerContactNumber || '',
     serviceId: request.categoryId || 'cleaning',
     categoryId: request.categoryId || '',
-    serviceIds: Array.isArray(request.serviceIds) ? request.serviceIds : [],
+    serviceIds: Array.isArray(request.serviceIds)
+      ? request.serviceIds
+      : (Array.isArray(request.requestPayload?.serviceIds) ? request.requestPayload.serviceIds : []),
+    selectedPackageId: String(request.selectedPackageId || request.requestPayload?.selectedPackageId || '').trim(),
     selectedOptionId,
     selectedOptionTitle,
+    questionAnswers: Array.isArray(request.questionAnswers)
+      ? request.questionAnswers
+      : (Array.isArray(request.requestPayload?.questionAnswers) ? request.requestPayload.questionAnswers : []),
     requestedServiceOfferings: getRequestedServiceLabels(request.categoryId, request.serviceIds, selectedOptionTitle),
     status: request.status || 'matching',
     statusDetail: request.statusDetail || '',
@@ -251,6 +267,8 @@ export function mapServiceRequestToHistoryItem(request) {
     requestPayload: request.requestPayload || {},
     pricingSnapshot: request.pricingSnapshot || null,
     helperPayoutBreakdown: request.helperPayoutBreakdown || null,
+    pendingPriceAdjustment: request.pendingPriceAdjustment || null,
+    adjustmentHistory: Array.isArray(request.adjustmentHistory) ? request.adjustmentHistory : [],
     raw: request,
   };
 }
@@ -584,4 +602,116 @@ export async function submitServiceRequestRating({ requestId, score, comment = '
   }
 
   return payload.rating || { requestId, score: normalizedScore, comment: String(comment || '').trim() };
+}
+
+export function computeLocalNegotiatedBreakdown({
+  negotiatedTotal = 0,
+  travelFeeAmount = 35,
+  bookingFeeAmount = 0,
+  referenceSystemTotal = 0,
+} = {}) {
+  const numericTotal = Number(negotiatedTotal || 0);
+  const customerChargeAmount = Number.isFinite(numericTotal) && numericTotal > 0 ? Math.round(numericTotal) : 0;
+  const rawTravel = Number.isFinite(Number(travelFeeAmount)) && Number(travelFeeAmount) >= 0 ? Number(travelFeeAmount) : 35;
+  const rawBooking = Number.isFinite(Number(bookingFeeAmount)) && Number(bookingFeeAmount) >= 0
+    ? Math.round(Number(bookingFeeAmount))
+    : Math.round(Math.min(5, customerChargeAmount * 0.01));
+
+  const bookingFee = Math.min(customerChargeAmount, rawBooking);
+  const afterBooking = Math.max(0, customerChargeAmount - bookingFee);
+  const travelAmount = Math.min(afterBooking, rawTravel);
+  const laborPool = Math.max(0, afterBooking - travelAmount);
+  const helperLaborAmount = Number((laborPool * 0.75).toFixed(2));
+  const platformLaborAmount = Number((laborPool - helperLaborAmount).toFixed(2));
+  const helperAmount = Number((travelAmount + helperLaborAmount).toFixed(2));
+  const platformAmount = Number((bookingFee + platformLaborAmount).toFixed(2));
+  const numericRef = Number(referenceSystemTotal || 0);
+  const minAllowedTotal = Number.isFinite(numericRef) && numericRef > 0 ? Math.max(1, Math.ceil(numericRef * 0.5)) : 0;
+
+  return {
+    customerChargeAmount,
+    travelAmount,
+    bookingFeeAmount: bookingFee,
+    laborAmount: Number(laborPool.toFixed(2)),
+    helperLaborAmount,
+    platformLaborAmount,
+    helperAmount,
+    platformAmount,
+    minAllowedTotal,
+    meetsMinimumFloor: minAllowedTotal <= 0 || customerChargeAmount >= minAllowedTotal,
+  };
+}
+
+export async function previewHelperServiceAdjustment({
+  requestId,
+  serviceIds,
+  selectedPackageId,
+  selectedOptionId,
+  structuredAnswers,
+  negotiatedTotal,
+}) {
+  if (!requestId) throw new Error('A service request ID is required.');
+  const { auth } = getFirebaseClients();
+  const token = await auth.currentUser?.getIdToken();
+  if (!token) throw new Error('You must be signed in as a helper.');
+
+  const response = await fetch(getFunctionEndpoint('previewHelperServiceAdjustment'), {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      requestId,
+      ...(serviceIds !== undefined ? { serviceIds } : {}),
+      ...(selectedPackageId !== undefined ? { selectedPackageId } : {}),
+      ...(selectedOptionId !== undefined ? { selectedOptionId } : {}),
+      ...(structuredAnswers !== undefined ? { structuredAnswers } : {}),
+      ...(negotiatedTotal !== undefined ? { negotiatedTotal } : {}),
+    }),
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok || payload?.success === false) {
+    throw new Error(payload?.message || 'Unable to recalculate the updated quote.');
+  }
+  return payload;
+}
+
+export async function submitHelperServiceAdjustment({
+  requestId,
+  action,
+  serviceIds,
+  selectedPackageId,
+  selectedOptionId,
+  structuredAnswers,
+  negotiatedTotal,
+  reason = '',
+}) {
+  if (!requestId || !action) throw new Error('A request ID and action are required.');
+  const { auth } = getFirebaseClients();
+  const token = await auth.currentUser?.getIdToken();
+  if (!token) throw new Error('You must be signed in as a helper.');
+
+  const response = await fetch(getFunctionEndpoint('submitHelperServiceAdjustment'), {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      requestId,
+      action,
+      ...(serviceIds !== undefined ? { serviceIds } : {}),
+      ...(selectedPackageId !== undefined ? { selectedPackageId } : {}),
+      ...(selectedOptionId !== undefined ? { selectedOptionId } : {}),
+      ...(structuredAnswers !== undefined ? { structuredAnswers } : {}),
+      ...(negotiatedTotal !== undefined ? { negotiatedTotal } : {}),
+      ...(reason ? { reason } : {}),
+    }),
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok || payload?.success === false) {
+    throw new Error(payload?.message || 'Unable to submit the price adjustment.');
+  }
+  return payload;
 }

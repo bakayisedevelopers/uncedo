@@ -245,6 +245,55 @@ function getServiceHelperPayoutBreakdown(request = {}, options = {}) {
   };
 }
 
+function computeMinimumNegotiatedTotal(referenceSystemTotal = 0) {
+  const numeric = Number(referenceSystemTotal || 0);
+  if (!Number.isFinite(numeric) || numeric <= 0) return 0;
+  return Math.max(1, Math.ceil(numeric * 0.5));
+}
+
+function computeNegotiatedPriceBreakdown({
+  negotiatedTotal = 0,
+  travelFeeAmount = SERVICE_DEFAULT_TRAVEL_FEE,
+  bookingFeeAmount = null,
+  referenceSystemTotal = 0,
+} = {}) {
+  const customerChargeAmount = toWholeRand(negotiatedTotal);
+  const rawTravelFee = toRand(Math.max(0, Number(travelFeeAmount || 0)));
+  const resolvedBookingFee = bookingFeeAmount !== null && bookingFeeAmount !== undefined && bookingFeeAmount !== ''
+    ? toWholeRand(Math.max(0, Number(bookingFeeAmount)))
+    : computeServiceBookingFee(customerChargeAmount);
+  const bookingFee = toRand(Math.min(customerChargeAmount, resolvedBookingFee));
+  const remainingAfterBooking = toRand(Math.max(0, customerChargeAmount - bookingFee));
+  const travelAmount = toRand(Math.min(remainingAfterBooking, rawTravelFee));
+  const laborPool = toRand(Math.max(0, remainingAfterBooking - travelAmount));
+  const helperLaborAmount = toRand(laborPool * HELPER_LABOR_PAYOUT_RATE);
+  const platformLaborAmount = toRand(Math.max(0, laborPool - helperLaborAmount));
+  const helperAmount = toRand(travelAmount + helperLaborAmount);
+  const platformAmount = toRand(bookingFee + platformLaborAmount);
+  const minAllowedTotal = computeMinimumNegotiatedTotal(referenceSystemTotal);
+
+  return {
+    version: 'service_request_v1',
+    closureType: 'completed',
+    payoutRule: 'negotiated_travel_and_booking_first_then_75_25_labor',
+    helperAmount,
+    helperLaborAmount,
+    helperTravelAmount: travelAmount,
+    helperWaitingAmount: 0,
+    platformAmount,
+    platformLaborAmount,
+    platformBookingAmount: bookingFee,
+    laborAmount: laborPool,
+    travelAmount,
+    bookingFeeAmount: bookingFee,
+    waitingCost: 0,
+    travelledKm: 0,
+    customerChargeAmount,
+    minAllowedTotal,
+    meetsMinimumFloor: minAllowedTotal <= 0 || customerChargeAmount >= minAllowedTotal,
+  };
+}
+
 module.exports = {
   HELPER_LABOR_PAYOUT_RATE,
   PLATFORM_LABOR_SHARE_RATE,
@@ -254,6 +303,8 @@ module.exports = {
   SERVICE_TRAVEL_RATE_PER_KM,
   WAITING_FREE_GRACE_MINUTES,
   WAITING_RATE_PER_MINUTE,
+  computeMinimumNegotiatedTotal,
+  computeNegotiatedPriceBreakdown,
   computeServiceBookingFee,
   computeWaitingTimeCharge,
   formatWholeRandDisplay,

@@ -294,7 +294,12 @@ test('persistWebFeedQuoteBatch embeds synchronous wfq ref into whatsappUrl and r
   const blueItem = items.find((item) => item.structuredAnswers.dye_color === 'blue');
   assert.ok(blueItem?.quoteLockRef?.startsWith(`wfq_${batchId}_`));
   const decodedUrl = decodeURIComponent(blueItem.whatsappUrl);
-  assert.match(decodedUrl, new RegExp(`\\[Ref: ${blueItem.quoteLockRef}\\]`));
+  assert.match(decodedUrl, /found this service on your website/i);
+  assert.match(decodedUrl, new RegExp(`\\(Ref: ${blueItem.quoteLockRef}\\)`));
+  assert.match(decodedUrl, /Fade Cut · Blue/);
+  assert.match(decodedUrl, /Crisp skin or taper fade\./);
+  assert.match(decodedUrl, /Website quote: R/);
+  assert.doesNotMatch(decodedUrl, /Do you want dye\?|What color dye\?|•/);
 
   const extractedRef = extractWebFeedQuoteRef(decodedUrl);
   assert.equal(extractedRef, blueItem.quoteLockRef);
@@ -307,6 +312,8 @@ test('persistWebFeedQuoteBatch embeds synchronous wfq ref into whatsappUrl and r
   assert.equal(freshLock.locked, true);
   assert.equal(freshLock.serviceId, 'haircut');
   assert.equal(freshLock.selectedOptionId, 'fade_cut');
+  assert.equal(freshLock.title, 'Fade Cut · Blue');
+  assert.equal(freshLock.description, 'Crisp skin or taper fade.');
   assert.deepEqual(freshLock.structuredAnswers, { want_dye: 'yes', dye_color: 'blue' });
   assert.equal(freshLock.lockedSignalContext.demand, 5);
   assert.equal(freshLock.lockedSignalContext.supply, 4);
@@ -438,5 +445,21 @@ test('uses custom feedTitle and feedDescription on question choices and service 
   // Without choice-level feed copy, inherits service option's feedDescription and falls back to mechanical title
   assert.equal(greyDye.title, 'Brush Cut · Grey');
   assert.equal(greyDye.description, 'A crisp, even brush cut shaped neatly at your place.');
+
+  const decodedBlackUrl = decodeURIComponent(blackDye.whatsappUrl);
+  assert.match(decodedBlackUrl, /found this service on your website/i);
+  assert.match(decodedBlackUrl, /Black-Dyed Brush Cut/);
+  assert.match(decodedBlackUrl, /A brush cut finished with rich black hair dye\./);
+  assert.match(decodedBlackUrl, /Website quote: R/);
+  assert.doesNotMatch(decodedBlackUrl, /Do you want dye\?|Color of dye\?|•/);
+
+  assert.equal(
+    extractWebFeedQuoteRef('Hi Uncedo, I found this service on your website and would like to book it (Ref: UNC-7K4M9P):'),
+    'UNC-7K4M9P',
+  );
+  assert.equal(
+    extractWebFeedQuoteRef('Booking reference UNC-7K4M9P please help'),
+    'UNC-7K4M9P',
+  );
 });
 

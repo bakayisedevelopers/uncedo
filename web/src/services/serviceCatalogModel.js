@@ -56,6 +56,8 @@ export function buildAskAiRequestPayload({ item = null, message = '', history = 
   return {
     serviceId: String(item?.serviceId || '').trim(),
     optionId: String(item?.optionId || '').trim(),
+    variationKey: String(item?.variationKey || '').trim(),
+    feedItemId: String(item?.id || '').trim(),
     optionTitle: String(item?.title || item?.optionTitle || '').trim(),
     variationSummary: formatAnsweredQuestionsSummary(item).slice(0, 400),
     categoryName: String(item?.categoryName || '').trim(),
@@ -84,35 +86,32 @@ function isValidImageUrl(url = '') {
 
 export function buildWhatsAppOptionBookingUrl({
   title = '',
+  description = '',
   parentServiceLabel = '',
-  answeredQuestions = [],
   priceLabel = '',
   travelFee = 0,
+  lockCode = '',
+  quoteLockRef = '',
 } = {}) {
-  const cleanTitle = String(title || '').trim();
-  const cleanParent = String(parentServiceLabel || '').trim();
-  const includeParent = cleanParent && cleanParent.toLowerCase() !== cleanTitle.toLowerCase();
-  const servicePhrase = includeParent ? `${cleanTitle} (${cleanParent})` : cleanTitle;
-  const lines = [
-    servicePhrase
-      ? `Hi Uncedo, I'd like to book ${servicePhrase}`
-      : "Hi Uncedo, I'd like to book a service",
-  ];
+  const cleanTitle = String(title || parentServiceLabel || '').replace(/\s+/g, ' ').trim();
+  const cleanDescription = String(description || '').replace(/\s+/g, ' ').trim();
+  const cleanLock = String(lockCode || quoteLockRef || '').trim();
+  const intro = cleanLock
+    ? `Hi Uncedo, I found this service on your website and would like to book it (Ref: ${cleanLock}):`
+    : 'Hi Uncedo, I found this service on your website and would like to book it:';
+  const lines = [intro];
 
-  (Array.isArray(answeredQuestions) ? answeredQuestions : []).forEach((answer) => {
-    const prompt = String(answer?.prompt || answer?.questionId || '').trim();
-    const label = String(answer?.label || answer?.value || '').trim();
-    if (prompt && label) {
-      lines.push(`• ${prompt}: ${label}`);
-    } else if (label) {
-      lines.push(`• ${label}`);
-    }
-  });
+  if (cleanTitle) {
+    lines.push(cleanTitle);
+  }
+  if (cleanDescription) {
+    lines.push(cleanDescription);
+  }
 
   if (priceLabel && /^R\d+/i.test(String(priceLabel).trim())) {
     const roundedTravel = Math.round(Number(travelFee || 0));
     const travelSuffix = roundedTravel > 0 ? ` (incl. R${roundedTravel} travel)` : '';
-    lines.push(`Live quote: ${String(priceLabel).trim()}${travelSuffix}`);
+    lines.push(`Website quote: ${String(priceLabel).trim()}${travelSuffix}`);
   }
 
   return `https://wa.me/${WHATSAPP_BOOK_PHONE}?text=${encodeURIComponent(lines.join('\n'))}`;
@@ -135,10 +134,22 @@ export function buildWhatsAppQuestionUrl({
   return `https://wa.me/${WHATSAPP_BOOK_PHONE}?text=${encodeURIComponent(message)}`;
 }
 
-export function buildShareServiceUrl(origin = '', serviceOptionId = '', basePath = '/') {
+export function buildShareServiceUrl(origin = '', serviceOptionId = '', basePath = '/share') {
   const cleanOrigin = String(origin || '').replace(/\/+$/, '');
   const cleanId = String(serviceOptionId || '').trim();
-  const normalizedBase = basePath === '/' ? '' : String(basePath || '').replace(/\/+$/, '');
+  const normalizedBase = String(basePath || '/share').replace(/\/+$/, '');
+  if (normalizedBase === '/services') {
+    const path = cleanId
+      ? `/share?service=${encodeURIComponent(cleanId)}&from=services`
+      : '/services';
+    return cleanOrigin ? `${cleanOrigin}${path}` : path;
+  }
+  if (normalizedBase === '/share' || normalizedBase === '') {
+    const path = cleanId
+      ? `/share?service=${encodeURIComponent(cleanId)}`
+      : '/';
+    return cleanOrigin ? `${cleanOrigin}${path}` : path;
+  }
   const path = cleanId
     ? `${normalizedBase}/?service=${encodeURIComponent(cleanId)}`
     : normalizedBase || '/';
@@ -248,6 +259,7 @@ export function extractPicturedServiceOptions(catalogEntries = []) {
       items.push({
         id: baseCardId,
         baseOptionCardId: baseCardId,
+        variationKey: 'base',
         serviceId,
         optionId,
         optionTitle: title,
@@ -266,6 +278,7 @@ export function extractPicturedServiceOptions(catalogEntries = []) {
         stats: normalizeItemStats(option.stats),
         whatsappUrl: buildWhatsAppOptionBookingUrl({
           title: feedTitle,
+          description,
           parentServiceLabel,
           priceLabel,
           travelFee,

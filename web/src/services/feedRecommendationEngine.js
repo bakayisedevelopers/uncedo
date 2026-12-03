@@ -41,11 +41,36 @@ export function sanitizeKeySegment(value = '', fallback = 'default') {
   return cleaned || fallback;
 }
 
-export function buildOptionStatKey(serviceId = '', optionId = '') {
+export function normalizeVariationStatKey(variationKey = '') {
+  const cleaned = sanitizeKeySegment(variationKey, '');
+  if (!cleaned || cleaned === 'base' || cleaned === 'default') return '';
+  return cleaned;
+}
+
+export function buildOptionStatKey(serviceId = '', optionId = '', variationKey = '') {
   const svc = sanitizeKeySegment(serviceId, '');
   if (!svc) return '';
   const opt = sanitizeKeySegment(optionId, 'default');
-  return `${svc}__${opt}`;
+  const varSeg = normalizeVariationStatKey(variationKey);
+  return varSeg ? `${svc}__${opt}__${varSeg}` : `${svc}__${opt}`;
+}
+
+export function resolveFeedItemVariationKey(item = null) {
+  if (!item || typeof item !== 'object') return '';
+  const rawVar = String(item.variationKey || '').trim().toLowerCase();
+  if (rawVar === 'base' || rawVar === 'default') return '';
+  const explicit = normalizeVariationStatKey(rawVar);
+  if (explicit) return explicit;
+  const id = String(item.id || item.feedItemId || '').trim().toLowerCase();
+  const svc = sanitizeKeySegment(item.serviceId || '', '');
+  const opt = sanitizeKeySegment(item.optionId || '', '');
+  if (id && svc && opt) {
+    const prefix = `${svc}__${opt}__`;
+    if (id.startsWith(prefix)) {
+      return normalizeVariationStatKey(id.slice(prefix.length));
+    }
+  }
+  return '';
 }
 
 export function extractTokens(text = '') {
@@ -308,7 +333,8 @@ export function recordMlInteraction(rawProfile, event = {}) {
   const serviceId = sanitizeKeySegment(event.serviceId || '', '');
   const optionId = sanitizeKeySegment(event.optionId || '', '');
   const categoryId = sanitizeKeySegment(event.categoryId || '', '');
-  const optionKey = serviceId ? buildOptionStatKey(serviceId, optionId || 'default') : '';
+  const variationKey = resolveFeedItemVariationKey(event);
+  const optionKey = serviceId ? buildOptionStatKey(serviceId, optionId || 'default', variationKey) : '';
   const priceValue = Number(event.priceValue || event.quotedTotal || 0);
   const label = String(event.title || event.serviceLabel || event.label || '').trim().slice(0, 120);
   const saContext = getSouthAfricanContext(nowMs);
@@ -539,7 +565,8 @@ export function scoreCandidateForCustomer(candidate = {}, rawProfile = null, { s
   const serviceId = sanitizeKeySegment(candidate.serviceId || candidate.id || '', '');
   const optionId = sanitizeKeySegment(candidate.optionId || '', '');
   const categoryId = sanitizeKeySegment(candidate.categoryId || candidate.categoryName || '', '');
-  const optionKey = serviceId ? buildOptionStatKey(serviceId, optionId || 'default') : '';
+  const variationKey = resolveFeedItemVariationKey(candidate);
+  const optionKey = serviceId ? buildOptionStatKey(serviceId, optionId || 'default', variationKey) : '';
   const priceValue = Number(candidate.priceValue || 0);
 
   let score = 0;
@@ -664,7 +691,11 @@ export function rankFeedItems(
     : (statsByOptionKey && typeof statsByOptionKey === 'object' ? (key) => statsByOptionKey[key] : () => null);
 
   const scored = list.map((item) => {
-    const optKey = buildOptionStatKey(item.serviceId, item.optionId || 'default');
+    const optKey = buildOptionStatKey(
+      item.serviceId,
+      item.optionId || 'default',
+      resolveFeedItemVariationKey(item),
+    );
     const stats = item.stats || statsLookup(optKey) || null;
     const baseScore = scoreCandidateForCustomer(item, rawProfile, { stats, nowMs });
     const jitter = explorationJitter > 0 ? (randomFn() - 0.5) * 2 * explorationJitter : 0;

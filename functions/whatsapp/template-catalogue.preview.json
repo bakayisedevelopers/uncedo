@@ -142,6 +142,53 @@
           }
         }
       ]
+    },
+    {
+      "name": "uncedo_service_offer",
+      "language": "en_US",
+      "category": "MARKETING",
+      "purpose": "Send a promotional service offer or discount with image, description, price, reference, and Book now button",
+      "senderContract": {
+        "headerFormat": "IMAGE",
+        "bodyParameterCount": 5,
+        "quickReplyButtons": [
+          "Book now"
+        ]
+      },
+      "components": [
+        {
+          "type": "HEADER",
+          "format": "IMAGE"
+        },
+        {
+          "type": "BODY",
+          "text": "Uncedo Special Offer: {{1}}\n\n*{{2}}*\n{{3}}\n\nOffer price: *{{4}}*\nReference: *{{5}}*\n\nWould you like to book this service? Tap *Book now* below or reply with this reference to lock in your booking.",
+          "example": {
+            "body_text": [
+              [
+                "Hi Nomsa, it is month-end and you may be due for your next hairstyle — enjoy R70 off this week!",
+                "Knotless Braids (Medium, Waist Length)",
+                "Neat, lightweight medium knotless braids installed at your home or chosen address by a verified Uncedo stylist.",
+                "R380.00 (was R450.00)",
+                "OFFER-8K2M9Q"
+              ]
+            ]
+          }
+        },
+        {
+          "type": "FOOTER",
+          "text": "Reply \"opt out\" anytime to stop marketing offers."
+        },
+        {
+          "type": "BUTTONS",
+          "buttons": [
+            {
+              "type": "QUICK_REPLY",
+              "text": "Book now"
+            }
+          ]
+        }
+      ]
     }
   ]
 }

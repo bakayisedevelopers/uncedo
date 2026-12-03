@@ -10,6 +10,7 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useMemo } from 'react';
+import { OnSitePriceAdjustmentCard } from '../../components/provider/OnSitePriceAdjustmentCard';
 import { useHelpersApp } from '../../context/HelpersAppContext';
 import { colors } from '../../theme/colors';
 import {
@@ -39,7 +40,7 @@ function formatCustomerLabel(request) {
 
 // ─── Sub-components ───────────────────────────────────────────────────────────
 
-function BackButton({ onPress }) {
+function BackButton({ onPress, label = 'Back to services' }) {
   return (
     <Pressable
       accessibilityRole="button"
@@ -47,7 +48,7 @@ function BackButton({ onPress }) {
       style={({ pressed }) => [styles.backBtn, pressed && styles.backBtnPressed]}
     >
       <Ionicons color={colors.brandDark} name="chevron-back" size={18} />
-      <Text style={styles.backText}>Back to services</Text>
+      <Text style={styles.backText}>{label}</Text>
     </Pressable>
   );
 }
@@ -180,12 +181,17 @@ function PricingBreakdown({ lines, total }) {
 // ─── Main screen ─────────────────────────────────────────────────────────────
 
 export function JobDetailsScreen({ route, goBack }) {
-  const { serviceRequests } = useHelpersApp();
+  const { activeJob, serviceCatalog, serviceRequests } = useHelpersApp();
   const requestId = route?.params?.requestId || '';
+  const backTarget = route?.params?.backTo === 'ActiveJob' ? 'ActiveJob' : 'Services';
+  const backLabel = backTarget === 'ActiveJob' ? 'Back to active job' : 'Back to services';
 
   const request = useMemo(
-    () => serviceRequests.find((item) => item.id === requestId) || null,
-    [requestId, serviceRequests],
+    () => (
+      serviceRequests.find((item) => item.id === requestId)
+      || (activeJob && (activeJob.id === requestId || activeJob.requestId === requestId) ? activeJob : null)
+    ),
+    [activeJob, requestId, serviceRequests],
   );
 
   const statusMeta = useMemo(
@@ -208,6 +214,7 @@ export function JobDetailsScreen({ route, goBack }) {
     ? [
         { label: 'Category', value: request.categoryId || 'Not selected yet' },
         { label: 'Services', value: request.title || 'Not selected yet' },
+        ...(request.selectedOptionTitle ? [{ label: 'Selected option', value: request.selectedOptionTitle }] : []),
         { label: 'Timing', value: formatTimingLabel(request) },
         {
           label: 'Address',
@@ -254,10 +261,17 @@ export function JobDetailsScreen({ route, goBack }) {
       <ScrollView contentContainerStyle={styles.wrap} showsVerticalScrollIndicator={false}>
 
         {/* ── Back button ── */}
-        <BackButton onPress={() => goBack('Services')} />
+        <BackButton label={backLabel} onPress={() => goBack(backTarget)} />
 
         {/* ── Hero banner ── */}
         <HeroBanner statusMeta={statusMeta} toneStyle={toneStyle} request={request} />
+
+        {/* ── On-site service & price adjustment ── */}
+        <OnSitePriceAdjustmentCard
+          autoExpand={Boolean(route?.params?.openAdjustment)}
+          request={request}
+          serviceCatalog={serviceCatalog}
+        />
 
         {/* ── Progress stepper ── */}
         <View style={styles.sectionCard}>

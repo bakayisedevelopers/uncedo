@@ -1,4 +1,4 @@
-import { BrowserRouter as Router, Navigate, Route, Routes } from 'react-router-dom';
+import { BrowserRouter as Router, Navigate, Route, Routes, useSearchParams } from 'react-router-dom';
 import HomeReelsPage from './pages/HomeReelsPage';
 import LandingPage from './pages/LandingPage';
 import PoliciesPage from './pages/PoliciesPage';
@@ -16,12 +16,22 @@ import WhatsAppAccountDeletionPage from './pages/WhatsAppAccountDeletionPage';
 import PaystackDemoPage from './pages/PaystackDemoPage';
 import { AuthProvider } from './context/AuthContext';
 
+function ShareRedirectRoute() {
+  const [searchParams] = useSearchParams();
+  const serviceId = String(searchParams.get('service') || '').trim();
+  const from = String(searchParams.get('from') || '').trim().toLowerCase();
+  const basePath = from === 'services' ? '/services' : '/';
+  const destination = serviceId ? `${basePath}?service=${encodeURIComponent(serviceId)}` : basePath;
+  return <Navigate to={destination} replace />;
+}
+
 export default function App() {
   return (
     <AuthProvider>
       <Router future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
         <Routes>
           <Route path="/" element={<HomeReelsPage />} />
+          <Route path="/share" element={<ShareRedirectRoute />} />
           <Route path="/about" element={<LandingPage />} />
           <Route path="/for-paystack" element={<PaystackDemoPage />} />
           <Route path="/policies" element={<PoliciesPage />} />

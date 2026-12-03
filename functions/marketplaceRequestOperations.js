@@ -322,6 +322,17 @@ function createMarketplaceRequestOperations({ db, admin }) {
       }
 
       const user = userSnap.exists ? userSnap.data() || {} : {};
+      const identityFreezeSnap = identityId
+        ? await transaction.get(db.collection('whatsappIdentities').doc(String(identityId).trim()))
+        : null;
+      const identityFreezeData = identityFreezeSnap?.exists ? (identityFreezeSnap.data() || {}) : {};
+      if (user.bookingFrozen === true || user.suspended === true || user.blocked === true || identityFreezeData.bookingFrozen === true) {
+        return {
+          code: 'booking-frozen',
+          freezeCaseId: String(user.freezeCaseId || identityFreezeData.freezeCaseId || '').trim(),
+          message: 'Your bookings are temporarily frozen while our safety team reviews a case. An Uncedo support specialist will follow up shortly.',
+        };
+      }
       if (String(user.accountStatus || '').trim().toLowerCase() === 'pending_deletion') {
         return {
           code: 'account-pending-deletion',
@@ -711,6 +722,18 @@ function createMarketplaceRequestOperations({ db, admin }) {
 
       const userSnap = await transaction.get(db.collection('users').doc(ownerId));
       const user = userSnap.exists ? userSnap.data() || {} : {};
+      const originIdentityId = String(request.originIdentityId || '').trim();
+      const originIdentitySnap = originIdentityId
+        ? await transaction.get(db.collection('whatsappIdentities').doc(originIdentityId))
+        : null;
+      const originIdentityData = originIdentitySnap?.exists ? (originIdentitySnap.data() || {}) : {};
+      if (user.bookingFrozen === true || user.suspended === true || user.blocked === true || originIdentityData.bookingFrozen === true) {
+        return {
+          code: 'booking-frozen',
+          freezeCaseId: String(user.freezeCaseId || originIdentityData.freezeCaseId || '').trim(),
+          message: 'Your bookings are temporarily frozen while our safety team reviews a case. An Uncedo support specialist will follow up shortly.',
+        };
+      }
       if (String(user.accountStatus || '').trim().toLowerCase() === 'pending_deletion') {
         return {
           code: 'account-pending-deletion',
