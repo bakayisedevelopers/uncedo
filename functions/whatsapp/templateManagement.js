@@ -1,5 +1,8 @@
 'use strict';
 
+const fs = require('node:fs');
+const path = require('node:path');
+
 const GRAPH_API_BASE = 'https://graph.facebook.com';
 const TEMPLATE_FIELDS = 'id,name,status,category,language,components';
 const MAX_PAGES = 100;
@@ -27,6 +30,21 @@ const TEMPLATE_BINDINGS = Object.freeze({
   ]),
   uncedo_cash_confirmation: Object.freeze([
     ['WHATSAPP_CASH_CONFIRMATION_TEMPLATE_NAME', 'WHATSAPP_CASH_CONFIRMATION_TEMPLATE_LANGUAGE'],
+  ]),
+  uncedo_service_offer: Object.freeze([
+    ['WHATSAPP_MARKETING_OFFER_TEMPLATE_NAME', 'WHATSAPP_MARKETING_OFFER_TEMPLATE_LANGUAGE'],
+  ]),
+  uncedo_case_notice: Object.freeze([
+    ['WHATSAPP_CASE_NOTICE_TEMPLATE_NAME', 'WHATSAPP_CASE_NOTICE_TEMPLATE_LANGUAGE'],
+  ]),
+  uncedo_admin_message: Object.freeze([
+    ['WHATSAPP_ADMIN_MESSAGE_TEMPLATE_NAME', 'WHATSAPP_ADMIN_MESSAGE_TEMPLATE_LANGUAGE'],
+  ]),
+  uncedo_admin_message_image: Object.freeze([
+    ['WHATSAPP_ADMIN_MESSAGE_IMAGE_TEMPLATE_NAME', 'WHATSAPP_ADMIN_MESSAGE_IMAGE_TEMPLATE_LANGUAGE'],
+  ]),
+  uncedo_admin_message_document: Object.freeze([
+    ['WHATSAPP_ADMIN_MESSAGE_DOCUMENT_TEMPLATE_NAME', 'WHATSAPP_ADMIN_MESSAGE_DOCUMENT_TEMPLATE_LANGUAGE'],
   ]),
 });
 
@@ -187,6 +205,118 @@ function buildUncedoTemplateCatalogue({ languageCode = 'en_US' } = {}) {
         ['REQ-123456', 'R500.00'],
       )],
     },
+    {
+      name: 'uncedo_service_offer',
+      language,
+      category: 'MARKETING',
+      purpose: 'Send a promotional service offer or discount with image, description, price, reference, and Book now button',
+      sampleHeaderImagePath: path.resolve(__dirname, 'samples', 'uncedo_service_offer_sample.jpg'),
+      senderContract: { headerFormat: 'IMAGE', bodyParameterCount: 5, quickReplyButtons: ['Book now'] },
+      components: [
+        {
+          type: 'HEADER',
+          format: 'IMAGE',
+        },
+        bodyComponent(
+          'Uncedo Special Offer: {{1}}\n\n*{{2}}*\n{{3}}\n\nOffer price: *{{4}}*\nReference: *{{5}}*\n\nWould you like to book this service? Tap *Book now* below or reply with this reference to lock in your booking.',
+          [
+            'Hi Nomsa, it is month-end and you may be due for your next hairstyle — enjoy R70 off this week!',
+            'Knotless Braids (Medium, Waist Length)',
+            'Neat, lightweight medium knotless braids installed at your home or chosen address by a verified Uncedo stylist.',
+            'R380.00 (was R450.00)',
+            'OFFER-8K2M9Q',
+          ],
+        ),
+        {
+          type: 'FOOTER',
+          text: 'Reply "opt out" anytime to stop marketing offers.',
+        },
+        {
+          type: 'BUTTONS',
+          buttons: [
+            { type: 'QUICK_REPLY', text: 'Book now' },
+          ],
+        },
+      ],
+    },
+    {
+      name: 'uncedo_case_notice',
+      language,
+      category: 'UTILITY',
+      purpose: 'Notify a helper or customer about an open safety/operations case, matching freeze, or admin resolution outside 24 hours',
+      senderContract: { bodyParameterCount: 3, quickReplyButtons: [] },
+      components: [
+        bodyComponent(
+          'Uncedo Case Notice (*{{1}}*)\n\nRegarding: {{2}}\n\n{{3}}\n\nReply to this chat if you need to share details or speak with Uncedo Operations.',
+          [
+            'CASE-8A2C1D',
+            'Safety and conduct review',
+            'Your account matching availability is temporarily paused while Uncedo Operations reviews this case.',
+          ],
+        ),
+      ],
+    },
+    {
+      name: 'uncedo_admin_message',
+      language,
+      category: 'UTILITY',
+      purpose: 'Deliver a generic two-way Uncedo Operations message to a helper or customer outside the 24-hour service window',
+      senderContract: { bodyParameterCount: 3, quickReplyButtons: [] },
+      components: [
+        bodyComponent(
+          'Message from Uncedo Operations ({{1}}):\n\n{{2}}\n\nReference: {{3}}. Reply directly to this message to respond to our team.',
+          [
+            'Helper follow-up',
+            'Please confirm your availability for today and let us know if you need any assistance from Operations.',
+            'REF-ADMIN-104',
+          ],
+        ),
+      ],
+    },
+    {
+      name: 'uncedo_admin_message_image',
+      language,
+      category: 'UTILITY',
+      purpose: 'Deliver a generic Uncedo Operations message with an attached image outside the 24-hour service window',
+      sampleHeaderImagePath: path.resolve(__dirname, 'samples', 'uncedo_service_offer_sample.jpg'),
+      senderContract: { headerFormat: 'IMAGE', bodyParameterCount: 3, quickReplyButtons: [] },
+      components: [
+        {
+          type: 'HEADER',
+          format: 'IMAGE',
+        },
+        bodyComponent(
+          'Message from Uncedo Operations ({{1}}):\n\n{{2}}\n\nReference: {{3}}. Reply directly to this message to respond to our team.',
+          [
+            'Helper follow-up',
+            'Please review the attached image and reply here if you have any questions for Uncedo Operations.',
+            'REF-ADMIN-105',
+          ],
+        ),
+      ],
+    },
+    {
+      name: 'uncedo_admin_message_document',
+      language,
+      category: 'UTILITY',
+      purpose: 'Deliver a generic Uncedo Operations message with an attached document outside the 24-hour service window',
+      sampleHeaderMediaPath: path.resolve(__dirname, 'samples', 'uncedo_admin_message_sample.pdf'),
+      senderContract: { headerFormat: 'DOCUMENT', bodyParameterCount: 3, quickReplyButtons: [] },
+      components: [
+        {
+          type: 'HEADER',
+          format: 'DOCUMENT',
+        },
+        bodyComponent(
+          'Message from Uncedo Operations ({{1}}):\n\n{{2}}\n\nReference: {{3}}. Reply directly to this message to respond to our team.',
+          [
+            'Case documentation',
+            'Please review the attached document from Uncedo Operations and reply directly to this message.',
+            'REF-ADMIN-106',
+          ],
+        ),
+      ],
+    },
   ];
   for (const template of catalogue) validateTemplateDefinition(template);
   return catalogue;
@@ -216,8 +346,15 @@ function validateTemplateDefinition(template) {
   validateTemplateName(template?.name);
   validateLanguageCode(template?.language);
   const category = String(template?.category || '').toUpperCase();
-  if (!['AUTHENTICATION', 'UTILITY'].includes(category)) throw new Error(`Unsupported category for ${template?.name || 'template'}.`);
+  if (!['AUTHENTICATION', 'UTILITY', 'MARKETING'].includes(category)) throw new Error(`Unsupported category for ${template?.name || 'template'}.`);
   if (!Array.isArray(template?.components) || !template.components.length) throw new Error('A template must define components.');
+  const expectedHeaderFormat = String(template.senderContract?.headerFormat || '').toUpperCase();
+  if (expectedHeaderFormat) {
+    const header = template.components.find((component) => String(component.type || '').toUpperCase() === 'HEADER');
+    if (!header || String(header.format || '').toUpperCase() !== expectedHeaderFormat) {
+      throw new Error(`Template ${template.name} is missing a ${expectedHeaderFormat} header component.`);
+    }
+  }
   const body = template.components.find((component) => String(component.type || '').toUpperCase() === 'BODY');
   if (!body) throw new Error(`Template ${template.name} is missing a body component.`);
   const bodyCount = category === 'AUTHENTICATION' ? 1 : countPlaceholders(body.text);
@@ -252,6 +389,12 @@ function validateExistingTemplate(template, expected) {
   if (String(template?.language || '') !== expected.language) errors.push('language');
   if (String(template?.category || '').toUpperCase() !== expected.category) errors.push('category');
   const components = Array.isArray(template?.components) ? template.components : [];
+  const expectedHeaderFormat = String(expected.senderContract?.headerFormat || '').toUpperCase();
+  if (expectedHeaderFormat) {
+    const header = components.find((component) => String(component?.type || '').toUpperCase() === 'HEADER');
+    if (!header) errors.push('header_component');
+    else if (String(header.format || '').toUpperCase() !== expectedHeaderFormat) errors.push('header_format');
+  }
   const body = components.find((component) => String(component?.type || '').toUpperCase() === 'BODY');
   if (!body) errors.push('body_component');
   else if (expected.category !== 'AUTHENTICATION'
@@ -261,9 +404,11 @@ function validateExistingTemplate(template, expected) {
   const desiredButtons = expected.senderContract.quickReplyButtons || [];
   if (expected.category === 'AUTHENTICATION') {
     const otpButton = actualButtons[0];
-    if (actualButtons.length !== 1
-      || String(otpButton?.type || '').toUpperCase() !== 'OTP'
-      || String(otpButton?.otp_type || '').toUpperCase() !== 'COPY_CODE') errors.push('otp_button');
+    const isLegacyOtpButton = String(otpButton?.type || '').toUpperCase() === 'OTP'
+      && String(otpButton?.otp_type || '').toUpperCase() === 'COPY_CODE';
+    const isMetaUrlOtpButton = String(otpButton?.type || '').toUpperCase() === 'URL'
+      && /otp_type=COPY_CODE/i.test(String(otpButton?.url || ''));
+    if (actualButtons.length !== 1 || (!isLegacyOtpButton && !isMetaUrlOtpButton)) errors.push('otp_button');
     if (!body) errors.push('authentication_body');
   } else {
     if (actualButtons.length !== desiredButtons.length) errors.push('button_count');
@@ -383,6 +528,81 @@ function createMetaTemplateManager({
     return filterTemplates(records, filters);
   }
 
+  async function uploadSampleMediaHandle(mediaPath) {
+    const resolvedPath = String(mediaPath || '').trim();
+    if (!resolvedPath || !fs.existsSync(resolvedPath)) {
+      throw new MetaTemplateError('Sample header media file is missing for template submission.', { category: 'template_request' });
+    }
+    const fileBytes = fs.readFileSync(resolvedPath);
+    const ext = path.extname(resolvedPath).toLowerCase();
+    const mimeType = ext === '.pdf' ? 'application/pdf' : ext === '.png' ? 'image/png' : 'image/jpeg';
+
+    const appResponse = await fetchImpl(`${GRAPH_API_BASE}/${version}/app?fields=id`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(20_000),
+    });
+    const appData = await appResponse.json().catch(() => null);
+    const appId = String(appData?.id || '').trim();
+    if (!appResponse.ok || !/^\d{5,30}$/.test(appId)) {
+      const metaError = appData?.error || {};
+      const diagnosis = classifyTemplateApiError(appResponse.status, metaError.code);
+      throw new MetaTemplateError(diagnosis.message, {
+        status: Number(appResponse.status || 0),
+        code: metaError.code,
+        subcode: metaError.error_subcode,
+        fbtraceId: metaError.fbtrace_id,
+        category: diagnosis.category,
+      });
+    }
+
+    const sessionUrl = new URL(`${GRAPH_API_BASE}/${version}/${encodeURIComponent(appId)}/uploads`);
+    sessionUrl.searchParams.set('file_length', String(fileBytes.length));
+    sessionUrl.searchParams.set('file_type', mimeType);
+    const sessionResponse = await fetchImpl(sessionUrl.toString(), {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(20_000),
+    });
+    const sessionData = await sessionResponse.json().catch(() => null);
+    const uploadSessionId = String(sessionData?.id || '').trim();
+    if (!sessionResponse.ok || !uploadSessionId) {
+      const metaError = sessionData?.error || {};
+      const diagnosis = classifyTemplateApiError(sessionResponse.status, metaError.code);
+      throw new MetaTemplateError(diagnosis.message, {
+        status: Number(sessionResponse.status || 0),
+        code: metaError.code,
+        subcode: metaError.error_subcode,
+        fbtraceId: metaError.fbtrace_id,
+        category: diagnosis.category,
+      });
+    }
+
+    const uploadResponse = await fetchImpl(`${GRAPH_API_BASE}/${version}/${uploadSessionId}`, {
+      method: 'POST',
+      headers: {
+        Authorization: `OAuth ${token}`,
+        file_offset: '0',
+      },
+      body: fileBytes,
+      signal: AbortSignal.timeout(30_000),
+    });
+    const uploadData = await uploadResponse.json().catch(() => null);
+    const handle = String(uploadData?.h || '').trim();
+    if (!uploadResponse.ok || !handle) {
+      const metaError = uploadData?.error || {};
+      const diagnosis = classifyTemplateApiError(uploadResponse.status, metaError.code);
+      throw new MetaTemplateError(diagnosis.message, {
+        status: Number(uploadResponse.status || 0),
+        code: metaError.code,
+        subcode: metaError.error_subcode,
+        fbtraceId: metaError.fbtrace_id,
+        category: diagnosis.category,
+      });
+    }
+    return handle;
+  }
+
   async function submitMissingTemplates({ catalogue, approvedTemplateNames = [], existingTemplates = null }) {
     const approved = new Set((Array.isArray(approvedTemplateNames) ? approvedTemplateNames : [])
       .map((name) => String(name || '').trim()).filter(Boolean));
@@ -410,6 +630,17 @@ function createMetaTemplateManager({
         });
         continue;
       }
+      let componentsToSubmit = template.components;
+      const headerComponent = (template.components || []).find((c) => String(c?.type || '').toUpperCase() === 'HEADER');
+      const headerFormat = String(headerComponent?.format || '').toUpperCase();
+      if (headerComponent && ['IMAGE', 'DOCUMENT'].includes(headerFormat) && !headerComponent.example?.header_handle?.length) {
+        const headerHandle = await uploadSampleMediaHandle(template.sampleHeaderMediaPath || template.sampleHeaderImagePath);
+        componentsToSubmit = template.components.map((component) => (
+          String(component?.type || '').toUpperCase() === 'HEADER'
+            ? { ...component, example: { header_handle: [headerHandle] } }
+            : component
+        ));
+      }
       const response = await request({
         method: 'POST',
         retryGet: false,
@@ -417,7 +648,7 @@ function createMetaTemplateManager({
           name: template.name,
           language: template.language,
           category: template.category,
-          components: template.components,
+          components: componentsToSubmit,
         },
       });
       results.push({

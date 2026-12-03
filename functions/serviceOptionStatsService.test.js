@@ -146,3 +146,62 @@ test('attachStatsToFeedItems attaches default zeroes and matched stats', () => {
   assert.deepEqual(items[0].stats, { likes: 5, shares: 2, asks: 3, bookings: 4 });
   assert.deepEqual(items[1].stats, { likes: 0, shares: 0, asks: 0, bookings: 0 });
 });
+
+test('variation stats stay isolated per variation under the same service and option', async () => {
+  const db = createInMemoryDb();
+
+  await recordOptionEngagement({
+    db,
+    serviceId: 'cleaning',
+    optionId: 'hand_washing_laundry',
+    variationKey: 'f405a1bebf',
+    action: 'like',
+  });
+  await recordOptionEngagement({
+    db,
+    serviceId: 'cleaning',
+    optionId: 'hand_washing_laundry',
+    variationKey: 'f405a1bebf',
+    action: 'share',
+  });
+  await recordConfirmedBookingStatOnce({
+    db,
+    requestId: 'req_var_1',
+    requestData: {
+      status: 'matching',
+      serviceIds: ['cleaning'],
+      selectedOptionId: 'hand_washing_laundry',
+      variationKey: '9c22ab1234',
+    },
+  });
+
+  const statsMap = new Map();
+  for (const [fullKey, data] of db.store.entries()) {
+    if (fullKey.startsWith('serviceOptionStats/')) {
+      statsMap.set(data.statKey, {
+        likes: data.likesCount || 0,
+        shares: data.sharesCount || 0,
+        asks: data.asksCount || 0,
+        bookings: data.bookingsCount || 0,
+      });
+    }
+  }
+
+  const items = attachStatsToFeedItems([
+    {
+      id: 'cleaning__hand_washing_laundry__f405a1bebf',
+      serviceId: 'cleaning',
+      optionId: 'hand_washing_laundry',
+      variationKey: 'f405a1bebf',
+    },
+    {
+      id: 'cleaning__hand_washing_laundry__9c22ab1234',
+      serviceId: 'cleaning',
+      optionId: 'hand_washing_laundry',
+      variationKey: '9c22ab1234',
+    },
+  ], statsMap);
+
+  assert.deepEqual(items[0].stats, { likes: 1, shares: 1, asks: 0, bookings: 0 });
+  assert.deepEqual(items[1].stats, { likes: 0, shares: 0, asks: 0, bookings: 1 });
+});

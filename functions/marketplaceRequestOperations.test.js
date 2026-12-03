@@ -773,3 +773,41 @@ test('quoteDraft computes live demand/supply multiplier capped 1..1.35 and confi
   assert.equal(submittedDoc.totalAmount, quoted.quote.total);
   assert.equal(submittedDoc.pricingSnapshot.schedulePricing.demandSupplyMultiplier, 1.25);
 });
+
+test('blocks createDraft and confirmDraft when customer or WhatsApp identity has a safety booking freeze', async () => {
+  const operationsDb = createFirestoreMock({
+    ...catalog,
+    'users/cust-frozen': { uid: 'cust-frozen', role: 'customer', bookingFrozen: true, freezeCaseId: 'CASE-FROZEN' },
+    'users/cust-wa-frozen': { uid: 'cust-wa-frozen', role: 'customer', bookingFrozen: false },
+    'whatsappIdentities/wa_id_frozen': { identityId: 'wa_id_frozen', linkedFirebaseUid: 'cust-wa-frozen', bookingFrozen: true, freezeCaseId: 'CASE-WA-99' },
+  });
+  const ops = createMarketplaceRequestOperations({
+    db: operationsDb,
+    admin: { firestore: { FieldValue: { serverTimestamp: () => 'server-time' } } },
+  });
+  const now = Date.parse('2026-04-14T08:00:00Z');
+
+  const blockedUser = await ops.createDraft({
+    requestId: 'frozen-req-1',
+    principalId: 'cust-frozen',
+    categoryId: 'car_wash',
+    serviceIds: ['full_body_wash'],
+    structuredAnswers: answers,
+    now,
+  });
+  assert.equal(blockedUser.code, 'booking-frozen');
+  assert.equal(blockedUser.freezeCaseId, 'CASE-FROZEN');
+
+  const blockedWa = await ops.createDraft({
+    requestId: 'frozen-req-2',
+    principalId: 'cust-wa-frozen',
+    identityId: 'wa_id_frozen',
+    categoryId: 'car_wash',
+    serviceIds: ['full_body_wash'],
+    structuredAnswers: answers,
+    now,
+  });
+  assert.equal(blockedWa.code, 'booking-frozen');
+  assert.equal(blockedWa.freezeCaseId, 'CASE-WA-99');
+});
+

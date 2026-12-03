@@ -91,9 +91,21 @@ function geminiResponseText(response) {
     .join('');
 }
 
+function extractGeminiQuotaReason(message = '') {
+  const lower = String(message || '').toLowerCase();
+  if (/free_tier|limit:\s*0\b/.test(lower)) {
+    return 'free_tier_limit_zero';
+  }
+  if (/exceeded your current quota|check your plan and billing|insufficient.?quota/.test(lower)) {
+    return 'quota_exhausted';
+  }
+  return '';
+}
+
 function createVertexGeminiError(error, model) {
   const status = Number(error?.status || error?.response?.status || error?.statusCode || 0);
   const message = String(error?.message || '').toLowerCase();
+  const quotaReason = extractGeminiQuotaReason(message);
   let code = 'gemini_vertex_request_failed';
   if (/api.{0,50}(disabled|not been used)|serviceusage.*disabled/.test(message)) {
     code = 'gemini_vertex_service_disabled';
@@ -109,6 +121,7 @@ function createVertexGeminiError(error, model) {
 
   const normalized = new Error('Gemini Agent Platform request failed.');
   normalized.code = code;
+  if (quotaReason) normalized.quotaReason = quotaReason;
   const diagnostic = classifyFailure({
     provider: 'gemini',
     status,
@@ -116,7 +129,7 @@ function createVertexGeminiError(error, model) {
     model,
   });
   if (code === 'gemini_vertex_service_disabled') diagnostic.failureClass = 'service_not_enabled';
-  else if (code === 'gemini_vertex_billing_disabled') diagnostic.failureClass = 'billing_disabled';
+  else if (code === 'gemini_vertex_billing_disabled' || quotaReason === 'free_tier_limit_zero') diagnostic.failureClass = 'billing_disabled';
   else if (code === 'gemini_vertex_timeout') diagnostic.failureClass = 'timeout';
   else if (code === 'gemini_vertex_network_error') diagnostic.failureClass = 'network_error';
   else if (status === 400 && /schema|response.?mime|structured output/.test(message)) diagnostic.failureClass = 'invalid_request_schema';
@@ -127,6 +140,7 @@ function createVertexGeminiError(error, model) {
 function createApiKeyGeminiError(error, model) {
   const status = Number(error?.status || error?.response?.status || error?.statusCode || 0);
   const message = String(error?.message || '').toLowerCase();
+  const quotaReason = extractGeminiQuotaReason(message);
   let code = 'gemini_api_key_request_failed';
   if (/api.{0,50}(disabled|not been used)|serviceusage.*disabled/.test(message)) {
     code = 'gemini_api_key_service_disabled';
@@ -142,6 +156,7 @@ function createApiKeyGeminiError(error, model) {
 
   const normalized = new Error('Gemini AI Studio request failed.');
   normalized.code = code;
+  if (quotaReason) normalized.quotaReason = quotaReason;
   const diagnostic = classifyFailure({
     provider: 'gemini',
     status,
@@ -149,7 +164,7 @@ function createApiKeyGeminiError(error, model) {
     model,
   });
   if (code === 'gemini_api_key_service_disabled') diagnostic.failureClass = 'service_not_enabled';
-  else if (code === 'gemini_api_key_billing_disabled') diagnostic.failureClass = 'billing_disabled';
+  else if (code === 'gemini_api_key_billing_disabled' || quotaReason === 'free_tier_limit_zero') diagnostic.failureClass = 'billing_disabled';
   else if (code === 'gemini_api_key_timeout') diagnostic.failureClass = 'timeout';
   else if (code === 'gemini_api_key_network_error') diagnostic.failureClass = 'network_error';
   else if (/api key.{0,30}(invalid|not valid)|invalid api key/.test(message)) diagnostic.failureClass = 'authentication';
@@ -161,7 +176,7 @@ function createApiKeyGeminiError(error, model) {
 function isTransientApiKeyGeminiError(error) {
   const status = Number(error?.status || error?.response?.status || error?.statusCode || 0);
   const message = String(error?.message || '').toLowerCase();
-  if (/api key.{0,30}(invalid|not valid)|invalid api key|permission_denied|billing|quota|plan and billing/.test(message)) {
+  if (/api key.{0,30}(invalid|not valid)|invalid api key|permission_denied|billing|quota|plan and billing|free_tier|limit:\s*0\b/.test(message)) {
     return false;
   }
   if (status === 429 || status === 500 || status === 502 || status === 503 || status === 504) {

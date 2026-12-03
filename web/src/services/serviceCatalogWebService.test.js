@@ -103,10 +103,21 @@ test('filterBrowseServiceOptions and buildCatalogCategories filter by search, ca
     filterBrowseServiceOptions(items, { onlyLiked: true, likedIds: new Set([items[0].id]) }).length,
     1,
   );
-  assert.match(
-    buildWhatsAppOptionBookingUrl({ title: 'Knotless Braids', parentServiceLabel: 'Hair Braiding' }),
-    /^https:\/\/wa\.me\/27605239926\?text=/,
-  );
+  const bookingUrl = buildWhatsAppOptionBookingUrl({
+    title: 'Knotless Braids',
+    description: 'Lightweight neat knotless braids fitted comfortably at home.',
+    parentServiceLabel: 'Hair Braiding',
+    priceLabel: 'R315',
+    travelFee: 35,
+    lockCode: 'UNC-7K4M9P',
+  });
+  assert.match(bookingUrl, /^https:\/\/wa\.me\/27605239926\?text=/);
+  const decodedBooking = decodeURIComponent(bookingUrl.split('?text=')[1]);
+  assert.match(decodedBooking, /found this service on your website.*\(Ref: UNC-7K4M9P\)/i);
+  assert.match(decodedBooking, /Knotless Braids/);
+  assert.match(decodedBooking, /Lightweight neat knotless braids fitted comfortably at home\./);
+  assert.match(decodedBooking, /Website quote: R315 \(incl\. R35 travel\)/);
+  assert.doesNotMatch(decodedBooking, /Hair Braiding|•/);
   assert.match(
     buildWhatsAppQuestionUrl({
       title: 'Knotless Braids',
@@ -117,7 +128,11 @@ test('filterBrowseServiceOptions and buildCatalogCategories filter by search, ca
   );
   assert.equal(
     buildShareServiceUrl('https://bakayise-uncedo-latest.web.app/', 'hair_braids__knotless_0'),
-    'https://bakayise-uncedo-latest.web.app/?service=hair_braids__knotless_0',
+    'https://bakayise-uncedo-latest.web.app/share?service=hair_braids__knotless_0',
+  );
+  assert.equal(
+    buildShareServiceUrl('https://bakayise-uncedo-latest.web.app', 'hair_braids__knotless_0', '/services'),
+    'https://bakayise-uncedo-latest.web.app/share?service=hair_braids__knotless_0&from=services',
   );
 
   const prioritized = shuffleServiceOptions(items, { priorityId: items[1].id });
@@ -136,6 +151,8 @@ test('filterBrowseServiceOptions and buildCatalogCategories filter by search, ca
   });
   assert.equal(aiPayload.serviceId, 'hair_braids');
   assert.equal(aiPayload.optionId, 'knotless');
+  assert.equal(aiPayload.variationKey, 'base');
+  assert.equal(aiPayload.feedItemId, items[0].id);
   assert.equal(aiPayload.optionTitle, 'Knotless Braids');
   assert.equal(aiPayload.message, 'How long does knotless braiding take?');
   assert.equal(aiPayload.history.length, 2);

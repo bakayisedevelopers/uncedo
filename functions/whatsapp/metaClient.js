@@ -214,6 +214,33 @@ function createMetaWhatsAppClient({ accessToken, phoneNumberId, graphApiVersion,
           : { type, document: { id: mediaId, filename: String(filename || 'attachment').slice(0, 120), ...(caption ? { caption: String(caption).slice(0, 1024) } : {}) } };
       return sendPayload(to, body);
     },
+
+    async uploadTemplateMedia({ to, buffer, mimeType, mediaType, filename }) {
+      const type = String(mediaType || '').trim().toLowerCase();
+      if (!['image', 'document'].includes(type)) throw new Error('WhatsApp template media type must be image or document.');
+      const recipient = normalizeRecipient(to);
+      if (!recipient) throw new Error('A valid WhatsApp recipient is required.');
+      if (!isRecipientAllowed(recipient)) {
+        const error = new Error('This recipient is not enabled for WhatsApp delivery in the current testing cohort.');
+        error.code = 'recipient-not-allowlisted';
+        throw error;
+      }
+      const contentType = String(mimeType || '').split(';')[0].trim().toLowerCase();
+      if (type === 'image' && !['image/jpeg', 'image/png', 'image/webp'].includes(contentType)) {
+        throw new Error('Template image attachments must be JPEG, PNG, or WEBP.');
+      }
+      if (type === 'document' && !['application/pdf', 'text/plain', 'application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'].includes(contentType)) {
+        throw new Error('Template document attachments must be PDF, TXT, DOC, or DOCX.');
+      }
+      if (!OUTBOUND_MEDIA_SIGNATURES[contentType]
+        || !Buffer.isBuffer(buffer)
+        || buffer.length > Number(OUTBOUND_MEDIA_MAX_BYTES[contentType] || 0)
+        || !hasValidSignature(buffer, OUTBOUND_MEDIA_SIGNATURES[contentType])) {
+        throw new Error('WhatsApp outbound media content does not match its declared type or size.');
+      }
+      const mediaId = await uploadMedia({ buffer, mimeType: contentType, filename });
+      return { mediaId, mediaType: type, mimeType: contentType };
+    },
   };
 }
 

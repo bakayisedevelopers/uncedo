@@ -20,10 +20,19 @@ const credentials = {
   graphApiVersion: 'v99.0',
 };
 
-test('catalogue includes minimal current contracts for OTP, offers, support, lifecycle, and cash', () => {
+test('catalogue includes contracts for OTP, offers, support, lifecycle, cash, marketing offer, case notice, and admin outreach', () => {
   const catalogue = buildUncedoTemplateCatalogue({ languageCode: 'en_US' });
   assert.deepEqual(catalogue.map(({ name }) => name), [
-    'uncedo_auth_otp', 'uncedo_helper_offer', 'uncedo_support_reply', 'uncedo_service_update', 'uncedo_cash_confirmation',
+    'uncedo_auth_otp',
+    'uncedo_helper_offer',
+    'uncedo_support_reply',
+    'uncedo_service_update',
+    'uncedo_cash_confirmation',
+    'uncedo_service_offer',
+    'uncedo_case_notice',
+    'uncedo_admin_message',
+    'uncedo_admin_message_image',
+    'uncedo_admin_message_document',
   ]);
   assert.equal(catalogue[0].category, 'AUTHENTICATION');
   assert.equal(catalogue[0].components.at(-1).buttons[0].otp_type, 'COPY_CODE');
@@ -31,6 +40,14 @@ test('catalogue includes minimal current contracts for OTP, offers, support, lif
   assert.equal(catalogue[1].components.at(-1).buttons.length, 2);
   assert.equal(catalogue[4].senderContract.bodyParameterCount, 2);
   assert.deepEqual(catalogue[4].senderContract.quickReplyButtons, []);
+  assert.equal(catalogue[5].category, 'MARKETING');
+  assert.equal(catalogue[5].senderContract.headerFormat, 'IMAGE');
+  assert.equal(catalogue[5].senderContract.bodyParameterCount, 5);
+  assert.deepEqual(catalogue[5].senderContract.quickReplyButtons, ['Book now']);
+  assert.equal(catalogue[6].category, 'UTILITY');
+  assert.equal(catalogue[6].senderContract.bodyParameterCount, 3);
+  assert.equal(catalogue[8].senderContract.headerFormat, 'IMAGE');
+  assert.equal(catalogue[9].senderContract.headerFormat, 'DOCUMENT');
   for (const template of catalogue) assert.equal(validateTemplateDefinition(template).valid, true);
 });
 
@@ -96,17 +113,44 @@ test('existing template compatibility validates approval payload structure, OTP 
   assert.ok(wrongOffer.errors.includes('button_0'));
 });
 
+test('existing template compatibility validates Meta COPY_CODE URL format and image header templates', () => {
+  const catalogue = buildUncedoTemplateCatalogue();
+  const authMetaFormat = validateExistingTemplate({
+    name: 'uncedo_auth_otp',
+    language: 'en_US',
+    category: 'AUTHENTICATION',
+    status: 'APPROVED',
+    components: [
+      { type: 'BODY', text: '*{{1}}* is your verification code.' },
+      { type: 'BUTTONS', buttons: [{ type: 'URL', text: 'Copy code', url: 'https://www.whatsapp.com/otp/code/?otp_type=COPY_CODE&code=otp{{1}}' }] },
+    ],
+  }, catalogue[0]);
+  assert.equal(authMetaFormat.compatible, true);
+
+  const marketingOffer = validateExistingTemplate({
+    ...catalogue[5], status: 'APPROVED',
+  }, catalogue[5]);
+  assert.equal(marketingOffer.compatible, true);
+
+  const missingHeader = validateExistingTemplate({
+    ...catalogue[5],
+    components: catalogue[5].components.filter((c) => c.type !== 'HEADER'),
+  }, catalogue[5]);
+  assert.equal(missingHeader.compatible, false);
+  assert.ok(missingHeader.errors.includes('header_component'));
+});
+
 test('preview is JSON and explicitly states that it performs no Meta request', () => {
   const preview = JSON.parse(toPreviewJSON(buildUncedoTemplateCatalogue()));
   assert.equal(preview.mode, 'preview-only');
   assert.match(preview.note, /No Meta endpoint was contacted/);
-  assert.equal(preview.templates.length, 5);
+  assert.equal(preview.templates.length, 10);
 });
 
 test('CLI preview needs no cloud credentials and approval submission requires an exact target WABA', async () => {
   let output = '';
   await runCli(['--preview'], {}, { write: (value) => { output += value; } });
-  assert.equal(JSON.parse(output).templates.length, 5);
+  assert.equal(JSON.parse(output).templates.length, 10);
   const parsed = parseArguments(['--submit', '--approve-template', 'uncedo_helper_offer', '--confirm-waba', '123456789012345']);
   assert.equal(parsed.mode, 'submit');
   assert.deepEqual(parsed.approvedNames, ['uncedo_helper_offer']);
@@ -256,4 +300,61 @@ test('Firebase config output includes only compatible approved templates', () =>
   assert.match(generated.text, /^WHATSAPP_TEMPLATE_PAYMENT_REQUIRED_NAME=uncedo_service_update$/m);
   assert.match(generated.text, /^WHATSAPP_SUPPORT_REPLY_TEMPLATE_NAME=$/m);
   assert.doesNotMatch(generated.text, /uncedo_support_reply/);
+});
+
+test('image header template uploads sample media via Meta Resumable Upload API before submission', async () => {
+  const catalogue = buildUncedoTemplateCatalogue();
+  const requests = [];
+  const manager = createMetaTemplateManager({
+    ...credentials,
+    fetchImpl: async (url, options) => {
+      const target = String(url);
+      requests.push({ url: target, method: options.method, body: options.body });
+      if (target.includes('/app?fields=id')) return { ok: true, status: 200, json: async () => ({ id: '998877665544332' }) };
+      if (target.includes('/998877665544332/uploads')) return { ok: true, status: 200, json: async () => ({ id: 'upload:session123' }) };
+      if (target.includes('/upload:session123')) return { ok: true, status: 200, json: async () => ({ h: '4::sample-handle-xyz' }) };
+      if (target.includes('/message_templates') && options.method === 'POST') return { ok: true, status: 200, json: async () => ({ id: 'tmpl-mkt-1', status: 'PENDING' }) };
+      return { ok: true, status: 200, json: async () => ({ data: [] }) };
+    },
+  });
+  const results = await manager.submitMissingTemplates({
+    catalogue,
+    approvedTemplateNames: ['uncedo_service_offer'],
+    existingTemplates: [],
+  });
+  assert.equal(results.find(({ name }) => name === 'uncedo_service_offer').outcome, 'submitted');
+  const templatePost = requests.find((r) => r.url.includes('/message_templates') && r.method === 'POST');
+  const payload = JSON.parse(templatePost.body);
+  assert.equal(payload.category, 'MARKETING');
+  assert.deepEqual(payload.components[0].example, { header_handle: ['4::sample-handle-xyz'] });
+});
+
+test('document header template uploads sample PDF via Meta Resumable Upload API before submission', async () => {
+  const catalogue = buildUncedoTemplateCatalogue();
+  const requests = [];
+  const manager = createMetaTemplateManager({
+    ...credentials,
+    fetchImpl: async (url, options) => {
+      const target = String(url);
+      requests.push({ url: target, method: options.method, body: options.body });
+      if (target.includes('/app?fields=id')) return { ok: true, status: 200, json: async () => ({ id: '998877665544332' }) };
+      if (target.includes('/998877665544332/uploads')) return { ok: true, status: 200, json: async () => ({ id: 'upload:pdfsession' }) };
+      if (target.includes('/upload:pdfsession')) return { ok: true, status: 200, json: async () => ({ h: '4::sample-pdf-handle' }) };
+      if (target.includes('/message_templates') && options.method === 'POST') return { ok: true, status: 200, json: async () => ({ id: 'tmpl-doc-1', status: 'PENDING' }) };
+      return { ok: true, status: 200, json: async () => ({ data: [] }) };
+    },
+  });
+  const results = await manager.submitMissingTemplates({
+    catalogue,
+    approvedTemplateNames: ['uncedo_admin_message_document'],
+    existingTemplates: [],
+  });
+  assert.equal(results.find(({ name }) => name === 'uncedo_admin_message_document').outcome, 'submitted');
+  const sessionReq = requests.find((r) => r.url.includes('/uploads'));
+  assert.match(sessionReq.url, /file_type=application%2Fpdf/);
+  const templatePost = requests.find((r) => r.url.includes('/message_templates') && r.method === 'POST');
+  const payload = JSON.parse(templatePost.body);
+  assert.equal(payload.category, 'UTILITY');
+  assert.equal(payload.components[0].format, 'DOCUMENT');
+  assert.deepEqual(payload.components[0].example, { header_handle: ['4::sample-pdf-handle'] });
 });

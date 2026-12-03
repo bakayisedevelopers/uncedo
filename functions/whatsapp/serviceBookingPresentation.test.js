@@ -37,7 +37,10 @@ test('booking confirmation shows validated answers and emphasises the authoritat
   assert.match(result.text, /\*Service location:\* Home in Sandton/);
   assert.match(result.text, /\*Final quote: R425\.50\*/);
   assert.match(result.text, /\*Confirm\*/);
+  assert.match(result.text, /\*_PRICES CAN BE NEGOTIATED WITH THE HELPER ONCE THEY ARRIVE \(you can adjust details or negotiate, subject to helper approval\)\._\*/);
   assert.match(result.buttonBody, /\*Final quote: R425\.50\*/);
+  assert.match(result.buttonBody, /\n\n\*_PRICES CAN BE NEGOTIATED WITH THE HELPER ONCE THEY ARRIVE \(subject to helper approval\)\._\*\n\n/);
+  assert.doesNotMatch(result.text, /shared the PIN/i);
   assert.doesNotMatch(result.text, /\*\*/);
 });
 
@@ -193,6 +196,8 @@ test('formatWhatsAppSubmittedRequestConfirmation shows lively summary details wi
   assert.match(message, /💰 \*Quote:\* R350\.00/);
   assert.match(message, /• \*Hair length:\* Long/);
   assert.match(message, /• \*Extra notes:\* Please bring gel/);
+  assert.match(message, /\*_PRICES CAN BE NEGOTIATED WITH THE HELPER ONCE THEY ARRIVE \(you can adjust details or negotiate, subject to helper approval\)\._\*/);
+  assert.doesNotMatch(message, /shared the PIN/i);
   assert.doesNotMatch(message, /reference|wa_req_/i);
 });
 

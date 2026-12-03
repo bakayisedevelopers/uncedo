@@ -11,37 +11,44 @@ test('guests get profile/account lookup and customer service tools while linked 
   const registry = createWhatsAppToolRegistry();
   const linkedCustomerNames = [
     'getMyProfile', 'proposeProfileChange', 'getAvailableServices', 'sendServicesToUser',
-    'getServiceDetails', 'initiateServiceBooking', 'cancelServiceRequest',
+    'getServiceDetails', 'initiateServiceBooking', 'lookupWebsiteBookingReference', 'cancelServiceRequest',
     'getCustomerRequestHistory', 'getServiceRequestDetails', 'getRequestPaymentDetails',
     'createRequestPaymentLink', 'rateServiceHelper', 'escalateToHumanSupport',
-    'checkWalletBalance',
+    'checkWalletBalance', 'getPlatformHelpAndFaqs', 'reportSystemBug',
+    'inspectBookingBlockerAndResumeDraft', 'verifyAndReconcileRequestPayment',
+    'reportSafetyOrConductIncident',
   ];
   const linkedHelperNames = [
     'getMyProfile', 'proposeProfileChange', 'getAvailableServices', 'sendServicesToUser',
-    'getServiceDetails', 'initiateServiceBooking', 'applyForHelperService',
+    'getServiceDetails', 'initiateServiceBooking', 'lookupWebsiteBookingReference', 'applyForHelperService',
     'getServiceRequestDetails', 'escalateToHumanSupport',
     'getHelperOnboardingStatus', 'getHelperWalletAndPayouts', 'getHelperJobsAndOffers',
     'setHelperAvailability', 'respondToHelperJobOffer', 'confirmCashPaymentReceipt',
-    'checkWalletBalance',
+    'checkWalletBalance', 'getPlatformHelpAndFaqs', 'reportSystemBug',
+    'reportSafetyOrConductIncident',
   ];
   assert.deepEqual(Object.keys(TOOL_DEFINITIONS), [
     'getMyProfile', 'checkMyAccountByWhatsAppNumber', 'proposeProfileChange',
     'getAvailableServices', 'sendServicesToUser', 'getServiceDetails',
-    'initiateServiceBooking', 'applyForHelperService', 'relayMessageToHelper',
+    'initiateServiceBooking', 'lookupWebsiteBookingReference', 'applyForHelperService', 'relayMessageToHelper',
     'cancelServiceRequest',
     'getCustomerRequestHistory', 'getServiceRequestDetails', 'getRequestPaymentDetails',
     'createRequestPaymentLink', 'rateServiceHelper', 'escalateToHumanSupport',
     'getHelperOnboardingStatus', 'getHelperWalletAndPayouts', 'getHelperJobsAndOffers',
     'setHelperAvailability', 'respondToHelperJobOffer', 'relayMessageToCustomer',
     'confirmCashPaymentReceipt', 'checkWalletBalance',
+    'getPlatformHelpAndFaqs', 'reportSystemBug', 'inspectBookingBlockerAndResumeDraft',
+    'verifyAndReconcileRequestPayment', 'reportSafetyOrConductIncident',
   ]);
   const guestTools = registry.definitions({ identity: { guestPrincipalId: 'guest-1' }, authorization: { role: 'guest' } });
   assert.deepEqual(guestTools.map((tool) => tool.name), [
     'getMyProfile', 'checkMyAccountByWhatsAppNumber', 'getAvailableServices', 'sendServicesToUser',
-    'getServiceDetails', 'initiateServiceBooking', 'cancelServiceRequest',
+    'getServiceDetails', 'initiateServiceBooking', 'lookupWebsiteBookingReference', 'cancelServiceRequest',
     'getCustomerRequestHistory', 'getServiceRequestDetails', 'getRequestPaymentDetails',
     'createRequestPaymentLink', 'rateServiceHelper', 'escalateToHumanSupport',
-    'checkWalletBalance',
+    'checkWalletBalance', 'getPlatformHelpAndFaqs', 'reportSystemBug',
+    'inspectBookingBlockerAndResumeDraft', 'verifyAndReconcileRequestPayment',
+    'reportSafetyOrConductIncident',
   ]);
   assert.deepEqual(registry.definitions({ authorization: linkedCustomer }).map((tool) => tool.name), linkedCustomerNames);
   assert.deepEqual(registry.definitions({ authorization: linkedHelper }).map((tool) => tool.name), linkedHelperNames);
@@ -844,7 +851,167 @@ test('getHelperWalletAndPayouts permits signed walletBalance and transaction del
   assert.equal(walletSummary.recentTransactions[0].delta, -15.5);
 });
 
+test('lookupWebsiteBookingReference validates referenceCode, stays read-only across roles, and enforces strict output schema', async () => {
+  const registry = createWhatsAppToolRegistry({
+    handlers: {
+      lookupWebsiteBookingReference: async (args) => ({
+        code: 'found',
+        referenceCode: args.referenceCode,
+        status: 'locked',
+        locked: true,
+        expired: false,
+        serviceId: 'curtain_laundry_support',
+        serviceName: 'Curtain Laundry Support',
+        categoryName: 'Home & Laundry',
+        selectedOptionId: 'heavy_curtain_care',
+        selectedOptionTitle: 'Heavy Curtain Care',
+        title: 'Heavy Curtain Steam & Wash',
+        description: 'Careful removal, wash, and re-hanging of living-room curtains.',
+        quotedTotal: 357,
+        travelFee: 40,
+        currency: 'ZAR',
+        answeredSummary: [
+          { questionId: 'curtain_weight', prompt: 'Curtain weight', answer: 'Heavyweight lined' },
+        ],
+        missingQuestions: [
+          { id: 'service_address_target', prompt: 'Where do you need this service?', required: true },
+        ],
+        expiresAtMs: Date.now() + 600_000,
+      }),
+    },
+  });
 
+  assert.equal(registry.isReadOnly('lookupWebsiteBookingReference'), true);
+  await assert.rejects(
+    registry.execute('lookupWebsiteBookingReference', {}, { role: 'guest', authorization: { role: 'guest' } }),
+    /referenceCode is required/,
+  );
 
+  const lookupRes = await registry.execute(
+    'lookupWebsiteBookingReference',
+    { referenceCode: 'UNC-7K4M9P' },
+    { identity: { guestPrincipalId: 'guest-1' }, authorization: { role: 'guest' } },
+  );
+  assert.equal(lookupRes.code, 'found');
+  assert.equal(lookupRes.serviceId, 'curtain_laundry_support');
+  assert.equal(lookupRes.quotedTotal, 357);
+  assert.equal(lookupRes.missingQuestions[0].id, 'service_address_target');
+});
 
+test('FAQ, bug report, booking blocker, payment reconciliation, and safety incident tools validate roles, enums, and outputs', async () => {
+  const guestContext = {
+    role: 'guest',
+    identity: { guestPrincipalId: 'guest-1' },
+    authorization: { role: 'guest', verified: false, linked: false },
+  };
+  const customerContext = { role: 'customer', authorization: linkedCustomer };
+  const helperContext = { role: 'helper', authorization: linkedHelper };
+
+  const registry = createWhatsAppToolRegistry({
+    handlers: {
+      getPlatformHelpAndFaqs: async (args) => ({
+        code: 'found',
+        topic: args.topic || 'pricing',
+        articles: [{ id: 'art_1', title: 'How waiting fees work', category: 'pricing', summary: 'First 10 minutes free.' }],
+        policyNotes: ['Card and cash rules apply per category.'],
+      }),
+      reportSystemBug: async (args) => ({
+        code: 'reported',
+        ticketId: 'wa_support_1234',
+        caseReference: 'BUG-101',
+        category: 'bug_report',
+        severity: args.severity || 'medium',
+        requestId: '',
+        aiRemainsActive: true,
+      }),
+      inspectBookingBlockerAndResumeDraft: async (args) => ({
+        code: args.action === 'resume_draft' ? 'draft_resumed' : 'blocked',
+        blockedBy: args.action === 'resume_draft' ? 'none' : 'unpaid_request',
+        explanation: 'Unpaid completed booking.',
+        unpaidRequestId: 'req_unpaid_1',
+        unpaidRequestReference: 'UNC-500',
+        unpaidAmount: 200,
+        paymentUrl: 'https://uncedo.example.test/payment?token=pay1',
+        hasResumableDraft: true,
+        draftServiceId: 'car_wash',
+        draftServiceName: 'Car Wash',
+        bookingFrozen: false,
+        freezeCaseId: '',
+      }),
+      verifyAndReconcileRequestPayment: async (args) => ({
+        code: 'reconciled',
+        requestId: args.requestId || 'req_unpaid_1',
+        publicRequestReference: 'UNC-500',
+        serviceSummary: 'Car Wash',
+        amount: 200,
+        currency: 'ZAR',
+        paystackStatus: 'success',
+        paystackReference: args.paystackReference || 'ps_ref_123',
+        helperNotified: true,
+        ticketId: '',
+        caseReference: '',
+        paymentUrl: '',
+      }),
+      reportSafetyOrConductIncident: async (args, ctx) => ({
+        code: 'incident_recorded',
+        ticketId: 'wa_support_9999',
+        caseReference: 'CASE-999',
+        requestId: args.requestId || 'req_active_1',
+        publicRequestReference: 'UNC-500',
+        reportedRole: ctx.authorization?.role === 'helper' ? 'customer' : 'helper',
+        freezeApplied: true,
+        reportedPartyNotified: true,
+        pendingAdminSuspension: true,
+      }),
+    },
+  });
+
+  assert.equal(registry.isReadOnly('getPlatformHelpAndFaqs'), true);
+  assert.equal(registry.isReadOnly('reportSystemBug'), false);
+  assert.equal(registry.isReadOnly('inspectBookingBlockerAndResumeDraft'), false);
+  assert.equal(registry.isReadOnly('verifyAndReconcileRequestPayment'), false);
+  assert.equal(registry.isReadOnly('reportSafetyOrConductIncident'), false);
+
+  const faq = await registry.execute('getPlatformHelpAndFaqs', { query: 'waiting fee', topic: 'pricing' }, guestContext);
+  assert.equal(faq.articles.length, 1);
+
+  const bug = await registry.execute('reportSystemBug', { summary: 'Screen freezes on checkout', severity: 'HIGH' }, helperContext);
+  assert.equal(bug.severity, 'high');
+  assert.equal(bug.aiRemainsActive, true);
+  await assert.rejects(registry.execute('reportSystemBug', { summary: 'Broken', severity: 'urgent' }, guestContext), /low, medium, high, or critical/);
+
+  const blocker = await registry.execute('inspectBookingBlockerAndResumeDraft', { action: 'RESUME_DRAFT' }, customerContext);
+  assert.equal(blocker.code, 'draft_resumed');
+  await assert.rejects(registry.execute('inspectBookingBlockerAndResumeDraft', { action: 'reset' }, customerContext), /inspect or resume_draft/);
+  await assert.rejects(registry.execute('inspectBookingBlockerAndResumeDraft', { action: 'inspect' }, helperContext), { code: 'tool-permission-denied' });
+
+  const paymentRec = await registry.execute('verifyAndReconcileRequestPayment', { paystackReference: 'ps_ref_123' }, guestContext);
+  assert.equal(paymentRec.code, 'reconciled');
+  assert.equal(paymentRec.helperNotified, true);
+  await assert.rejects(registry.execute('verifyAndReconcileRequestPayment', {}, helperContext), { code: 'tool-permission-denied' });
+
+  const safetyCustomer = await registry.execute('reportSafetyOrConductIncident', {
+    summary: 'Helper used threatening language at the gate.',
+    incidentType: 'HARASSMENT_OR_INTIMIDATION',
+    requestId: 'req_active_1',
+  }, customerContext);
+  assert.equal(safetyCustomer.reportedRole, 'helper');
+  assert.equal(safetyCustomer.freezeApplied, true);
+  assert.equal(safetyCustomer.pendingAdminSuspension, true);
+
+  const safetyHelper = await registry.execute('reportSafetyOrConductIncident', {
+    summary: 'Customer was verbally abusive.',
+    incidentType: 'rudeness_or_verbal_abuse',
+  }, helperContext);
+  assert.equal(safetyHelper.reportedRole, 'customer');
+
+  await assert.rejects(
+    registry.execute('reportSafetyOrConductIncident', { summary: 'Bad', incidentType: 'unknown_type' }, customerContext),
+    /Unsupported safety incident type/,
+  );
+  await assert.rejects(
+    registry.execute('reportSafetyOrConductIncident', { summary: 'Bad', incidentType: 'rudeness_or_verbal_abuse', targetRole: 'admin' }, customerContext),
+    /helper, customer, or auto/,
+  );
+});
 

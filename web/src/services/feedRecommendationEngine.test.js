@@ -45,8 +45,10 @@ const REEL_ITEMS = [
   },
 ];
 
-test('buildOptionStatKey normalizes service and option identifiers', () => {
+test('buildOptionStatKey normalizes service, option, and variation identifiers', () => {
   assert.equal(buildOptionStatKey('Home Cleaning', 'Deep Clean!'), 'home_cleaning__deep_clean');
+  assert.equal(buildOptionStatKey('Home Cleaning', 'Deep Clean!', 'base'), 'home_cleaning__deep_clean');
+  assert.equal(buildOptionStatKey('Home Cleaning', 'Deep Clean!', 'f405a1bebf'), 'home_cleaning__deep_clean__f405a1bebf');
   assert.equal(buildOptionStatKey('plumbing', ''), 'plumbing__default');
 });
 

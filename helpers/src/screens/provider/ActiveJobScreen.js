@@ -237,7 +237,7 @@ function getToneStyles(tone) {
   };
 }
 
-export function ActiveJobScreen({ goBack, systemInsets = {} }) {
+export function ActiveJobScreen({ navigate, goBack, systemInsets = {} }) {
   const { user } = useAuth();
   const { activeJob, actions, profile, saving, saveError } = useHelpersApp();
   const [currentLocation, setCurrentLocation] = useState(null);
@@ -1255,14 +1255,74 @@ export function ActiveJobScreen({ goBack, systemInsets = {} }) {
       );
     }
 
+    const pendingAdjustment = activeJob.pendingPriceAdjustment || activeJob.raw?.pendingPriceAdjustment || null;
+    const adjustmentStatus = String(pendingAdjustment?.status || '').toLowerCase();
+    const adjustmentExpiresAtMs = Number(pendingAdjustment?.expiresAtMs || 0);
+    const isAwaitingAdjustmentConfirm = adjustmentStatus === 'awaiting_customer_confirmation'
+      && (adjustmentExpiresAtMs <= 0 || adjustmentExpiresAtMs > Date.now());
+    const openAdjustmentDetails = () => {
+      if (typeof navigate === 'function') {
+        navigate({
+          key: 'JobDetails',
+          params: {
+            requestId: activeJob.requestId || activeJob.id,
+            parentTab: 'Services',
+            openAdjustment: true,
+            backTo: 'ActiveJob',
+          },
+        });
+      }
+    };
+
+    const renderAdjustmentBanner = () => {
+      if (isAwaitingAdjustmentConfirm) {
+        return (
+          <View style={[styles.infoBanner, { backgroundColor: '#fef3c7', borderColor: '#fcd34d' }]}>
+            <Ionicons name="time-outline" size={18} color="#92400e" />
+            <View style={styles.infoBannerBody}>
+              <Text style={[styles.infoBannerTitle, { color: '#92400e' }]}>
+                {`Waiting for customer to confirm ${formatCurrency(pendingAdjustment.negotiatedTotal)}`}
+              </Text>
+              <Text style={[styles.infoBannerText, { color: '#78350f' }]}>
+                Sent via WhatsApp. Tap Adjust service / price to resend or withdraw.
+              </Text>
+            </View>
+          </View>
+        );
+      }
+      if (adjustmentStatus === 'confirmed') {
+        return (
+          <View style={[styles.infoBanner, { backgroundColor: '#dcfce7', borderColor: '#86efac' }]}>
+            <Ionicons name="checkmark-circle-outline" size={18} color="#166534" />
+            <View style={styles.infoBannerBody}>
+              <Text style={[styles.infoBannerTitle, { color: '#166534' }]}>
+                {`Customer confirmed ${formatCurrency(pendingAdjustment.negotiatedTotal)}`}
+              </Text>
+              <Text style={[styles.infoBannerText, { color: '#15803d' }]}>
+                Updated service details and final total are locked for billing.
+              </Text>
+            </View>
+          </View>
+        );
+      }
+      return null;
+    };
+
     if (activeJob.status === 'arrived') {
       return (
         <View style={styles.actionGroup}>
           {renderWaitCard()}
+          {renderAdjustmentBanner()}
           <Pressable style={styles.primaryAction} onPress={() => handleStatusChange('work_started')}>
             <Ionicons name="play-outline" size={18} color="#ffffff" />
             <Text style={styles.primaryActionText}>Job started</Text>
           </Pressable>
+          {typeof navigate === 'function' ? (
+            <Pressable style={styles.secondaryAction} onPress={openAdjustmentDetails}>
+              <Ionicons name="swap-horizontal-outline" size={18} color={colors.brandDark} />
+              <Text style={styles.secondaryActionText}>Adjust service / price</Text>
+            </Pressable>
+          ) : null}
         </View>
       );
     }
@@ -1270,6 +1330,7 @@ export function ActiveJobScreen({ goBack, systemInsets = {} }) {
     if (activeJob.status === 'work_started') {
       return (
         <View style={styles.actionGroup}>
+          {renderAdjustmentBanner()}
           <View style={[styles.infoBanner, { backgroundColor: '#eff6ff', borderColor: '#bfdbfe' }]}>
             <Ionicons name="build-outline" size={18} color="#1d4ed8" />
             <View style={styles.infoBannerBody}>
@@ -1277,7 +1338,25 @@ export function ActiveJobScreen({ goBack, systemInsets = {} }) {
               <Text style={styles.infoBannerText}>Complete the work, then confirm the job is done.</Text>
             </View>
           </View>
-          <Pressable style={styles.primaryAction} onPress={() => setShowCompletionModal(true)}>
+          {typeof navigate === 'function' ? (
+            <Pressable style={styles.secondaryAction} onPress={openAdjustmentDetails}>
+              <Ionicons name="swap-horizontal-outline" size={18} color={colors.brandDark} />
+              <Text style={styles.secondaryActionText}>Adjust service / price</Text>
+            </Pressable>
+          ) : null}
+          <Pressable
+            style={[styles.primaryAction, isAwaitingAdjustmentConfirm && styles.disabledAction]}
+            onPress={() => {
+              if (isAwaitingAdjustmentConfirm) {
+                Alert.alert(
+                  'Waiting for customer confirmation',
+                  'Ask the customer to confirm the adjusted price on WhatsApp, or tap "Adjust service / price" and choose "Price not agreed" first.',
+                );
+                return;
+              }
+              setShowCompletionModal(true);
+            }}
+          >
             <Ionicons name="checkmark-outline" size={18} color="#ffffff" />
             <Text style={styles.primaryActionText}>Done</Text>
           </Pressable>

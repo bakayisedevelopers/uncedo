@@ -450,6 +450,7 @@ function quoteFromCatalogEntries({
     selectedOptionTitle: resolvedOptionSelection.selectedOption?.title || null,
     structuredAnswers: validation.answers,
     questionAnswers,
+    missingQuestionIds: validation.missingRequired,
     questionnaireVersion: buildQuestionnaireHash(selectedQuestionnaireServices, resolvedOptionSelection.selectedOptionId),
     serviceCatalogVersion: buildQuestionnaireHash(selectedServices, resolvedOptionSelection.selectedOptionId),
     quotedAt: new Date().toISOString(),

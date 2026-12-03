@@ -43,11 +43,36 @@ function sanitizeKeySegment(value = '', fallback = 'default') {
   return cleaned || fallback;
 }
 
-function buildOptionStatKey(serviceId = '', optionId = '') {
+function normalizeVariationStatKey(variationKey = '') {
+  const cleaned = sanitizeKeySegment(variationKey, '');
+  if (!cleaned || cleaned === 'base' || cleaned === 'default') return '';
+  return cleaned;
+}
+
+function buildOptionStatKey(serviceId = '', optionId = '', variationKey = '') {
   const svc = sanitizeKeySegment(serviceId, '');
   if (!svc) return '';
   const opt = sanitizeKeySegment(optionId, 'default');
-  return `${svc}__${opt}`;
+  const varSeg = normalizeVariationStatKey(variationKey);
+  return varSeg ? `${svc}__${opt}__${varSeg}` : `${svc}__${opt}`;
+}
+
+function resolveFeedItemVariationKey(item = null) {
+  if (!item || typeof item !== 'object') return '';
+  const rawVar = String(item.variationKey || '').trim().toLowerCase();
+  if (rawVar === 'base' || rawVar === 'default') return '';
+  const explicit = normalizeVariationStatKey(rawVar);
+  if (explicit) return explicit;
+  const id = String(item.id || item.feedItemId || '').trim().toLowerCase();
+  const svc = sanitizeKeySegment(item.serviceId || '', '');
+  const opt = sanitizeKeySegment(item.optionId || '', '');
+  if (id && svc && opt) {
+    const prefix = `${svc}__${opt}__`;
+    if (id.startsWith(prefix)) {
+      return normalizeVariationStatKey(id.slice(prefix.length));
+    }
+  }
+  return '';
 }
 
 function extractTokens(text = '') {
@@ -310,7 +335,8 @@ function recordMlInteraction(rawProfile, event = {}) {
   const serviceId = sanitizeKeySegment(event.serviceId || '', '');
   const optionId = sanitizeKeySegment(event.optionId || '', '');
   const categoryId = sanitizeKeySegment(event.categoryId || '', '');
-  const optionKey = serviceId ? buildOptionStatKey(serviceId, optionId || 'default') : '';
+  const variationKey = resolveFeedItemVariationKey(event);
+  const optionKey = serviceId ? buildOptionStatKey(serviceId, optionId || 'default', variationKey) : '';
   const priceValue = Number(event.priceValue || event.quotedTotal || 0);
   const label = String(event.title || event.serviceLabel || event.label || '').trim().slice(0, 120);
   const saContext = getSouthAfricanContext(nowMs);
@@ -566,7 +592,8 @@ function scoreCandidateForCustomer(candidate = {}, rawProfile = null, { stats = 
   const serviceId = sanitizeKeySegment(candidate.serviceId || candidate.id || '', '');
   const optionId = sanitizeKeySegment(candidate.optionId || '', '');
   const categoryId = sanitizeKeySegment(candidate.categoryId || candidate.categoryName || '', '');
-  const optionKey = serviceId ? buildOptionStatKey(serviceId, optionId || 'default') : '';
+  const variationKey = resolveFeedItemVariationKey(candidate);
+  const optionKey = serviceId ? buildOptionStatKey(serviceId, optionId || 'default', variationKey) : '';
   const priceValue = Number(candidate.priceValue || 0);
 
   let score = 0;
@@ -699,7 +726,11 @@ function rankFeedItems(
     : (statsByOptionKey && typeof statsByOptionKey === 'object' ? (key) => statsByOptionKey[key] : () => null);
 
   const scored = list.map((item) => {
-    const optKey = buildOptionStatKey(item.serviceId, item.optionId || 'default');
+    const optKey = buildOptionStatKey(
+      item.serviceId,
+      item.optionId || 'default',
+      resolveFeedItemVariationKey(item),
+    );
     const stats = item.stats || statsLookup(optKey) || null;
     const baseScore = scoreCandidateForCustomer(item, rawProfile, { stats, nowMs });
     const jitter = explorationJitter > 0 ? (randomFn() - 0.5) * 2 * explorationJitter : 0;
@@ -756,34 +787,31 @@ function rankFeedItems(
 }
 
 function aggregateServiceStats(service = {}, statsByOptionKey = null) {
-  const options = Array.isArray(service.options) ? service.options : [];
   if (!statsByOptionKey) return null;
-  const getter = statsByOptionKey instanceof Map
-    ? (k) => statsByOptionKey.get(k)
-    : (k) => statsByOptionKey[k];
+  const cleanSvc = sanitizeKeySegment(service.id || service.serviceId || '', '');
+  if (!cleanSvc) return { likes: 0, shares: 0, asks: 0, bookings: 0 };
+
+  const entries = statsByOptionKey instanceof Map
+    ? [...statsByOptionKey.entries()]
+    : Object.entries(statsByOptionKey);
 
   let likes = 0;
   let shares = 0;
   let asks = 0;
   let bookings = 0;
-  const svcKey = buildOptionStatKey(service.id || service.serviceId, 'default');
-  const defaultStat = svcKey ? getter(svcKey) : null;
-  if (defaultStat) {
-    likes += Number(defaultStat.likes ?? defaultStat.likesCount ?? 0);
-    shares += Number(defaultStat.shares ?? defaultStat.sharesCount ?? 0);
-    asks += Number(defaultStat.asks ?? defaultStat.asksCount ?? 0);
-    bookings += Number(defaultStat.bookings ?? defaultStat.bookingsCount ?? 0);
-  }
-  for (const opt of options) {
-    const key = buildOptionStatKey(service.id || service.serviceId, opt?.id || opt?.title);
-    if (!key || key === svcKey) continue;
-    const st = getter(key);
-    if (!st) continue;
+  const svcPrefix = `${cleanSvc}__`;
+  const seenKeys = new Set();
+
+  for (const [key, st] of entries) {
+    const cleanKey = String(key || '').trim();
+    if (!st || !cleanKey.startsWith(svcPrefix) || seenKeys.has(cleanKey)) continue;
+    seenKeys.add(cleanKey);
     likes += Number(st.likes ?? st.likesCount ?? 0);
     shares += Number(st.shares ?? st.sharesCount ?? 0);
     asks += Number(st.asks ?? st.asksCount ?? 0);
     bookings += Number(st.bookings ?? st.bookingsCount ?? 0);
   }
+
   return { likes, shares, asks, bookings };
 }
 
@@ -909,9 +937,11 @@ module.exports = {
   extractTokens,
   getSouthAfricanContext,
   normalizeMlProfile,
+  normalizeVariationStatKey,
   rankFeedItems,
   rankWhatsAppServices,
   recordMlInteraction,
+  resolveFeedItemVariationKey,
   sanitizeKeySegment,
   scoreCandidateForCustomer,
 };

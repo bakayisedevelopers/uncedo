@@ -410,41 +410,33 @@ function quoteFeedVariation({
 
 function buildFeedWhatsAppBookingMessage({
   title = '',
+  description = '',
   parentServiceLabel = '',
-  answeredQuestions = [],
   quotedTotal = 0,
   travelFee = 0,
   lockCode = '',
 } = {}) {
-  const cleanTitle = String(title || '').trim();
-  const cleanParent = String(parentServiceLabel || '').trim();
-  const includeParent = cleanParent && cleanParent.toLowerCase() !== cleanTitle.toLowerCase();
-  const servicePhrase = includeParent ? `${cleanTitle} (${cleanParent})` : cleanTitle;
+  const cleanTitle = String(title || parentServiceLabel || '').replace(/\s+/g, ' ').trim();
+  const cleanDescription = String(description || '').replace(/\s+/g, ' ').trim();
+  const cleanLock = String(lockCode || '').trim();
 
-  const lines = [
-    servicePhrase
-      ? `Hi Uncedo, I'd like to book ${servicePhrase}`
-      : "Hi Uncedo, I'd like to book a service",
-  ];
+  const intro = cleanLock
+    ? `Hi Uncedo, I found this service on your website and would like to book it (Ref: ${cleanLock}):`
+    : 'Hi Uncedo, I found this service on your website and would like to book it:';
 
-  (Array.isArray(answeredQuestions) ? answeredQuestions : []).forEach((item) => {
-    const prompt = String(item?.prompt || item?.questionId || '').trim();
-    const label = String(item?.label || item?.value || '').trim();
-    if (prompt && label) {
-      lines.push(`• ${prompt}: ${label}`);
-    } else if (label) {
-      lines.push(`• ${label}`);
-    }
-  });
+  const lines = [intro];
+  if (cleanTitle) {
+    lines.push(cleanTitle);
+  }
+  if (cleanDescription) {
+    lines.push(cleanDescription);
+  }
 
   const roundedTotal = Math.round(Number(quotedTotal || 0));
   if (roundedTotal > 0) {
     const roundedTravel = Math.round(Number(travelFee || 0));
     const travelSuffix = roundedTravel > 0 ? ` (incl. R${roundedTravel} travel)` : '';
-    const refSuffix = lockCode ? ` [Ref: ${lockCode}]` : '';
-    lines.push(`Live quote: R${roundedTotal}${travelSuffix}${refSuffix}`);
-  } else if (lockCode) {
-    lines.push(`[Ref: ${lockCode}]`);
+    lines.push(`Website quote: R${roundedTotal}${travelSuffix}`);
   }
 
   return lines.join('\n');
@@ -532,8 +524,8 @@ function buildLiveServiceFeed({
           schedulePricing: quote?.schedulePricing || null,
           whatsappUrl: buildFeedWhatsAppBookingUrl({
             title: variation.title,
+            description: variation.description,
             parentServiceLabel: variation.parentServiceLabel,
-            answeredQuestions: variation.answeredQuestions,
             quotedTotal: priceValue,
             travelFee,
           }),
@@ -563,7 +555,7 @@ function extractWebFeedQuoteRef(text = '') {
   if (wfqMatch?.[1]) {
     return wfqMatch[1].toLowerCase();
   }
-  const bracketed = raw.match(/\[?\bRef:\s*(UNC-[A-Z0-9]{4,12})\b\]?/i);
+  const bracketed = raw.match(/[\[(]?\b(?:Ref|Reference(?:\s+(?:code|number))?)\s*[:#-]?\s*(UNC-[A-Z0-9]{4,12})\b[\])]?/i);
   if (bracketed?.[1]) {
     return bracketed[1].toUpperCase();
   }
@@ -603,6 +595,8 @@ async function persistWebFeedQuoteBatch({
       selectedPackageId: item.selectedPackageId || '',
       selectedOptionId: item.optionId,
       selectedOptionTitle: item.optionTitle,
+      title: String(item.title || '').trim(),
+      description: String(item.description || '').trim(),
       structuredAnswers: item.structuredAnswers || {},
       total: Number(item.priceValue || 0),
       travelFee: Number(item.travelFee || 0),
@@ -636,8 +630,8 @@ async function persistWebFeedQuoteBatch({
       quoteLockRef,
       whatsappUrl: buildFeedWhatsAppBookingUrl({
         title: item.title,
+        description: item.description,
         parentServiceLabel: item.parentServiceLabel,
-        answeredQuestions: item.answeredQuestions,
         quotedTotal: item.priceValue,
         travelFee: item.travelFee,
         lockCode: quoteLockRef,
@@ -692,6 +686,8 @@ async function resolveWebFeedQuoteLock({ db, text = '', nowMs = Date.now() } = {
       selectedPackageId: String(entry.selectedPackageId || '').trim().toLowerCase(),
       selectedOptionId: String(entry.selectedOptionId || '').trim().toLowerCase(),
       selectedOptionTitle: String(entry.selectedOptionTitle || '').trim(),
+      title: String(entry.title || entry.selectedOptionTitle || '').trim(),
+      description: String(entry.description || '').trim(),
       categoryId: String(entry.categoryId || '').trim().toLowerCase(),
       structuredAnswers: entry.structuredAnswers && typeof entry.structuredAnswers === 'object'
         ? { ...entry.structuredAnswers }
@@ -795,9 +791,12 @@ function validateAndQuoteWebFeedSelection({
     nowMs,
   });
 
+  const variationKey = buildVariationHash(cleanBranchAnswers) || 'base';
+
   return {
     service,
     selectedOption,
+    variationKey,
     title,
     description,
     variationLabel,
@@ -805,6 +804,63 @@ function validateAndQuoteWebFeedSelection({
     answeredQuestions,
     quote,
   };
+}
+
+function resolveBranchVariationKeyFromAnswers({
+  entries = [],
+  service = null,
+  serviceId = '',
+  selectedOption = null,
+  selectedOptionId = '',
+  structuredAnswers = {},
+} = {}) {
+  const cleanAnswersInput = structuredAnswers && typeof structuredAnswers === 'object' && !Array.isArray(structuredAnswers)
+    ? structuredAnswers
+    : {};
+  if (!Object.keys(cleanAnswersInput).length) return '';
+
+  const normalizedEntries = (Array.isArray(entries) ? entries : [])
+    .map((entry) => normalizeServiceCatalogEntry(entry))
+    .filter(Boolean);
+  const cleanServiceId = String(service?.id || serviceId || '').trim().toLowerCase();
+  const targetService = normalizeServiceCatalogEntry(service)
+    || normalizedEntries.find((entry) => entry.id === cleanServiceId);
+  if (!targetService) return '';
+
+  const option = selectedOption
+    || resolveSelectedServiceOption(targetService, selectedOptionId || '')
+    || null;
+  const scopedQuestions = collectScopedOptionQuestions(targetService, option);
+  if (!scopedQuestions.length) return '';
+
+  let validatedAnswers = cleanAnswersInput;
+  try {
+    validatedAnswers = normalizeAndValidateAnswers({
+      answers: cleanAnswersInput,
+      questions: scopedQuestions,
+      strictUnknown: false,
+    }).answers;
+  } catch {
+    validatedAnswers = cleanAnswersInput;
+  }
+
+  const questionMap = new Map(scopedQuestions.map((question) => [question.id, question]));
+  const cleanBranchAnswers = {};
+  for (const question of scopedQuestions) {
+    if (!isFeedBranchableQuestion(question)) continue;
+    if (!isQuestionApplicable(question, validatedAnswers, questionMap)) continue;
+    const rawVal = validatedAnswers[question.id];
+    if (rawVal === undefined || rawVal === null || rawVal === '') continue;
+    const valStr = Array.isArray(rawVal) ? String(rawVal[0] || '') : String(rawVal);
+    if (!valStr) continue;
+    const choice = (Array.isArray(question.options) ? question.options : []).find(
+      (opt) => String(opt.value || '').trim().toLowerCase() === valStr.trim().toLowerCase(),
+    );
+    if (!choice) continue;
+    cleanBranchAnswers[question.id] = choice.value;
+  }
+
+  return buildVariationHash(cleanBranchAnswers) || '';
 }
 
 function webLockMatchesBookingSelection({
@@ -871,6 +927,7 @@ module.exports = {
   isFeedBranchableQuestion,
   persistWebFeedQuoteBatch,
   quoteFeedVariation,
+  resolveBranchVariationKeyFromAnswers,
   resolveVariationFeedCopy,
   resolveVariationImageUrl,
   resolveVariationLabels,

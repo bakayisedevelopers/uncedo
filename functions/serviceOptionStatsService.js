@@ -1,6 +1,11 @@
 'use strict';
 
-const { buildOptionStatKey, sanitizeKeySegment } = require('./feedRecommendationEngine');
+const {
+  buildOptionStatKey,
+  normalizeVariationStatKey,
+  resolveFeedItemVariationKey,
+  sanitizeKeySegment,
+} = require('./feedRecommendationEngine');
 
 const STATS_COLLECTION = 'serviceOptionStats';
 const BOOKING_MARKERS_COLLECTION = 'serviceOptionStatsBookings';
@@ -45,6 +50,7 @@ function normalizeStatsMapEntry(docData = {}) {
     bookClicks: Math.max(0, Math.round(Number(docData?.bookClicksCount ?? docData?.bookClicks ?? 0))),
     serviceId: sanitizeKeySegment(docData?.serviceId || '', ''),
     optionId: sanitizeKeySegment(docData?.optionId || 'default', 'default'),
+    variationKey: normalizeVariationStatKey(docData?.variationKey || ''),
   };
 }
 
@@ -55,7 +61,7 @@ async function fetchServiceOptionStatsMap(db) {
   for (const docSnap of (snapshot?.docs || [])) {
     const data = typeof docSnap.data === 'function' ? (docSnap.data() || {}) : {};
     const statKey = String(data.statKey || docSnap.id || '').trim()
-      || buildOptionStatKey(data.serviceId, data.optionId);
+      || buildOptionStatKey(data.serviceId, data.optionId, data.variationKey);
     if (!statKey) continue;
     statsMap.set(statKey, normalizeStatsMapEntry(data));
   }
@@ -66,7 +72,11 @@ function attachStatsToFeedItems(items = [], statsMap = new Map()) {
   if (!Array.isArray(items)) return [];
   return items.map((item) => {
     if (!item || typeof item !== 'object') return item;
-    const key = buildOptionStatKey(item.serviceId, item.optionId || 'default');
+    const key = buildOptionStatKey(
+      item.serviceId,
+      item.optionId || 'default',
+      resolveFeedItemVariationKey(item),
+    );
     const statEntry = key ? statsMap.get(key) : null;
     return {
       ...item,
@@ -87,12 +97,20 @@ async function recordOptionEngagement({
   admin = null,
   serviceId = '',
   optionId = 'default',
+  variationKey = '',
+  feedItemId = '',
   action = '',
   nowMs = Date.now(),
 } = {}) {
   const cleanAction = String(action || '').trim().toLowerCase();
   const targetField = ACTION_TO_FIELD[cleanAction];
-  const statKey = buildOptionStatKey(serviceId, optionId || 'default');
+  const resolvedVariation = resolveFeedItemVariationKey({
+    serviceId,
+    optionId,
+    variationKey,
+    id: feedItemId,
+  });
+  const statKey = buildOptionStatKey(serviceId, optionId || 'default', resolvedVariation);
   if (!targetField || !statKey) {
     return { updated: false, statKey: statKey || '', stats: normalizePublicStats({}) };
   }
@@ -118,6 +136,7 @@ async function recordOptionEngagement({
         statKey,
         serviceId: cleanSvc,
         optionId: cleanOpt,
+        ...(resolvedVariation ? { variationKey: resolvedVariation } : {}),
         likesCount: Math.max(0, Math.round(Number(existing.likesCount || 0))),
         sharesCount: Math.max(0, Math.round(Number(existing.sharesCount || 0))),
         asksCount: Math.max(0, Math.round(Number(existing.asksCount || 0))),
@@ -143,6 +162,7 @@ async function recordOptionEngagement({
     statKey,
     serviceId: cleanSvc,
     optionId: cleanOpt,
+    ...(resolvedVariation ? { variationKey: resolvedVariation } : {}),
     likesCount: Math.max(0, Math.round(Number(existing.likesCount || 0))),
     sharesCount: Math.max(0, Math.round(Number(existing.sharesCount || 0))),
     asksCount: Math.max(0, Math.round(Number(existing.asksCount || 0))),
@@ -174,10 +194,17 @@ function extractBookingStatTargets(requestData = {}) {
     requestData.selectedOptionId || payload.selectedOptionId || 'default',
     'default',
   );
+  const variationKey = normalizeVariationStatKey(
+    requestData.variationKey
+      || payload.variationKey
+      || requestData.webFeedQuoteLock?.variationKey
+      || '',
+  );
   return serviceIds.slice(0, 5).map((svcId) => ({
     serviceId: svcId,
     optionId,
-    statKey: buildOptionStatKey(svcId, optionId),
+    variationKey,
+    statKey: buildOptionStatKey(svcId, optionId, variationKey),
   }));
 }
 
@@ -229,6 +256,7 @@ async function recordConfirmedBookingStatOnce({
           statKey: target.statKey,
           serviceId: target.serviceId,
           optionId: target.optionId,
+          ...(target.variationKey ? { variationKey: target.variationKey } : {}),
           bookingsCount: Math.max(0, Math.round(Number(existing.bookingsCount || 0))) + 1,
           updatedAtMs: nowMs,
           ...(admin?.firestore?.FieldValue?.serverTimestamp

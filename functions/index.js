@@ -153,6 +153,15 @@ const {
   resolveMarketplaceSignalContext,
 } = require('./serviceRequestPricing');
 const {
+  ADJUSTMENT_CONFIRMATION_TTL_MS,
+  ALLOWED_ADJUSTMENT_STATUSES,
+  buildAdjustmentProposal,
+  buildConfirmedAdjustmentUpdates,
+  buildDeclinedAdjustmentUpdates,
+  buildWhatsAppAdjustmentConfirmationMessage,
+  resolveAdjustmentPricingPreview,
+} = require('./serviceRequestAdjustment');
+const {
   createMarketplaceRequestOperations,
   findUnpaidCompletedRequest,
 } = require('./marketplaceRequestOperations');
@@ -162,10 +171,12 @@ const {
   extractWebFeedQuoteRef,
   generateWebFeedLockCode,
   persistWebFeedQuoteBatch,
+  resolveBranchVariationKeyFromAnswers,
   resolveWebFeedQuoteLock,
   validateAndQuoteWebFeedSelection,
   webLockMatchesBookingSelection,
 } = require('./serviceFeedVariations');
+const { resolveFeedItemVariationKey } = require('./feedRecommendationEngine');
 const { createServiceRequestOfferOperations } = require('./serviceRequestOfferOperations');
 const {
   getHelperPayoutVerificationStatus,
@@ -2165,6 +2176,141 @@ exports.getPublicServiceFeed = onRequest({ cors: true, invoker: 'public', maxIns
   }
 });
 
+function matchFeedItemByShareId(items = [], requestedId = '') {
+  const clean = String(requestedId || '').trim();
+  if (!clean || !Array.isArray(items) || !items.length) return null;
+  const exact = items.find((item) => item?.id === clean);
+  if (exact) return exact;
+  const baseMatch = items.find((item) => item?.baseOptionCardId === clean);
+  if (baseMatch) return baseMatch;
+  const lower = clean.toLowerCase();
+  return items.find((item) => {
+    const svc = String(item?.serviceId || '').trim().toLowerCase();
+    const opt = String(item?.optionId || '').trim().toLowerCase();
+    return Boolean(svc && opt && lower.startsWith(`${svc}__${opt}`));
+  }) || null;
+}
+
+exports.renderServiceSharePreview = onRequest({
+  cors: false,
+  invoker: 'public',
+  maxInstances: 5,
+  ...MICRO_CPU_OPTIONS,
+  timeoutSeconds: 15,
+}, async (req, res) => {
+  if (!['GET', 'HEAD'].includes(req.method)) {
+    res.status(405).send('Method not allowed.');
+    return;
+  }
+
+  const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+    .split(',')[0]
+    .trim()
+    .replace(/[^a-zA-Z0-9.:-]/g, '');
+  const isInternalHost = !rawHost
+    || rawHost.endsWith('.a.run.app')
+    || rawHost.endsWith('.cloudfunctions.net')
+    || rawHost.startsWith('127.0.0.1')
+    || rawHost.startsWith('localhost');
+  const proto = String(req.headers['x-forwarded-proto'] || 'https').split(',')[0].trim() === 'http'
+    ? 'http'
+    : 'https';
+  const origin = isInternalHost ? 'https://bakayise-uncedo-latest.web.app' : `${proto}://${rawHost}`;
+
+  const pathSuffix = String(req.path || '')
+    .replace(/^\/share\/?/i, '')
+    .trim();
+  const requestedId = String(req.query?.service || pathSuffix || '').trim().slice(0, 180);
+  const fromServices = String(req.query?.from || '').trim().toLowerCase() === 'services';
+
+  let matchedItem = null;
+  if (requestedId) {
+    try {
+      if (Array.isArray(publicFeedResponseCache?.items) && publicFeedResponseCache.items.length) {
+        matchedItem = matchFeedItemByShareId(publicFeedResponseCache.items, requestedId);
+      }
+      if (!matchedItem) {
+        const catalogEntries = await getLiveServiceCatalogEntries();
+        const activeEntries = catalogEntries.filter((entry) => isServiceCatalogEntryPublished(entry));
+        const serviceHint = requestedId.split('__')[0]?.trim().toLowerCase() || '';
+        const matchingService = serviceHint
+          ? activeEntries.find((entry) => String(entry?.id || '').trim().toLowerCase() === serviceHint)
+          : null;
+        const scopedEntries = matchingService ? [matchingService] : activeEntries;
+        const builtItems = buildLiveServiceFeed({
+          entries: scopedEntries,
+          signalContextByCategory: {},
+          nowMs: Date.now(),
+        });
+        matchedItem = matchFeedItemByShareId(builtItems, requestedId);
+      }
+    } catch (error) {
+      logger.warn('render_service_share_preview_lookup_failed', {
+        requestedId,
+        error: String(error?.message || error).slice(0, 140),
+      });
+    }
+  }
+
+  const defaultTitle = 'Uncedo — Book Everyday Services on WhatsApp';
+  const defaultDescription =
+    "WhatsApp is Uncedo's booking platform. Request trusted cleaning, yard care, beauty, tutoring, and everyday help in minutes without creating an account.";
+  const defaultImage = `${origin}/assets/aistudio/IMG_0927_de515342.jpeg`;
+
+  const resolvedId = String(matchedItem?.id || requestedId || '').trim();
+  const pageTitle = matchedItem
+    ? `${matchedItem.title}${matchedItem.priceLabel ? ` · ${matchedItem.priceLabel}` : ''} | Uncedo`
+    : defaultTitle;
+  const pageDescription = String(matchedItem?.description || defaultDescription).trim().slice(0, 300);
+
+  const rawImage = String(matchedItem?.imageUrl || '').trim();
+  const previewImageUrl = /^https?:\/\//i.test(rawImage)
+    ? rawImage
+    : rawImage.startsWith('/')
+      ? `${origin}${rawImage}`
+      : defaultImage;
+
+  const destinationPath = `${fromServices ? '/services' : '/'}${resolvedId ? `?service=${encodeURIComponent(resolvedId)}` : ''}`;
+  const destinationUrl = `${origin}${destinationPath}`;
+  const canonicalShareUrl = `${origin}/share${requestedId ? `?service=${encodeURIComponent(requestedId)}${fromServices ? '&from=services' : ''}` : ''}`;
+
+  const html = `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>${escapeHtml(pageTitle)}</title>
+    <meta name="description" content="${escapeHtml(pageDescription)}" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Uncedo" />
+    <meta property="og:title" content="${escapeHtml(pageTitle)}" />
+    <meta property="og:description" content="${escapeHtml(pageDescription)}" />
+    <meta property="og:image" content="${escapeHtml(previewImageUrl)}" />
+    <meta property="og:image:secure_url" content="${escapeHtml(previewImageUrl)}" />
+    <meta property="og:image:alt" content="${escapeHtml(matchedItem?.title || 'Uncedo service')}" />
+    <meta property="og:url" content="${escapeHtml(canonicalShareUrl)}" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="${escapeHtml(pageTitle)}" />
+    <meta name="twitter:description" content="${escapeHtml(pageDescription)}" />
+    <meta name="twitter:image" content="${escapeHtml(previewImageUrl)}" />
+    <link rel="canonical" href="${escapeHtml(destinationUrl)}" />
+    <meta http-equiv="refresh" content="0;url=${escapeHtml(destinationUrl)}" />
+    <script>window.location.replace(${JSON.stringify(destinationUrl)});</script>
+  </head>
+  <body style="font-family:system-ui,-apple-system,sans-serif;background:#09090b;color:#fff;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;text-align:center;">
+    <main>
+      <h1 style="font-size:1.25rem;margin:0 0 8px;">${escapeHtml(pageTitle)}</h1>
+      <p style="font-size:0.95rem;color:#d4d4d8;margin:0 0 18px;">${escapeHtml(pageDescription)}</p>
+      <a href="${escapeHtml(destinationUrl)}" style="display:inline-block;background:#059669;color:#fff;text-decoration:none;font-weight:700;padding:12px 20px;border-radius:12px;">Open service on Uncedo</a>
+    </main>
+  </body>
+</html>`;
+
+  res.set('Content-Type', 'text/html; charset=utf-8');
+  res.set('Cache-Control', 'public, max-age=60, s-maxage=120');
+  res.status(200).send(req.method === 'HEAD' ? '' : html);
+});
+
 exports.recordServiceReelEngagement = onRequest({ cors: true, invoker: 'public', maxInstances: 5, ...MICRO_CPU_OPTIONS, timeoutSeconds: 10 }, async (req, res) => {
   if (req.method !== 'POST') {
     res.status(405).json({ success: false, message: 'Method not allowed.' });
@@ -2174,6 +2320,13 @@ exports.recordServiceReelEngagement = onRequest({ cors: true, invoker: 'public',
     const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
     const serviceId = String(body.serviceId || '').trim().slice(0, 120);
     const optionId = String(body.optionId || 'default').trim().slice(0, 120);
+    const feedItemId = String(body.feedItemId || '').trim().slice(0, 180);
+    const variationKey = resolveFeedItemVariationKey({
+      serviceId,
+      optionId,
+      variationKey: String(body.variationKey || '').trim().slice(0, 120),
+      id: feedItemId,
+    });
     const action = String(body.action || '').trim().toLowerCase();
     if (!serviceId || !['like', 'unlike', 'share', 'book_click'].includes(action)) {
       res.status(400).json({ success: false, message: 'Invalid engagement payload.' });
@@ -2184,6 +2337,8 @@ exports.recordServiceReelEngagement = onRequest({ cors: true, invoker: 'public',
       admin,
       serviceId,
       optionId,
+      variationKey,
+      feedItemId,
       action,
     });
     invalidateServiceOptionStatsCache();
@@ -2265,7 +2420,9 @@ exports.createWebFeedBookingLock = onRequest({ cors: true, invoker: 'public', ma
       serviceIds: validated.service.includedServiceIds?.length ? validated.service.includedServiceIds : [validated.service.id],
       selectedOptionId: validated.selectedOption?.id || '',
       selectedOptionTitle: validated.selectedOption?.title || '',
+      variationKey: validated.variationKey || 'base',
       title: validated.title,
+      description: validated.description || '',
       variationLabel: validated.variationLabel || '',
       structuredAnswers: validated.structuredAnswers,
       answeredQuestions: validated.answeredQuestions,
@@ -2286,14 +2443,15 @@ exports.createWebFeedBookingLock = onRequest({ cors: true, invoker: 'public', ma
       admin,
       serviceId: validated.service.id,
       optionId: validated.selectedOption?.id || 'default',
+      variationKey: validated.variationKey || '',
       action: 'book_click',
       nowMs: now,
     }).then(() => invalidateServiceOptionStatsCache()).catch(() => null);
 
     const whatsappUrl = buildFeedWhatsAppBookingUrl({
       title: validated.title,
+      description: validated.description,
       parentServiceLabel: validated.service.label,
-      answeredQuestions: validated.answeredQuestions,
       quotedTotal: lockPayload.quotedTotal,
       travelFee: lockPayload.travelFee,
       lockCode,
@@ -6268,6 +6426,65 @@ async function resolveWhatsAppToolAuthorization(identityId, eventIdentity) {
   return { identity, authorization: { uid, role: 'guest', verified: false, linked: false } };
 }
 
+async function lookupWebFeedQuoteLockByRef({
+  rawRef = '',
+  publishedCatalog = null,
+  rawCatalogById = null,
+} = {}) {
+  const refCode = extractWebFeedQuoteRef(rawRef) || String(rawRef || '').trim();
+  if (!refCode) {
+    return { status: 'missing-ref', referenceCode: '' };
+  }
+  let candidateLock = null;
+  let candidateLockCode = refCode;
+  if (/^wfq_/i.test(refCode)) {
+    const batchLock = await resolveWebFeedQuoteLock({ db, text: refCode }).catch(() => null);
+    if (batchLock) {
+      candidateLock = batchLock;
+      candidateLockCode = batchLock.fullRef || refCode;
+    }
+  } else {
+    const normalizedCode = refCode.toUpperCase();
+    const feedQuoteSnap = await db.collection('webFeedQuotes').doc(normalizedCode).get().catch(() => null);
+    if (feedQuoteSnap?.exists) {
+      candidateLock = feedQuoteSnap.data() || null;
+      candidateLockCode = normalizedCode;
+    }
+  }
+  if (!candidateLock) {
+    return { status: 'not-found', referenceCode: candidateLockCode };
+  }
+
+  const entries = Array.isArray(publishedCatalog)
+    ? publishedCatalog
+    : (await getLiveServiceCatalogEntries()).filter((service) => isServiceCatalogEntryPublished(service));
+  const candidateSvcId = String(candidateLock.serviceId || '').trim().toLowerCase();
+  const matchedService = entries.find((service) => String(service.id || '').trim().toLowerCase() === candidateSvcId) || null;
+  if (!matchedService) {
+    let unpublishedService = rawCatalogById?.get?.(candidateSvcId) || null;
+    if (!unpublishedService) {
+      const allCatalog = await getLiveServiceCatalogEntries().catch(() => []);
+      unpublishedService = allCatalog.find((service) => String(service.id || '').trim().toLowerCase() === candidateSvcId) || null;
+    }
+    return {
+      status: 'service-unpublished',
+      referenceCode: candidateLockCode,
+      serviceId: candidateSvcId,
+      lock: { lockCode: candidateLockCode, ...candidateLock },
+      unpublishedService,
+    };
+  }
+
+  return {
+    status: 'found',
+    referenceCode: candidateLockCode,
+    serviceId: matchedService.id,
+    service: matchedService,
+    lock: { lockCode: candidateLockCode, ...candidateLock },
+    catalog: entries,
+  };
+}
+
 function buildWhatsAppAssistantToolRegistry({ identityId, conversationRef, eventId, guestAccountMatch = null }) {
   return createWhatsAppToolRegistry({
     handlers: {
@@ -6642,6 +6859,109 @@ function buildWhatsAppAssistantToolRegistry({ identityId, conversationRef, event
             required: q.required === true,
             options: (q.options || []).map((o) => String(typeof o === 'string' ? o : (o.label || o.value || ''))),
           })),
+        };
+      },
+      async lookupWebsiteBookingReference(args) {
+        const rawRef = String(args?.referenceCode || '').trim();
+        const resolved = await lookupWebFeedQuoteLockByRef({ rawRef });
+        if (resolved.status === 'missing-ref' || resolved.status === 'not-found') {
+          return {
+            code: 'not-found',
+            referenceCode: resolved.referenceCode || rawRef,
+            status: 'not-found',
+            error: 'I could not find an active website booking reference matching that code.',
+          };
+        }
+        if (resolved.status === 'service-unpublished') {
+          const serviceName = String(
+            resolved.unpublishedService?.label || resolved.lock?.title || resolved.serviceId || 'That service',
+          );
+          return {
+            code: 'service-unpublished',
+            referenceCode: resolved.referenceCode,
+            status: 'unpublished',
+            serviceId: resolved.serviceId,
+            serviceName,
+            error: `${serviceName} is currently unpublished and cannot be booked right now.`,
+          };
+        }
+
+        const { lock, service, catalog, referenceCode } = resolved;
+        const selectedOption = resolveWhatsAppServiceOption(service, {
+          optionId: String(lock.selectedOptionId || '').trim(),
+          text: String(lock.selectedOptionTitle || lock.title || '').trim(),
+        });
+        const questionServices = getWhatsAppQuestionnaireServices(service, catalog);
+        const serviceQuestions = getQuestionnaireForSelection({
+          services: questionServices,
+          selectedPackageId: ['bundle', 'package'].includes(String(service.type || '').toLowerCase()) ? service.id : '',
+          selectedOptionId: selectedOption?.id || '',
+        });
+        let normalizedAnswers = {};
+        let missingRequired = [];
+        try {
+          const validated = normalizeAndValidateAnswers({
+            answers: lock.structuredAnswers && typeof lock.structuredAnswers === 'object' ? lock.structuredAnswers : {},
+            questions: serviceQuestions,
+            strictUnknown: false,
+          });
+          normalizedAnswers = validated.answers || {};
+          missingRequired = validated.missingRequired || [];
+        } catch {
+          normalizedAnswers = lock.structuredAnswers && typeof lock.structuredAnswers === 'object' ? lock.structuredAnswers : {};
+        }
+
+        const applicableQuestions = serviceQuestions.filter((question) => (
+          isQuestionApplicable(question, normalizedAnswers, serviceQuestions)
+        ));
+        const missingQuestions = getMissingRequiredQuestions(applicableQuestions, missingRequired);
+        const answeredSummary = applicableQuestions
+          .map((question) => {
+            const rawVal = normalizedAnswers[question.id];
+            if (rawVal === undefined || rawVal === null || rawVal === '') return null;
+            const values = Array.isArray(rawVal) ? rawVal : [rawVal];
+            const labelsByVal = new Map(
+              (Array.isArray(question.options) ? question.options : [])
+                .map((opt) => [String(opt?.value || '').trim().toLowerCase(), String(opt?.label || opt?.value || '').trim()]),
+            );
+            const answerLabel = values
+              .map((v) => labelsByVal.get(String(v || '').trim().toLowerCase()) || String(v || '').trim())
+              .filter(Boolean)
+              .join(', ');
+            if (!answerLabel) return null;
+            return {
+              questionId: String(question.id || ''),
+              prompt: String(question.prompt || question.label || question.id || ''),
+              answer: answerLabel,
+            };
+          })
+          .filter(Boolean);
+
+        const expiresAtMs = Number(lock.expiresAtMs || 0);
+        const expired = expiresAtMs > 0 && Date.now() > expiresAtMs;
+        return {
+          code: 'found',
+          referenceCode,
+          status: expired ? 'expired' : 'locked',
+          locked: !expired,
+          expired,
+          serviceId: String(service.id || ''),
+          serviceName: String(service.label || service.id || ''),
+          categoryName: String(service.categoryName || service.categoryId || ''),
+          selectedOptionId: String(selectedOption?.id || lock.selectedOptionId || ''),
+          selectedOptionTitle: String(selectedOption?.title || lock.selectedOptionTitle || ''),
+          title: String(lock.title || selectedOption?.title || service.label || ''),
+          description: String(lock.description || ''),
+          quotedTotal: Math.round(Number(lock.quotedTotal || 0)),
+          travelFee: Math.round(Number(lock.travelFee || 0)),
+          currency: 'ZAR',
+          answeredSummary,
+          missingQuestions: missingQuestions.map((question) => ({
+            id: String(question.id || ''),
+            prompt: String(question.prompt || question.label || question.id || 'Question'),
+            required: question.required === true,
+          })),
+          expiresAtMs,
         };
       },
       async applyForHelperService(args, context) {
@@ -8602,6 +8922,28 @@ function formatWhatsAppToolResult(toolName, result = {}) {
     }
     return 'Unable to start booking intake right now.';
   }
+  if (toolName === 'lookupWebsiteBookingReference') {
+    if (result.code === 'not-found' || result.code === 'service-unpublished') {
+      return result.error || 'I could not find an active published service for that website booking reference.';
+    }
+    if (result.code === 'found') {
+      const quoteStr = Number(result.quotedTotal || 0) > 0
+        ? `R${Math.round(Number(result.quotedTotal)).toFixed(2)} ZAR${Number(result.travelFee || 0) > 0 ? ` (incl. R${Math.round(Number(result.travelFee))} travel)` : ''}`
+        : '';
+      const lines = [
+        `🌐 *Website booking reference ${result.referenceCode}*`,
+        `• *Service:* ${result.serviceName}${result.selectedOptionTitle ? ` — ${result.selectedOptionTitle}` : ''}`,
+        result.title ? `• *Variation:* ${result.title}` : '',
+        result.description ? `• *Description:* ${result.description}` : '',
+        quoteStr ? `• *Website quote:* ${quoteStr}` : '',
+      ].filter(Boolean);
+      if (Array.isArray(result.missingQuestions) && result.missingQuestions.length) {
+        lines.push(`• *Next needed detail:* ${result.missingQuestions[0].prompt}`);
+      }
+      return lines.join('\n');
+    }
+    return 'Unable to look up that website booking reference right now.';
+  }
   if (toolName === 'getServiceDetails') {
     if (result.code === 'not-found') {
       const suggestions = Array.isArray(result.availableServices) && result.availableServices.length
@@ -10001,6 +10343,43 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
       await jobRef.set({ status: 'completed', intent: 'profile_change_confirmation', updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
       return;
     }
+    const adjustmentActionMatch = buttonId.match(/^wa_adj_(confirm|decline)_(wa_[a-f0-9]{64})$/i);
+    if (adjustmentActionMatch) {
+      const [, choice, actionId] = adjustmentActionMatch;
+      const actionRef = db.collection('whatsappAdjustmentActions').doc(actionId);
+      const actionSnap = await actionRef.get();
+      const adjAction = actionSnap.exists ? actionSnap.data() || {} : null;
+      const principalIds = new Set([
+        String(identity.linkedFirebaseUid || '').trim(),
+        String(identity.guestPrincipalId || '').trim(),
+      ].filter(Boolean));
+      const ownsActionCustomer = adjAction && (
+        principalIds.has(String(adjAction.customerId || '').trim())
+        || (identity.linkedFirebaseUid && await isCustomerRequestPrincipalOwnedByUid(identity.linkedFirebaseUid, adjAction.customerId))
+      );
+      if (!adjAction || adjAction.action !== choice || Number(adjAction.expiresAtMs || 0) <= Date.now() || !ownsActionCustomer) {
+        await reply('That price confirmation prompt is no longer active or has expired. Your existing booking quote remains unchanged.');
+      } else {
+        const actorUid = String(identity.linkedFirebaseUid || identity.guestPrincipalId || adjAction.customerId || '').trim();
+        const result = await resolveCustomerPriceAdjustmentChoice({
+          requestId: adjAction.requestId,
+          proposalId: adjAction.proposalId,
+          choice,
+          actorUid,
+          confirmedVia: 'whatsapp',
+          conversationRef,
+        });
+        if (result.code === 'confirmed') {
+          await reply(`Confirmed! Your final price for this request is now locked at *R${formatWholeRandDisplay(result.negotiatedTotal)} ZAR*.`);
+        } else if (result.code === 'declined') {
+          await reply(`Understood. No changes were applied — your original quote of *R${formatWholeRandDisplay(result.originalTotal)} ZAR* remains active.`);
+        } else {
+          await reply('That price confirmation is no longer current. Your current booking price remains unchanged.');
+        }
+      }
+      await jobRef.set({ status: 'completed', intent: 'price_adjustment_confirmation', updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
+      return;
+    }
     const cashActionMatch = buttonId.match(/^wa_cash_(confirm|reject)_(wa_[a-f0-9]{64})$/i);
     if (cashActionMatch) {
       const [, action, actionId] = cashActionMatch;
@@ -10877,6 +11256,36 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
           await reply('That helper wait confirmation is no longer active. We are checking the latest status of your request.');
         }
         await jobRef.set({ status: 'completed', intent: `busy_helper_${choice}_text`, requestId: pendingBusyChoice.requestId, updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
+        return;
+      }
+    }
+    const pendingAdjChoice = conversation.pendingPriceAdjustmentChoice || null;
+    if (inbound.type === 'text'
+      && pendingAdjChoice
+      && pendingAdjChoice.identityId === identityId
+      && Number(pendingAdjChoice.expiresAtMs || 0) > Date.now()
+      && commandText) {
+      const wantsConfirm = /^(?:yes|yeah|yep|ok|okay|sure|confirm|agree|accept)$/i.test(commandText);
+      const wantsDecline = /^(?:no|nah|nope|decline|keep original|keep|cancel change|reject)$/i.test(commandText);
+      if (wantsConfirm || wantsDecline) {
+        const choice = wantsConfirm ? 'confirm' : 'decline';
+        const principalUid = String(identity.linkedFirebaseUid || identity.guestPrincipalId || '').trim();
+        const result = await resolveCustomerPriceAdjustmentChoice({
+          requestId: pendingAdjChoice.requestId,
+          proposalId: pendingAdjChoice.proposalId,
+          choice,
+          actorUid: principalUid,
+          confirmedVia: 'whatsapp',
+          conversationRef,
+        });
+        if (result.code === 'confirmed') {
+          await reply(`Confirmed! Your final price for this request is now locked at *R${formatWholeRandDisplay(result.negotiatedTotal)} ZAR*.`);
+        } else if (result.code === 'declined') {
+          await reply(`Understood. No changes were applied — your original quote of *R${formatWholeRandDisplay(result.originalTotal)} ZAR* remains active.`);
+        } else {
+          await reply('That price confirmation is no longer active. Your current booking quote remains unchanged.');
+        }
+        await jobRef.set({ status: 'completed', intent: `price_adjustment_${choice}_text`, requestId: pendingAdjChoice.requestId, updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
         return;
       }
     }
@@ -12275,71 +12684,72 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
 
     const webFeedQuoteRefCode = inbound.type === 'text' ? extractWebFeedQuoteRef(originalUserText) : '';
     let resolvedWebFeedQuote = null;
-    if (webFeedQuoteRefCode) {
-      let candidateLock = null;
-      let candidateLockCode = webFeedQuoteRefCode;
-      if (/^wfq_/i.test(webFeedQuoteRefCode)) {
-        const batchLock = await resolveWebFeedQuoteLock({ db, text: webFeedQuoteRefCode }).catch(() => null);
-        if (batchLock) {
-          candidateLock = batchLock;
-          candidateLockCode = batchLock.fullRef || webFeedQuoteRefCode;
-        }
-      } else {
-        const feedQuoteSnap = await db.collection('webFeedQuotes').doc(webFeedQuoteRefCode).get().catch(() => null);
-        if (feedQuoteSnap?.exists) {
-          candidateLock = feedQuoteSnap.data() || null;
-        }
+    const applyResolvedWebFeedQuoteLookup = async (lookupResult) => {
+      if (!lookupResult || lookupResult.status === 'not-found' || lookupResult.status === 'missing-ref') {
+        return 'none';
       }
-      if (candidateLock) {
-        const candidateSvcId = String(candidateLock.serviceId || '').trim().toLowerCase();
-        if (catalog.some((service) => service.id === candidateSvcId)) {
-          resolvedWebFeedQuote = { lockCode: candidateLockCode, ...candidateLock };
-          if (resolvedWebFeedQuote.webAffinities) {
-            await recordWhatsAppMlEvent({
-              db,
-              admin,
-              identityId,
-              dedupeKey: `wa_web_transfer_${eventId}`,
-              event: {
-                type: 'web_transfer',
-                webAffinities: resolvedWebFeedQuote.webAffinities,
-              },
-            }).catch(() => null);
-          }
+      if (lookupResult.status === 'service-unpublished') {
+        const unpublishedFeedService = lookupResult.unpublishedService || rawCatalogById.get(lookupResult.serviceId);
+        if (String(activeDraft?.serviceId || '').trim().toLowerCase() === lookupResult.serviceId) {
+          await clearConversationDraftState();
+        }
+        await reply(formatWhatsAppText(
+          `Sorry, *${unpublishedFeedService?.label || lookupResult.lock?.title || 'that service'}* is currently unpublished and cannot be booked right now. Reply *services* to view currently published services.`,
+        ));
+        await jobRef.set({
+          phase: 'outbound_completed',
+          outboundAttempted: true,
+          outboundCompleted: true,
+          status: 'completed',
+          intent: 'service_booking',
+          reason: 'web_feed_service_unpublished',
+          toolCallCount: 0,
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        }, { merge: true });
+        return 'unpublished';
+      }
+      if (lookupResult.status === 'found' && lookupResult.lock) {
+        resolvedWebFeedQuote = lookupResult.lock;
+        if (resolvedWebFeedQuote.webAffinities) {
           await recordWhatsAppMlEvent({
             db,
             admin,
             identityId,
-            dedupeKey: `wa_web_lock_${eventId}`,
+            dedupeKey: `wa_web_transfer_${eventId}`,
             event: {
-              type: 'book_click',
-              serviceId: candidateSvcId,
-              categoryId: resolvedWebFeedQuote.categoryId || '',
-              optionId: resolvedWebFeedQuote.selectedOptionId || '',
-              title: resolvedWebFeedQuote.selectedOptionTitle || resolvedWebFeedQuote.title || candidateSvcId,
-              priceValue: Number(resolvedWebFeedQuote.quotedTotal || 0),
+              type: 'web_transfer',
+              webAffinities: resolvedWebFeedQuote.webAffinities,
             },
           }).catch(() => null);
-        } else {
-          const unpublishedFeedService = rawCatalogById.get(candidateSvcId);
-          if (String(activeDraft?.serviceId || '').trim().toLowerCase() === candidateSvcId) {
-            await clearConversationDraftState();
-          }
-          await reply(formatWhatsAppText(
-            `Sorry, *${unpublishedFeedService?.label || candidateLock.title || 'that service'}* is currently unpublished and cannot be booked right now. Reply *services* to view currently published services.`,
-          ));
-          await jobRef.set({
-            phase: 'outbound_completed',
-            outboundAttempted: true,
-            outboundCompleted: true,
-            status: 'completed',
-            intent: 'service_booking',
-            reason: 'web_feed_service_unpublished',
-            toolCallCount: 0,
-            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-          }, { merge: true });
-          return;
         }
+        await recordWhatsAppMlEvent({
+          db,
+          admin,
+          identityId,
+          dedupeKey: `wa_web_lock_${eventId}`,
+          event: {
+            type: 'book_click',
+            serviceId: lookupResult.serviceId,
+            categoryId: resolvedWebFeedQuote.categoryId || '',
+            optionId: resolvedWebFeedQuote.selectedOptionId || '',
+            title: resolvedWebFeedQuote.selectedOptionTitle || resolvedWebFeedQuote.title || lookupResult.serviceId,
+            priceValue: Number(resolvedWebFeedQuote.quotedTotal || 0),
+          },
+        }).catch(() => null);
+        return 'found';
+      }
+      return 'none';
+    };
+
+    if (webFeedQuoteRefCode) {
+      const preLookup = await lookupWebFeedQuoteLockByRef({
+        rawRef: webFeedQuoteRefCode,
+        publishedCatalog: catalog,
+        rawCatalogById,
+      }).catch(() => null);
+      const outcome = await applyResolvedWebFeedQuoteLookup(preLookup);
+      if (outcome === 'unpublished') {
+        return;
       }
     }
 
@@ -12365,12 +12775,14 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
       }
     }
 
-    const selectedService = activeDraft
-      ? catalog.find((service) => service.id === activeDraft.serviceId)
-      : (resolvedWebFeedQuote ? catalog.find((service) => service.id === String(resolvedWebFeedQuote.serviceId || '').trim().toLowerCase()) : null);
+    const webLockedService = resolvedWebFeedQuote
+      ? catalog.find((service) => service.id === String(resolvedWebFeedQuote.serviceId || '').trim().toLowerCase())
+      : null;
+    const selectedService = webLockedService
+      || (activeDraft ? catalog.find((service) => service.id === activeDraft.serviceId) : null);
     const draftSelectedOption = selectedService
       ? resolveWhatsAppServiceOption(selectedService, {
-          optionId: activeDraft?.selectedOptionId || resolvedWebFeedQuote?.selectedOptionId || '',
+          optionId: resolvedWebFeedQuote?.selectedOptionId || activeDraft?.selectedOptionId || '',
           text: inbound.actionChoice?.type === 'booking_option' ? '' : originalUserText,
           actionChoice: inbound.actionChoice,
         })
@@ -12382,7 +12794,8 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
       && pendingServiceLocation.location && isHelperLocationFresh(pendingServiceLocation.location, locationNowMs)
       ? pendingServiceLocation.location
       : null;
-    const explicitlyRequestsCurrentLocation = /\b(?:current location|my location|where i am|where i['’]?m|here)\b/i.test(originalUserText);
+    const explicitlyRequestsCurrentLocation = !resolvedWebFeedQuote
+      && /\b(?:current location|my location|where i am|where i['’]?m|here)\b/i.test(originalUserText);
     const questionServices = selectedService ? getWhatsAppQuestionnaireServices(selectedService, catalog) : [];
     const questions = selectedService
       ? getQuestionnaireForSelection({
@@ -12467,12 +12880,24 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
             ? 'provider_support'
             : conversation.currentIntent,
         activeServiceRequest: activeRelayRequestContext,
-        selectedServiceId: activeDraft?.serviceId || (!activeDraft && activeHelperServiceApp?.stage === 'selecting_options' ? (activeHelperServiceApp.serviceId || '') : ''),
-        selectedOptionId: draftSelectedOption?.id || activeDraft?.selectedOptionId || '',
-        selectedOptionTitle: draftSelectedOption?.title || activeDraft?.selectedOptionTitle || '',
-        answers: activeDraft?.structuredAnswers || {},
-        missingQuestionIds: activeDraft?.missingQuestionIds || [],
-        locationPinRequired: activeDraft?.locationPinRequired === true,
+        selectedServiceId: webLockedService?.id || activeDraft?.serviceId || (!activeDraft && activeHelperServiceApp?.stage === 'selecting_options' ? (activeHelperServiceApp.serviceId || '') : ''),
+        selectedOptionId: resolvedWebFeedQuote?.selectedOptionId || draftSelectedOption?.id || activeDraft?.selectedOptionId || '',
+        selectedOptionTitle: resolvedWebFeedQuote?.selectedOptionTitle || draftSelectedOption?.title || activeDraft?.selectedOptionTitle || '',
+        answers: webLockedService ? (resolvedWebFeedQuote?.structuredAnswers || {}) : (activeDraft?.structuredAnswers || {}),
+        missingQuestionIds: webLockedService ? [] : (activeDraft?.missingQuestionIds || []),
+        locationPinRequired: webLockedService ? false : (activeDraft?.locationPinRequired === true),
+        ...(resolvedWebFeedQuote && webLockedService ? {
+          websiteBookingReference: {
+            referenceCode: resolvedWebFeedQuote.lockCode || webFeedQuoteRefCode,
+            serviceId: webLockedService.id,
+            serviceName: webLockedService.label || webLockedService.id,
+            selectedOptionId: resolvedWebFeedQuote.selectedOptionId || '',
+            selectedOptionTitle: resolvedWebFeedQuote.selectedOptionTitle || '',
+            title: resolvedWebFeedQuote.title || '',
+            quotedTotal: Math.round(Number(resolvedWebFeedQuote.quotedTotal || 0)),
+            locked: !(Number(resolvedWebFeedQuote.expiresAtMs || 0) > 0 && Date.now() > Number(resolvedWebFeedQuote.expiresAtMs || 0)),
+          },
+        } : {}),
         ...(personalizationDigest ? { personalization: personalizationDigest } : {}),
       },
       services: rankedCatalog.map((service) => ({
@@ -12482,7 +12907,7 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
         description: service.description,
         options: Array.isArray(service.options) ? service.options : [],
       })),
-      questions: activeDraft ? questions : [],
+      questions: (webLockedService || activeDraft) ? questions : [],
       availableTools,
       knownServiceIds: catalog.map((service) => service.id),
     };
@@ -12560,10 +12985,28 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
         }, { merge: true });
       },
     });
+    const executedToolResults = agentOutcome.toolResults || [];
+    if (!resolvedWebFeedQuote) {
+      const websiteRefObservation = [...executedToolResults]
+        .reverse()
+        .find((item) => item.toolName === 'lookupWebsiteBookingReference' && item.result && !item.errorCode)
+        ?.result || null;
+      if (websiteRefObservation?.referenceCode && ['found', 'service-unpublished'].includes(websiteRefObservation.code)) {
+        const postToolLookup = await lookupWebFeedQuoteLockByRef({
+          rawRef: websiteRefObservation.referenceCode,
+          publishedCatalog: catalog,
+          rawCatalogById,
+        }).catch(() => null);
+        const postToolOutcome = await applyResolvedWebFeedQuoteLookup(postToolLookup);
+        if (postToolOutcome === 'unpublished') {
+          return;
+        }
+      }
+    }
     const intentResult = agentOutcome.final || {};
     if (resolvedWebFeedQuote) {
       intentResult.intent = 'service_booking';
-      intentResult.serviceId = resolvedWebFeedQuote.serviceId;
+      intentResult.serviceId = String(resolvedWebFeedQuote.serviceId || '').trim().toLowerCase();
       intentResult.confidence = 1.0;
     } else if (inbound.actionChoice?.type === 'service_booking') {
       intentResult.intent = 'service_booking';
@@ -12611,7 +13054,6 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
         intentResult.confidence = 1.0;
       }
     }
-    const executedToolResults = agentOutcome.toolResults || [];
     const helperServiceAppObservation = [...executedToolResults]
       .reverse()
       .find((item) => item.toolName === 'applyForHelperService' && item.result && !item.errorCode)
@@ -12646,6 +13088,7 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
         'sendServicesToUser',
         'getServiceDetails',
         'initiateServiceBooking',
+        'lookupWebsiteBookingReference',
         'applyForHelperService',
         'relayMessageToHelper',
         'cancelServiceRequest',
@@ -13268,6 +13711,16 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
       selectedPackageId: service.id,
       selectedOptionId: selectedOption?.id || '',
     });
+    const allowedQuestionIds = new Set(serviceQuestions.map((question) => question.id));
+    const webLockPreFilledAnswers = resolvedWebFeedQuote
+      && String(resolvedWebFeedQuote.serviceId || '').trim().toLowerCase() === service.id
+      && (!resolvedWebFeedQuote.selectedOptionId || String(resolvedWebFeedQuote.selectedOptionId).trim().toLowerCase() === String(selectedOption?.id || '').trim().toLowerCase())
+      && resolvedWebFeedQuote.structuredAnswers && typeof resolvedWebFeedQuote.structuredAnswers === 'object'
+      ? Object.fromEntries(Object.entries(resolvedWebFeedQuote.structuredAnswers).filter(([key]) => allowedQuestionIds.has(key)))
+      : {};
+    const questionsForExtraction = Object.keys(webLockPreFilledAnswers).length > 0
+      ? serviceQuestions.filter((question) => !Object.prototype.hasOwnProperty.call(webLockPreFilledAnswers, question.id))
+      : serviceQuestions;
     let answerExtraction = {
       answers: intentResult.extractedAnswers || {},
       attempted: false,
@@ -13275,7 +13728,7 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
     };
     if (questionnaireNeedsExtractionPass({
       intent: intentResult.intent,
-      questionnaire: serviceQuestions,
+      questionnaire: questionsForExtraction,
     })) {
       assistantPhase = 'questionnaire_extraction';
       await jobRef.set({ phase: assistantPhase, updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
@@ -13284,8 +13737,10 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
         message: inbound,
         service,
         selectedOption,
-        questions: serviceQuestions,
-        existingAnswers: activeDraft?.serviceId === service.id ? activeDraft.structuredAnswers || {} : {},
+        questions: questionsForExtraction,
+        existingAnswers: Object.keys(webLockPreFilledAnswers).length > 0
+          ? webLockPreFilledAnswers
+          : (activeDraft?.serviceId === service.id ? activeDraft.structuredAnswers || {} : {}),
         fallbackAnswers: intentResult.extractedAnswers || {},
       }), 30_000).catch((error) => ({
         answers: intentResult.extractedAnswers || {},
@@ -13311,7 +13766,6 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
         return;
       }
     }
-    const allowedQuestionIds = new Set(serviceQuestions.map((question) => question.id));
     if (inbound.actionChoice?.type === 'questionnaire_option') {
       const rawAnsId = inbound.actionChoice.buttonId.replace('wa_ans_', '');
       const sortedQuestionsByIdLength = serviceQuestions
@@ -13345,12 +13799,6 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
     }
     const baseAnswers = activeDraft?.serviceId === service.id && activeDraft?.structuredAnswers && !resolvedWebFeedQuote
       ? Object.fromEntries(Object.entries(activeDraft.structuredAnswers).filter(([key]) => allowedQuestionIds.has(key)))
-      : {};
-    const webLockPreFilledAnswers = resolvedWebFeedQuote
-      && String(resolvedWebFeedQuote.serviceId || '').trim().toLowerCase() === service.id
-      && (!resolvedWebFeedQuote.selectedOptionId || String(resolvedWebFeedQuote.selectedOptionId).trim().toLowerCase() === String(selectedOption?.id || '').trim().toLowerCase())
-      && resolvedWebFeedQuote.structuredAnswers && typeof resolvedWebFeedQuote.structuredAnswers === 'object'
-      ? Object.fromEntries(Object.entries(resolvedWebFeedQuote.structuredAnswers).filter(([key]) => allowedQuestionIds.has(key)))
       : {};
     if (
       inbound.type === 'text'
@@ -13401,10 +13849,13 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
       };
     }
     const incomingAnswers = Object.fromEntries(Object.entries(answerExtraction.answers || {}).filter(([key]) => allowedQuestionIds.has(key)));
+    const combinedAnswers = Object.keys(webLockPreFilledAnswers).length > 0
+      ? { ...baseAnswers, ...incomingAnswers, ...webLockPreFilledAnswers }
+      : { ...baseAnswers, ...webLockPreFilledAnswers, ...incomingAnswers };
     let validation;
     try {
       validation = normalizeAndValidateAnswers({
-        answers: { ...baseAnswers, ...webLockPreFilledAnswers, ...incomingAnswers },
+        answers: combinedAnswers,
         questions: serviceQuestions,
         strictUnknown: true,
       });
@@ -13529,7 +13980,7 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
     const needsSavedAddressConfirmation = effectiveTarget === 'saved_home_address'
       && savedAddressWorkflow.awaitingSavedAddressConfirmation === true;
     const locationPinRequired = intentResult.intent === 'service_booking'
-      && (targetIsCurrentLocation || activeDraft?.locationPinRequired === true || explicitlyRequestsCurrentLocation)
+      && (targetIsCurrentLocation || (activeDraft?.serviceId === service.id && activeDraft?.locationPinRequired === true) || explicitlyRequestsCurrentLocation)
       && !normalizeGeoCoordinates(effectiveLocation);
     const awaitingAddressOrPin = needsAddressInput || needsSavedAddressConfirmation || locationPinRequired;
 
@@ -15761,6 +16212,637 @@ exports.updateHelperServiceRequest = onRequest({ cors: true, invoker: 'public', 
       error: error?.message || 'unknown_error',
     });
     res.status(500).json({ success: false, message: 'Unable to update this service request right now.' });
+  }
+});
+
+async function dispatchCustomerPriceAdjustmentWhatsApp({
+  requestId,
+  request = {},
+  proposal = {},
+  helperName = '',
+  confirmActionId = '',
+  declineActionId = '',
+} = {}) {
+  const nowMs = Date.now();
+  if (!whatsappNotificationsEnabled() || !whatsappMessagingEnabled()) {
+    return { status: 'disabled', reason: 'WhatsApp messaging is disabled.', sentAtMs: nowMs };
+  }
+  const secrets = getWhatsAppSecrets();
+  if (!secrets.accessToken || !secrets.phoneNumberId || !secrets.graphApiVersion) {
+    return { status: 'unconfigured', reason: 'WhatsApp credentials are not configured.', sentAtMs: nowMs };
+  }
+  const target = await resolveCustomerWhatsAppTarget({ ...request, id: requestId });
+  if (!target.cleanRecipient || target.cleanRecipient.length < 8) {
+    return { status: 'no_recipient', reason: 'No WhatsApp phone number is saved for this customer.', sentAtMs: nowMs };
+  }
+  if (!isWhatsAppRecipientAllowed(target.cleanRecipient, process.env)) {
+    return { status: 'blocked_recipient', reason: 'Recipient is outside the configured allowlist.', sentAtMs: nowMs };
+  }
+
+  const msg = buildWhatsAppAdjustmentConfirmationMessage({
+    request: { ...request, id: requestId },
+    proposal,
+    helperName,
+    confirmActionId,
+    declineActionId,
+  });
+
+  const client = createMetaWhatsAppClient({
+    accessToken: secrets.accessToken,
+    phoneNumberId: secrets.phoneNumberId,
+    graphApiVersion: secrets.graphApiVersion,
+    approvedTemplateNames: secrets.approvedTemplateNames,
+    requestTimeoutMs: process.env.WHATSAPP_META_SEND_TIMEOUT_MS,
+    isRecipientAllowed: (to) => isWhatsAppRecipientAllowed(to, process.env),
+  });
+
+  const inWindow = isWithinCustomerServiceWindow(target.lastInboundAtMs, nowMs);
+  if (target.identityId) {
+    await db.collection('whatsappConversations').doc(target.identityId).set({
+      pendingPriceAdjustmentChoice: {
+        identityId: target.identityId,
+        requestId,
+        proposalId: proposal.proposalId,
+        expiresAtMs: proposal.expiresAtMs,
+      },
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    }, { merge: true }).catch(() => null);
+  }
+
+  if (!inWindow) {
+    return {
+      status: 'out_of_window',
+      reason: 'Customer WhatsApp 24-hour window is closed. Sent in-app confirmation prompt instead.',
+      recipientLast4: target.cleanRecipient.slice(-4),
+      sentAtMs: nowMs,
+    };
+  }
+
+  try {
+    let delivery = null;
+    if (msg.interactive) {
+      delivery = await client.sendInteractive({
+        to: target.cleanRecipient,
+        lastInboundAtMs: target.lastInboundAtMs,
+        interactive: msg.interactive,
+      }).catch(async () => client.sendText({
+        to: target.cleanRecipient,
+        text: formatWhatsAppText(`${msg.text}\n\nReply *CONFIRM* to lock this price or *KEEP* to keep the original quote.`),
+        lastInboundAtMs: target.lastInboundAtMs,
+        now: nowMs,
+      }));
+    } else {
+      delivery = await client.sendText({
+        to: target.cleanRecipient,
+        text: formatWhatsAppText(msg.text),
+        lastInboundAtMs: target.lastInboundAtMs,
+        now: nowMs,
+      });
+    }
+    return {
+      status: 'sent',
+      channel: 'whatsapp_interactive',
+      messageId: delivery?.messageId || null,
+      recipientLast4: target.cleanRecipient.slice(-4),
+      sentAtMs: nowMs,
+    };
+  } catch (error) {
+    logger.warn('whatsapp_price_adjustment_dispatch_failed', {
+      requestId,
+      proposalId: proposal.proposalId,
+      error: error?.message || 'unknown_error',
+    });
+    return {
+      status: 'failed',
+      reason: error?.message || 'Unable to deliver WhatsApp message.',
+      recipientLast4: target.cleanRecipient.slice(-4),
+      sentAtMs: nowMs,
+    };
+  }
+}
+
+async function resolveCustomerPriceAdjustmentChoice({
+  requestId,
+  proposalId = '',
+  choice,
+  actorUid = '',
+  confirmedVia = 'whatsapp',
+  conversationRef = null,
+} = {}) {
+  const safeRequestId = String(requestId || '').trim();
+  const normalizedChoice = String(choice || '').trim().toLowerCase();
+  if (!safeRequestId || !['confirm', 'decline'].includes(normalizedChoice)) {
+    return { code: 'invalid-choice' };
+  }
+
+  const nowMs = Date.now();
+  const requestRef = db.collection('serviceRequests').doc(safeRequestId);
+  const outcome = await db.runTransaction(async (transaction) => {
+    const reqSnap = await transaction.get(requestRef);
+    if (!reqSnap.exists) return { code: 'request-not-found' };
+    const request = { id: reqSnap.id, ...(reqSnap.data() || {}) };
+
+    if (actorUid && String(request.customerId || '').trim() !== actorUid) {
+      if (!(await isCustomerRequestPrincipalOwnedByUid(actorUid, request.customerId))) {
+        return { code: 'forbidden' };
+      }
+    }
+
+    const reqStatus = String(request.status || '').trim().toLowerCase();
+    if (!ALLOWED_ADJUSTMENT_STATUSES.has(reqStatus)) {
+      return { code: 'invalid-request-status', status: reqStatus };
+    }
+
+    const proposal = request.pendingPriceAdjustment || null;
+    if (!proposal || String(proposal.status || '').toLowerCase() !== 'awaiting_customer_confirmation') {
+      return { code: 'not-awaiting-confirmation' };
+    }
+    if (proposalId && String(proposal.proposalId || '') !== String(proposalId)) {
+      return { code: 'stale-proposal' };
+    }
+    if (Number(proposal.expiresAtMs || 0) <= nowMs) {
+      return { code: 'expired' };
+    }
+
+    const updates = normalizedChoice === 'confirm'
+      ? buildConfirmedAdjustmentUpdates({ request, proposal, confirmedVia, nowMs })
+      : buildDeclinedAdjustmentUpdates({ request, proposal, actor: 'customer', resolvedVia: confirmedVia, nowMs });
+
+    transaction.update(requestRef, {
+      ...updates,
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+
+    if (proposal.confirmActionId) {
+      transaction.set(db.collection('whatsappAdjustmentActions').doc(String(proposal.confirmActionId)), {
+        status: 'completed',
+        resolvedChoice: normalizedChoice,
+        resolvedAtMs: nowMs,
+      }, { merge: true });
+    }
+    if (proposal.declineActionId) {
+      transaction.set(db.collection('whatsappAdjustmentActions').doc(String(proposal.declineActionId)), {
+        status: 'completed',
+        resolvedChoice: normalizedChoice,
+        resolvedAtMs: nowMs,
+      }, { merge: true });
+    }
+
+    return {
+      code: normalizedChoice === 'confirm' ? 'confirmed' : 'declined',
+      helperId: String(request.helperAssignment?.helperId || '').trim(),
+      customerId: String(request.customerId || '').trim(),
+      customerName: String(request.customerName || 'Customer').trim(),
+      negotiatedTotal: toWholeRand(proposal.negotiatedTotal),
+      originalTotal: toWholeRand(proposal.previousLockedTotal || proposal.originalQuotedTotal || getServiceQuoteTotal(request)),
+      proposalId: proposal.proposalId,
+      selectedOptionTitle: proposal.proposedSelection?.selectedOptionTitle || '',
+    };
+  });
+
+  if (conversationRef && ['confirmed', 'declined', 'not-awaiting-confirmation', 'expired', 'stale-proposal'].includes(outcome.code)) {
+    await conversationRef.set({
+      pendingPriceAdjustmentChoice: admin.firestore.FieldValue.delete(),
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    }, { merge: true }).catch(() => null);
+  }
+
+  if ((outcome.code === 'confirmed' || outcome.code === 'declined') && outcome.helperId) {
+    const isConfirmed = outcome.code === 'confirmed';
+    const amountLabel = isConfirmed
+      ? `R${formatWholeRandDisplay(outcome.negotiatedTotal)} ZAR`
+      : `R${formatWholeRandDisplay(outcome.originalTotal)} ZAR`;
+    await Promise.all([
+      createUserNotificationOnce({
+        notificationId: `price_adj_${outcome.proposalId}_${outcome.code}_${outcome.helperId}`,
+        userId: outcome.helperId,
+        title: isConfirmed ? 'Customer confirmed updated price' : 'Customer declined price change',
+        message: isConfirmed
+          ? `${outcome.customerName} confirmed the updated total of ${amountLabel}. It is now locked for this job.`
+          : `${outcome.customerName} chose to keep the original quote of ${amountLabel}. Proceed as booked or cancel if needed.`,
+        type: isConfirmed ? 'price_adjustment_confirmed' : 'price_adjustment_declined',
+        requestId: safeRequestId,
+        targetPath: `/provider/jobs/${safeRequestId}`,
+        metadata: {
+          proposalId: outcome.proposalId,
+          negotiatedTotal: outcome.negotiatedTotal,
+          originalTotal: outcome.originalTotal,
+          choice: outcome.code,
+        },
+      }).catch(() => null),
+      sendHelperDirectWhatsAppMessage({
+        helperId: outcome.helperId,
+        text: isConfirmed
+          ? `✅ *Price confirmed!* ${outcome.customerName} confirmed ${amountLabel} on WhatsApp for your active job.`
+          : `ℹ️ ${outcome.customerName} declined the price change on WhatsApp. Original quote (${amountLabel}) remains active.`,
+      }).catch(() => null),
+    ]);
+  }
+
+  return outcome;
+}
+
+exports.previewHelperServiceAdjustment = onRequest({ cors: true, invoker: 'public', maxInstances: 2, ...QUARTER_CPU_OPTIONS, memory: '512MiB', timeoutSeconds: 60 }, async (req, res) => {
+  if (req.method !== 'POST') {
+    res.status(405).json({ success: false, message: 'Method not allowed.' });
+    return;
+  }
+  const token = getBearerToken(req);
+  const decoded = token ? await admin.auth().verifyIdToken(token).catch(() => null) : null;
+  if (!decoded?.uid) {
+    res.status(401).json({ success: false, message: 'Unauthorized request.' });
+    return;
+  }
+
+  const requestId = String(req.body?.requestId || '').trim();
+  if (!requestId) {
+    res.status(400).json({ success: false, message: 'A service request ID is required.' });
+    return;
+  }
+
+  const helperId = decoded.uid;
+  try {
+    const [requestSnap, helperSnap, catalogEntries] = await Promise.all([
+      db.collection('serviceRequests').doc(requestId).get(),
+      db.collection('users').doc(helperId).get(),
+      getLiveServiceCatalogEntries(),
+    ]);
+    if (!requestSnap.exists) {
+      res.status(404).json({ success: false, message: 'Service request not found.' });
+      return;
+    }
+    if (!helperSnap.exists || !isHelperUserRecord(helperSnap.data() || {})) {
+      res.status(403).json({ success: false, message: 'A helper account is required.' });
+      return;
+    }
+    const request = { id: requestSnap.id, ...(requestSnap.data() || {}) };
+    if (String(request.helperAssignment?.helperId || '').trim() !== helperId) {
+      res.status(403).json({ success: false, message: 'You are not assigned to this service request.' });
+      return;
+    }
+    const reqStatus = String(request.status || '').trim().toLowerCase();
+    if (!ALLOWED_ADJUSTMENT_STATUSES.has(reqStatus)) {
+      res.status(409).json({ success: false, message: 'Service adjustments are only available after arrival through active work.' });
+      return;
+    }
+
+    const preview = resolveAdjustmentPricingPreview({
+      request,
+      catalogEntries,
+      serviceIds: req.body?.serviceIds,
+      selectedPackageId: req.body?.selectedPackageId,
+      selectedOptionId: req.body?.selectedOptionId,
+      structuredAnswers: req.body?.structuredAnswers,
+      negotiatedTotal: req.body?.negotiatedTotal,
+      allowIncompletePreview: true,
+    });
+
+    const activeServiceIds = preview.serviceIds;
+    const selectedServices = catalogEntries.filter((entry) => (
+      activeServiceIds.includes(entry.id)
+      || (preview.selectedPackageId && entry.id === preview.selectedPackageId)
+    ));
+    const scopedQuestions = getQuestionnaireForSelection({
+      services: selectedServices,
+      selectedPackageId: preview.selectedPackageId || '',
+      selectedOptionId: preview.selectedOptionId || '',
+    });
+    const applicableQuestions = scopedQuestions.filter((question) => (
+      isQuestionApplicable(question, preview.structuredAnswers || {}, scopedQuestions)
+    ));
+
+    res.status(200).json({
+      success: true,
+      preview,
+      questions: applicableQuestions,
+    });
+  } catch (error) {
+    logger.warn('preview_helper_service_adjustment_failed', {
+      requestId,
+      helperId,
+      code: error?.code || '',
+      error: error?.message || 'unknown_error',
+    });
+    res.status(400).json({
+      success: false,
+      code: error?.code || 'preview-failed',
+      message: error?.message || 'Unable to recalculate the adjusted price right now.',
+    });
+  }
+});
+
+exports.submitHelperServiceAdjustment = onRequest({ cors: true, invoker: 'public', maxInstances: 2, ...QUARTER_CPU_OPTIONS, memory: '512MiB', timeoutSeconds: 60 }, async (req, res) => {
+  if (req.method !== 'POST') {
+    res.status(405).json({ success: false, message: 'Method not allowed.' });
+    return;
+  }
+  const token = getBearerToken(req);
+  const decoded = token ? await admin.auth().verifyIdToken(token).catch(() => null) : null;
+  if (!decoded?.uid) {
+    res.status(401).json({ success: false, message: 'Unauthorized request.' });
+    return;
+  }
+
+  const requestId = String(req.body?.requestId || '').trim();
+  const action = String(req.body?.action || '').trim().toLowerCase();
+  const reason = String(req.body?.reason || '').trim().slice(0, 300);
+  if (!requestId || !['agree', 'disagree', 'withdraw'].includes(action)) {
+    res.status(400).json({ success: false, message: 'A valid requestId and adjustment action are required.' });
+    return;
+  }
+
+  const helperId = decoded.uid;
+  const requestRef = db.collection('serviceRequests').doc(requestId);
+  const helperRef = db.collection('users').doc(helperId);
+  const financialOperationRef = db.collection(FINANCIAL_OPERATIONS_COLLECTION).doc(serviceFinancialOperationId(requestId));
+
+  try {
+    const [helperSnap, catalogEntries] = await Promise.all([
+      helperRef.get(),
+      action === 'agree' ? getLiveServiceCatalogEntries() : Promise.resolve([]),
+    ]);
+    if (!helperSnap.exists || !isHelperUserRecord(helperSnap.data() || {})) {
+      res.status(403).json({ success: false, message: 'A helper account is required.' });
+      return;
+    }
+
+    const helperName = String(helperSnap.data()?.fullName || helperSnap.data()?.displayName || 'Your helper').trim();
+    const nowMs = Date.now();
+
+    const txnResult = await db.runTransaction(async (transaction) => {
+      const [requestSnap, financialOpSnap] = await Promise.all([
+        transaction.get(requestRef),
+        transaction.get(financialOperationRef),
+      ]);
+      if (!requestSnap.exists) return { error: 'request-not-found', status: 404 };
+      if (financialOpSnap.exists) return { error: 'financial-operation-already-claimed', status: 409 };
+
+      const request = { id: requestSnap.id, ...(requestSnap.data() || {}) };
+      if (String(request.helperAssignment?.helperId || '').trim() !== helperId) {
+        return { error: 'not-assigned-helper', status: 403 };
+      }
+      const reqStatus = String(request.status || '').trim().toLowerCase();
+      if (!ALLOWED_ADJUSTMENT_STATUSES.has(reqStatus)) {
+        return { error: 'invalid-stage', status: 409 };
+      }
+
+      if (action === 'disagree' || action === 'withdraw') {
+        const currentProposal = request.pendingPriceAdjustment || null;
+        if (currentProposal && String(currentProposal.status || '').toLowerCase() === 'awaiting_customer_confirmation') {
+          const patch = buildDeclinedAdjustmentUpdates({
+            request,
+            proposal: currentProposal,
+            actor: 'helper',
+            reason,
+            resolvedVia: 'helpers_app',
+            nowMs,
+          });
+          transaction.update(requestRef, {
+            ...patch,
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          });
+          if (currentProposal.confirmActionId) {
+            transaction.set(db.collection('whatsappAdjustmentActions').doc(String(currentProposal.confirmActionId)), {
+              status: 'withdrawn',
+              resolvedAtMs: nowMs,
+            }, { merge: true });
+          }
+          if (currentProposal.declineActionId) {
+            transaction.set(db.collection('whatsappAdjustmentActions').doc(String(currentProposal.declineActionId)), {
+              status: 'withdrawn',
+              resolvedAtMs: nowMs,
+            }, { merge: true });
+          }
+        }
+        return {
+          mode: 'preserved_original',
+          request,
+        };
+      }
+
+      const preview = resolveAdjustmentPricingPreview({
+        request,
+        catalogEntries,
+        serviceIds: req.body?.serviceIds,
+        selectedPackageId: req.body?.selectedPackageId,
+        selectedOptionId: req.body?.selectedOptionId,
+        structuredAnswers: req.body?.structuredAnswers,
+        negotiatedTotal: req.body?.negotiatedTotal,
+        allowIncompletePreview: false,
+      });
+
+      if (!preview.meetsMinimumFloor) {
+        return {
+          error: 'below-minimum-floor',
+          status: 400,
+          message: `Negotiated price cannot be below R${preview.minAllowedTotal} (50% of R${preview.recalculatedSystemTotal}).`,
+        };
+      }
+
+      const proposal = buildAdjustmentProposal({
+        request,
+        helperId,
+        preview,
+        nowMs,
+        ttlMs: ADJUSTMENT_CONFIRMATION_TTL_MS,
+      });
+      const confirmActionId = stableEventId(`price-adj:${requestId}:${proposal.proposalId}:confirm`);
+      const declineActionId = stableEventId(`price-adj:${requestId}:${proposal.proposalId}:decline`);
+      const fullProposal = {
+        ...proposal,
+        confirmActionId,
+        declineActionId,
+      };
+
+      const actionBase = {
+        requestId,
+        proposalId: proposal.proposalId,
+        customerId: String(request.customerId || '').trim(),
+        helperId,
+        expiresAtMs: proposal.expiresAtMs,
+        status: 'pending',
+        createdAt: admin.firestore.FieldValue.serverTimestamp(),
+      };
+      transaction.create(db.collection('whatsappAdjustmentActions').doc(confirmActionId), {
+        ...actionBase,
+        action: 'confirm',
+      });
+      transaction.create(db.collection('whatsappAdjustmentActions').doc(declineActionId), {
+        ...actionBase,
+        action: 'decline',
+      });
+
+      if (request.pendingPriceAdjustment?.status === 'awaiting_customer_confirmation') {
+        if (request.pendingPriceAdjustment.confirmActionId) {
+          transaction.set(db.collection('whatsappAdjustmentActions').doc(String(request.pendingPriceAdjustment.confirmActionId)), {
+            status: 'superseded',
+            resolvedAtMs: nowMs,
+          }, { merge: true });
+        }
+        if (request.pendingPriceAdjustment.declineActionId) {
+          transaction.set(db.collection('whatsappAdjustmentActions').doc(String(request.pendingPriceAdjustment.declineActionId)), {
+            status: 'superseded',
+            resolvedAtMs: nowMs,
+          }, { merge: true });
+        }
+      }
+
+      transaction.update(requestRef, {
+        pendingPriceAdjustment: fullProposal,
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      });
+
+      return {
+        mode: 'proposed',
+        request,
+        proposal: fullProposal,
+        confirmActionId,
+        declineActionId,
+      };
+    });
+
+    if (txnResult.error) {
+      const errorMessages = {
+        'request-not-found': 'Service request not found.',
+        'financial-operation-already-claimed': 'Billing is already locked for this request.',
+        'not-assigned-helper': 'You are not assigned to this service request.',
+        'invalid-stage': 'Price and service adjustments are only allowed after marking arrived through work started.',
+      };
+      res.status(txnResult.status).json({
+        success: false,
+        code: txnResult.error,
+        message: txnResult.message || errorMessages[txnResult.error] || 'Unable to submit adjustment.',
+      });
+      return;
+    }
+
+    if (txnResult.mode === 'preserved_original') {
+      const target = await resolveCustomerWhatsAppTarget(txnResult.request).catch(() => null);
+      if (target?.identityId) {
+        await db.collection('whatsappConversations').doc(target.identityId).set({
+          pendingPriceAdjustmentChoice: admin.firestore.FieldValue.delete(),
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        }, { merge: true }).catch(() => null);
+      }
+      const refreshed = await requestRef.get();
+      res.status(200).json({
+        success: true,
+        mode: 'preserved_original',
+        request: refreshed.exists ? { id: refreshed.id, ...refreshed.data() } : null,
+      });
+      return;
+    }
+
+    const whatsappDelivery = await dispatchCustomerPriceAdjustmentWhatsApp({
+      requestId,
+      request: txnResult.request,
+      proposal: txnResult.proposal,
+      helperName,
+      confirmActionId: txnResult.confirmActionId,
+      declineActionId: txnResult.declineActionId,
+    });
+
+    await Promise.all([
+      requestRef.update({
+        'pendingPriceAdjustment.whatsappDelivery': whatsappDelivery,
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      }).catch(() => null),
+      txnResult.request.customerId
+        ? createUserNotificationOnce({
+            notificationId: `price_adj_req_${txnResult.proposal.proposalId}_${txnResult.request.customerId}`,
+            userId: String(txnResult.request.customerId),
+            title: 'Confirm updated service price',
+            message: `${helperName} proposed ${txnResult.proposal.proposedSelection?.selectedOptionTitle ? `${txnResult.proposal.proposedSelection.selectedOptionTitle} for ` : ''}R${formatWholeRandDisplay(txnResult.proposal.negotiatedTotal)} ZAR. Confirm or decline on WhatsApp or in your Uncedo app.`,
+            type: 'price_adjustment_request',
+            requestId,
+            targetPath: `/customer/requests/${requestId}`,
+            metadata: {
+              proposalId: txnResult.proposal.proposalId,
+              negotiatedTotal: txnResult.proposal.negotiatedTotal,
+              whatsappStatus: whatsappDelivery.status,
+            },
+          }).catch(() => null)
+        : Promise.resolve(),
+    ]);
+
+    const refreshed = await requestRef.get();
+    res.status(200).json({
+      success: true,
+      mode: 'proposed',
+      whatsappDelivery,
+      proposal: { ...txnResult.proposal, whatsappDelivery },
+      request: refreshed.exists ? { id: refreshed.id, ...refreshed.data() } : null,
+    });
+  } catch (error) {
+    logger.error('submit_helper_service_adjustment_failed', {
+      requestId,
+      helperId,
+      action,
+      code: error?.code || '',
+      error: error?.message || 'unknown_error',
+    });
+    res.status(error?.code === 'missing-required-answers' || error?.code === 'invalid-negotiated-total' ? 400 : 500).json({
+      success: false,
+      code: error?.code || 'adjustment-submit-failed',
+      message: error?.message || 'Unable to submit the service adjustment right now.',
+    });
+  }
+});
+
+exports.respondToServicePriceAdjustment = onRequest({ cors: true, invoker: 'public', maxInstances: 2, ...QUARTER_CPU_OPTIONS, memory: '512MiB', timeoutSeconds: 60 }, async (req, res) => {
+  if (req.method !== 'POST') {
+    res.status(405).json({ success: false, message: 'Method not allowed.' });
+    return;
+  }
+  const token = getBearerToken(req);
+  const decoded = token ? await admin.auth().verifyIdToken(token).catch(() => null) : null;
+  if (!decoded?.uid) {
+    res.status(401).json({ success: false, message: 'Unauthorized request.' });
+    return;
+  }
+
+  const requestId = String(req.body?.requestId || '').trim();
+  const proposalId = String(req.body?.proposalId || '').trim();
+  const choice = String(req.body?.choice || '').trim().toLowerCase();
+  if (!requestId || !['confirm', 'decline'].includes(choice)) {
+    res.status(400).json({ success: false, message: 'A valid requestId and choice are required.' });
+    return;
+  }
+
+  try {
+    const result = await resolveCustomerPriceAdjustmentChoice({
+      requestId,
+      proposalId,
+      choice,
+      actorUid: decoded.uid,
+      confirmedVia: 'customer_app',
+    });
+    if (result.code === 'forbidden') {
+      res.status(403).json({ success: false, message: 'You are not allowed to respond to this adjustment.' });
+      return;
+    }
+    if (!['confirmed', 'declined'].includes(result.code)) {
+      res.status(409).json({
+        success: false,
+        code: result.code,
+        message: 'This price adjustment is no longer awaiting confirmation.',
+      });
+      return;
+    }
+
+    const refreshed = await db.collection('serviceRequests').doc(requestId).get();
+    res.status(200).json({
+      success: true,
+      result,
+      request: refreshed.exists ? { id: refreshed.id, ...refreshed.data() } : null,
+    });
+  } catch (error) {
+    logger.error('respond_to_service_price_adjustment_failed', {
+      requestId,
+      uid: decoded.uid,
+      error: error?.message || 'unknown_error',
+    });
+    res.status(500).json({ success: false, message: 'Unable to record your response right now.' });
   }
 });
 
@@ -19530,11 +20612,41 @@ exports.notifyWhatsAppServiceRequestLifecycle = onDocumentWritten({
   await syncWhatsAppRelayModeForRequestTransition({ before, after, status, beforeStatus, requestId }).catch((error) => {
     logger.warn('whatsapp_relay_mode_sync_failed', { requestId, status, errorCode: String(error?.code || 'conversation_sync_failed').slice(0, 80) });
   });
+  let bookingStatsPayload = after;
+  const bookingPayloadAnswers = after.structuredAnswers || after.requestPayload?.structuredAnswers;
+  if (
+    !after.variationKey
+    && !after.requestPayload?.variationKey
+    && bookingPayloadAnswers
+    && typeof bookingPayloadAnswers === 'object'
+    && Object.keys(bookingPayloadAnswers).length > 0
+  ) {
+    try {
+      const catalogEntries = await getLiveServiceCatalogEntries();
+      const targetSvcId = after.selectedPackageId
+        || (Array.isArray(after.serviceIds) ? after.serviceIds[0] : '')
+        || after.requestPayload?.selectedPackageId
+        || (Array.isArray(after.requestPayload?.serviceIds) ? after.requestPayload.serviceIds[0] : '')
+        || after.serviceId
+        || '';
+      const resolvedVar = resolveBranchVariationKeyFromAnswers({
+        entries: catalogEntries,
+        serviceId: targetSvcId,
+        selectedOptionId: after.selectedOptionId || after.requestPayload?.selectedOptionId || '',
+        structuredAnswers: bookingPayloadAnswers,
+      });
+      if (resolvedVar) {
+        bookingStatsPayload = { ...after, variationKey: resolvedVar };
+      }
+    } catch {
+      // Fallback to option-level stat key on catalog lookup failure
+    }
+  }
   await recordConfirmedBookingStatOnce({
     db,
     admin,
     requestId,
-    requestData: after,
+    requestData: bookingStatsPayload,
   }).then((res) => {
     if (res?.counted) invalidateServiceOptionStatsCache();
   }).catch(() => null);
@@ -23715,6 +24827,17 @@ exports.finalizeServiceRequestBilling = onRequest({ cors: true, invoker: 'public
     if (decoded.uid !== helperId && !(await isCustomerRequestPrincipalOwnedByUid(decoded.uid, customerId))) {
       return res.status(403).json({ success: false, message: 'Not allowed to finalize billing for this request.' });
     }
+    const pendingAdjustmentStatus = String(request.pendingPriceAdjustment?.status || '').toLowerCase();
+    const pendingAdjustmentExpiresAtMs = Number(request.pendingPriceAdjustment?.expiresAtMs || 0);
+    const isPendingAdjustmentActive = pendingAdjustmentStatus === 'awaiting_customer_confirmation'
+      && (pendingAdjustmentExpiresAtMs <= 0 || pendingAdjustmentExpiresAtMs > Date.now());
+    if (isPendingAdjustmentActive) {
+      return res.status(409).json({
+        success: false,
+        code: 'pending-adjustment-confirmation',
+        message: 'Waiting for the customer to confirm the adjusted price on WhatsApp. Wait for confirmation or tap "Price not agreed" before completing.',
+      });
+    }
     const operationId = serviceFinancialOperationId(requestId);
     const operationRef = db.collection(FINANCIAL_OPERATIONS_COLLECTION).doc(operationId);
     const existingOperation = await operationRef.get();
@@ -23737,10 +24860,13 @@ exports.finalizeServiceRequestBilling = onRequest({ cors: true, invoker: 'public
       const arrivedAtMs = timestampToMillis(request.arrivedAt || request.helperAssignment?.arrivedAt);
       const workStartedAtMs = timestampToMillis(request.workStartedAt || request.helperAssignment?.workStartedAt);
       const quoteTotal = getServiceQuoteTotal(request);
-      const waitStats = computeWaitingTimeCharge({
-        arrivedAtMs,
-        endedAtMs: workStartedAtMs,
-      });
+      const waitingFeeAlreadyIncluded = request.pricingSnapshot?.includesWaitingFee === true;
+      const waitStats = waitingFeeAlreadyIncluded
+        ? { waitingMinutes: 0, chargeableWaitingMinutes: 0, waitingCost: 0 }
+        : computeWaitingTimeCharge({
+            arrivedAtMs,
+            endedAtMs: workStartedAtMs,
+          });
       const waitingMinutes = waitStats.waitingMinutes;
       const waitingCost = waitStats.waitingCost;
       const subtotal = getServiceQuoteSubtotal(request);
@@ -26070,13 +27196,24 @@ exports.generateAdminServiceDraft = onCall({ maxInstances: 1, ...MICRO_CPU_OPTIO
     if (error instanceof HttpsError) throw error;
     const code = String(error?.code || 'ai_service_draft_failed');
     const failureClass = String(error?.providerFailure?.failureClass || '').trim();
-    logger.warn('admin_ai_service_draft_failed', { code, failureClass, error: error?.message || 'unknown' });
+    const quotaReason = String(error?.quotaReason || '').trim();
+    logger.warn('admin_ai_service_draft_failed', { code, failureClass, quotaReason, error: error?.message || 'unknown' });
     if (code === 'gemini_vertex_service_disabled' || code === 'gemini_vertex_billing_disabled' || code === 'gemini_vertex_project_missing'
-      || code === 'gemini_api_key_service_disabled' || code === 'gemini_api_key_billing_disabled' || code === 'gemini_api_key_missing') {
-      throw new HttpsError('failed-precondition', 'Gemini service is not enabled or configured for this project.');
+      || code === 'gemini_api_key_service_disabled' || code === 'gemini_api_key_billing_disabled' || code === 'gemini_api_key_missing'
+      || quotaReason === 'free_tier_limit_zero'
+      || failureClass === 'billing_disabled') {
+      throw new HttpsError(
+        'failed-precondition',
+        quotaReason === 'free_tier_limit_zero'
+          ? 'Google AI Studio free-tier quota for this Gemini model is 0 (limit: 0). Enable billing on your Google AI Studio API key project or restore Vertex AI billing.'
+          : 'Gemini service is not enabled or configured for this project.',
+      );
     }
     if (code === 'gemini_vertex_timeout' || code === 'gemini_api_key_timeout') {
       throw new HttpsError('deadline-exceeded', 'Gemini took too long to generate the service draft. Please try again.');
+    }
+    if (quotaReason === 'quota_exhausted') {
+      throw new HttpsError('resource-exhausted', 'Gemini quota is exhausted. Please check your Google AI Studio plan and billing details.');
     }
     if (code === 'gemini_vertex_http_429' || code === 'gemini_api_key_http_429' || failureClass === 'rate_limited' || failureClass === 'quota_or_rate_limit') {
       throw new HttpsError('resource-exhausted', 'Gemini is temporarily rate-limited. Please wait a moment and try again.');
@@ -26126,13 +27263,24 @@ exports.generateAdminOptionImage = onCall({ maxInstances: 1, ...MICRO_CPU_OPTION
     if (error instanceof HttpsError) throw error;
     const code = String(error?.code || 'ai_option_image_failed');
     const failureClass = String(error?.providerFailure?.failureClass || '').trim();
-    logger.warn('admin_ai_option_image_failed', { code, failureClass, error: error?.message || 'unknown' });
+    const quotaReason = String(error?.quotaReason || '').trim();
+    logger.warn('admin_ai_option_image_failed', { code, failureClass, quotaReason, error: error?.message || 'unknown' });
     if (code === 'gemini_vertex_service_disabled' || code === 'gemini_vertex_billing_disabled' || code === 'gemini_vertex_project_missing'
-      || code === 'gemini_api_key_service_disabled' || code === 'gemini_api_key_billing_disabled' || code === 'gemini_api_key_missing') {
-      throw new HttpsError('failed-precondition', 'Gemini image generation is not enabled or configured for this project.');
+      || code === 'gemini_api_key_service_disabled' || code === 'gemini_api_key_billing_disabled' || code === 'gemini_api_key_missing'
+      || quotaReason === 'free_tier_limit_zero'
+      || failureClass === 'billing_disabled') {
+      throw new HttpsError(
+        'failed-precondition',
+        quotaReason === 'free_tier_limit_zero'
+          ? 'Google AI Studio free-tier quota for Gemini image generation is 0 (limit: 0). Enable billing on your Google AI Studio API key project or restore Vertex AI billing to generate images.'
+          : 'Gemini image generation is not enabled or billing is inactive for this project.',
+      );
     }
     if (code === 'gemini_vertex_timeout' || code === 'gemini_api_key_timeout') {
       throw new HttpsError('deadline-exceeded', 'Gemini took too long to generate the image. Please try again.');
+    }
+    if (quotaReason === 'quota_exhausted') {
+      throw new HttpsError('resource-exhausted', 'Gemini image generation quota is exhausted. Please check your Google AI Studio plan and billing details.');
     }
     if (code === 'gemini_vertex_http_429' || code === 'gemini_api_key_http_429' || failureClass === 'rate_limited' || failureClass === 'quota_or_rate_limit') {
       throw new HttpsError('resource-exhausted', 'Gemini image generation is temporarily rate-limited. Please wait a moment and try again.');
@@ -26172,13 +27320,24 @@ exports.generateAdminFeedCopy = onCall({ maxInstances: 1, ...MICRO_CPU_OPTIONS, 
     if (error instanceof HttpsError) throw error;
     const code = String(error?.code || 'ai_feed_copy_failed');
     const failureClass = String(error?.providerFailure?.failureClass || '').trim();
-    logger.warn('admin_ai_feed_copy_failed', { code, failureClass, error: error?.message || 'unknown' });
+    const quotaReason = String(error?.quotaReason || '').trim();
+    logger.warn('admin_ai_feed_copy_failed', { code, failureClass, quotaReason, error: error?.message || 'unknown' });
     if (code === 'gemini_vertex_service_disabled' || code === 'gemini_vertex_billing_disabled' || code === 'gemini_vertex_project_missing'
-      || code === 'gemini_api_key_service_disabled' || code === 'gemini_api_key_billing_disabled' || code === 'gemini_api_key_missing') {
-      throw new HttpsError('failed-precondition', 'Gemini service is not enabled or configured for this project.');
+      || code === 'gemini_api_key_service_disabled' || code === 'gemini_api_key_billing_disabled' || code === 'gemini_api_key_missing'
+      || quotaReason === 'free_tier_limit_zero'
+      || failureClass === 'billing_disabled') {
+      throw new HttpsError(
+        'failed-precondition',
+        quotaReason === 'free_tier_limit_zero'
+          ? 'Google AI Studio free-tier quota for this Gemini model is 0 (limit: 0). Enable billing on your Google AI Studio API key project or restore Vertex AI billing.'
+          : 'Gemini service is not enabled or configured for this project.',
+      );
     }
     if (code === 'gemini_vertex_timeout' || code === 'gemini_api_key_timeout') {
       throw new HttpsError('deadline-exceeded', 'Gemini took too long to generate reel copy. Please try again.');
+    }
+    if (quotaReason === 'quota_exhausted') {
+      throw new HttpsError('resource-exhausted', 'Gemini quota is exhausted. Please check your Google AI Studio plan and billing details.');
     }
     if (code === 'gemini_vertex_http_429' || code === 'gemini_api_key_http_429' || failureClass === 'rate_limited' || failureClass === 'quota_or_rate_limit') {
       throw new HttpsError('resource-exhausted', 'Gemini is temporarily rate-limited. Please wait a moment and try again.');
@@ -26999,6 +28158,13 @@ exports.askServiceCatalogAi = onRequest({
     : {};
   const serviceId = String(body.serviceId || '').trim().slice(0, 120);
   const optionId = String(body.optionId || '').trim().slice(0, 120);
+  const feedItemId = String(body.feedItemId || '').trim().slice(0, 180);
+  const variationKey = resolveFeedItemVariationKey({
+    serviceId,
+    optionId,
+    variationKey: String(body.variationKey || '').trim().slice(0, 120),
+    id: feedItemId,
+  });
   const optionTitle = String(body.optionTitle || '').trim().slice(0, 140);
   const variationSummary = String(body.variationSummary || '').trim().slice(0, 400);
   const categoryName = String(body.categoryName || '').trim().slice(0, 80);
@@ -27057,8 +28223,13 @@ exports.askServiceCatalogAi = onRequest({
         admin,
         serviceId: catalogEntry?.id || serviceId,
         optionId: optionId || 'default',
+        variationKey,
+        feedItemId,
         action: 'ask',
       }).catch(() => null);
+      if (statsUpdate?.updated) {
+        invalidateServiceOptionStatsCache();
+      }
     }
 
     return res.status(200).json({

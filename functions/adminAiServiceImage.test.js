@@ -5,12 +5,14 @@ const assert = require('node:assert/strict');
 
 const {
   DEFAULT_IMAGE_MODEL,
+  SOUTH_AFRICAN_DEMOGRAPHICS,
   buildOptionImagePrompt,
   extractGeneratedImagePart,
   generateAdminOptionImage,
   getHelpersWordmarkLogoPart,
   isAllowedRemoteReferenceUrl,
   parseDataUrl,
+  pickSouthAfricanDemographic,
 } = require('./adminAiServiceImage');
 
 test('parseDataUrl and isAllowedRemoteReferenceUrl validate reference images safely', () => {
@@ -331,4 +333,37 @@ test('generateAdminOptionImage falls back to Google AI Studio API key when Verte
   assert.equal(result.imageDataUrl, 'data:image/png;base64,RkFMTEJBQ0s=');
 });
 
+test('buildOptionImagePrompt enforces authentic non-AI photography and random South African demographic casting without overriding strict reference edits', () => {
+  const chosenSamples = [0.05, 0.3, 0.55, 0.85].map((value) => pickSouthAfricanDemographic(() => value));
+  assert.equal(new Set(chosenSamples).size, SOUTH_AFRICAN_DEMOGRAPHICS.length);
+  assert.match(chosenSamples[0], /Black South African/i);
+  assert.match(chosenSamples[1], /Coloured South African/i);
+  assert.match(chosenSamples[2], /White South African/i);
+  assert.match(chosenSamples[3], /Indian \/ South Asian South African/i);
 
+  const anchorPrompt = buildOptionImagePrompt({
+    targetType: 'question_option',
+    consistencyMode: 'consistent',
+    serviceContext: { label: 'Braiding', categoryName: 'Hair' },
+    questionContext: { prompt: 'Which style?', optionLabel: 'Knotless Braids' },
+    hasReferenceImage: false,
+    randomFn: () => 0.3,
+  });
+  assert.match(anchorPrompt, /AUTHENTIC NON-AI REAL-WORLD PHOTOGRAPHY/i);
+  assert.match(anchorPrompt, /STRICTLY AVOID AI-GENERATED LOOKS/i);
+  assert.match(anchorPrompt, /SOUTH AFRICAN DIVERSITY & RANDOM CASTING/i);
+  assert.match(anchorPrompt, /Coloured South African person/i);
+  assert.doesNotMatch(anchorPrompt, /studio-quality/i);
+
+  const editPrompt = buildOptionImagePrompt({
+    targetType: 'question_option',
+    consistencyMode: 'consistent',
+    serviceContext: { label: 'Manicure', categoryName: 'Beauty' },
+    questionContext: { prompt: 'Which finish?', optionLabel: 'Matte Top Coat' },
+    hasReferenceImage: true,
+    randomFn: () => 0.85,
+  });
+  assert.match(editPrompt, /AUTHENTIC NON-AI REAL-WORLD PHOTOGRAPHY/i);
+  assert.match(editPrompt, /EXACT SAME person/i);
+  assert.doesNotMatch(editPrompt, /SOUTH AFRICAN DIVERSITY & RANDOM CASTING/i);
+});

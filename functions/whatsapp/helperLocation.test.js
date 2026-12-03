@@ -93,6 +93,10 @@ test('only the verified linked helper can use a current pending go-online pin or
     pending: { identityId: 'identity-1', helperId: 'helper-1', purpose: 'go_online', expiresAtMs: 2000 },
   }), { code: 'helper-unavailable' });
   assert.deepEqual(resolveWhatsAppHelperLocationMode({
+    ...common, profile: { onlineStatus: 'offline', matchingFrozen: true },
+    pending: { identityId: 'identity-1', helperId: 'helper-1', purpose: 'go_online', expiresAtMs: 2000 },
+  }), { code: 'helper-unavailable' });
+  assert.deepEqual(resolveWhatsAppHelperLocationMode({
     ...common, profile: { onlineStatus: 'offline' },
     pending: { identityId: 'another-identity', helperId: 'helper-1', purpose: 'go_online', expiresAtMs: 2000 },
   }), { code: 'online-command-required' });

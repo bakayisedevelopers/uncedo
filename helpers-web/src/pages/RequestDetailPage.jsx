@@ -18,6 +18,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { BottomNav } from '../components/BottomNav';
+import { OnSitePriceAdjustmentCard } from '../components/OnSitePriceAdjustmentCard';
 import { useHelperSession } from '../context/HelperSessionContext';
 import {
   finalizeServiceRequestBillingApi,
@@ -370,6 +371,13 @@ export function RequestDetailPage({ requestId, onNavigate }) {
   ).toLowerCase();
   const paymentMethod = String(paymentOperation?.method || '').toLowerCase();
   const isCashAwaitingConfirmation = status === 'completed' && paymentStatus === 'awaiting_cash_confirmation';
+  const pendingAdjustmentStatus = String(request?.pendingPriceAdjustment?.status || '').toLowerCase();
+  const pendingAdjustmentExpiresAtMs = Number(request?.pendingPriceAdjustment?.expiresAtMs || 0);
+  const isAwaitingAdjustmentConfirmation = pendingAdjustmentStatus === 'awaiting_customer_confirmation'
+    && (pendingAdjustmentExpiresAtMs <= 0 || pendingAdjustmentExpiresAtMs > Date.now());
+  const selectedOptionTitle = String(
+    request?.selectedOptionTitle || request?.requestPayload?.selectedOptionTitle || '',
+  ).trim();
   const alreadyRated = Boolean(request.helperRatedCustomer || request.ratings?.helper || ratingSuccess);
   const canceledFrom = String(request.canceledFromStatus || '').toLowerCase();
   const cancellationBillingRule = String(request.pricingSnapshot?.cancellationBillingRule || '').toLowerCase();
@@ -481,6 +489,11 @@ export function RequestDetailPage({ requestId, onNavigate }) {
                 <h2 className="font-display text-lg font-bold text-ink-900 [overflow-wrap:anywhere]">
                   {request.subject || request.serviceSummary || 'Service Session'}
                 </h2>
+                {selectedOptionTitle && (
+                  <p className="text-xs font-semibold text-tealbrand-700 [overflow-wrap:anywhere]">
+                    Option: {selectedOptionTitle}
+                  </p>
+                )}
                 <p className="text-sm text-ink-600 flex items-start gap-1.5 min-w-0">
                   <MapPin className="h-4 w-4 text-tealbrand-700 mt-0.5 shrink-0" />
                   <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{address}</span>
@@ -682,10 +695,16 @@ export function RequestDetailPage({ requestId, onNavigate }) {
                         )}
                       </div>
 
+                      {isAwaitingAdjustmentConfirmation && (
+                        <div className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-900">
+                          Waiting for the customer to confirm your updated price on WhatsApp before completing.
+                        </div>
+                      )}
+
                       <button
                         type="button"
                         onClick={handleCompleteJob}
-                        disabled={actionBusy}
+                        disabled={actionBusy || isAwaitingAdjustmentConfirmation}
                         className="w-full py-3 px-4 bg-tealbrand-700 hover:bg-tealbrand-800 text-white font-semibold rounded-lg text-xs min-h-[44px] disabled:opacity-50"
                       >
                         {actionBusy ? 'Finalizing Billing…' : 'Complete Job & Request Payment'}
@@ -711,6 +730,13 @@ export function RequestDetailPage({ requestId, onNavigate }) {
                   </button>
                 )}
               </div>
+            )}
+
+            {['arrived', 'work_started'].includes(status) && (
+              <OnSitePriceAdjustmentCard
+                request={request}
+                catalog={session?.allCatalog || session?.catalog || []}
+              />
             )}
 
             {/* Post-Job Payment Settlement & Cash Confirmation */}

@@ -65,6 +65,14 @@
       ],
       "rewrites": [
         {
+          "source": "/share",
+          "function": "renderServiceSharePreview"
+        },
+        {
+          "source": "/share/**",
+          "function": "renderServiceSharePreview"
+        },
+        {
           "source": "/verify-paystack",
           "function": "verifyPaystack"
         },

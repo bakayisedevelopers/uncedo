@@ -2,7 +2,12 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { normalizeSupportMessage, supportTicketId } = require('./supportTicketService');
+const {
+  normalizeSupportMessage,
+  normalizeTicketCategory,
+  normalizeTicketPriority,
+  supportTicketId,
+} = require('./supportTicketService');
 
 test('support ticket IDs are deterministic and do not expose WhatsApp identifiers', () => {
   const first = supportTicketId('wa-ident-123456', 'wa-event-abcdef');
@@ -23,4 +28,12 @@ test('support message records are bounded and retain only safe media metadata', 
   assert.equal(result.media.storagePath, 'whatsapp-private/a/b.jpg');
   assert.equal('mediaId' in result.media, false);
   assert.equal('sha256' in result.media, false);
+});
+
+test('ticket category and priority normalize safely with safety defaults', () => {
+  assert.equal(normalizeTicketCategory('bug_report'), 'bug_report');
+  assert.equal(normalizeTicketCategory('unknown_cat'), 'general_support');
+  assert.equal(normalizeTicketPriority('', 'safety_incident'), 'urgent');
+  assert.equal(normalizeTicketPriority('', 'payment_discrepancy'), 'high');
+  assert.equal(normalizeTicketPriority('', 'bug_report'), 'normal');
 });

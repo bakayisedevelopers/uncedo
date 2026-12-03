@@ -175,6 +175,31 @@ const OPTION_PORTRAIT_FULL_BLEED_RULES = [
 const REMOVE_REFERENCE_LOGO_RULE =
   'REMOVE ANY EXISTING CORNER LOGO/WATERMARK FROM THE REFERENCE IMAGE: If the reference photograph contains any corner logo, badge, watermark, or "uncedo" text (in the top-left, top-right, bottom-left, bottom-right, or floating anywhere outside clothing), completely erase and replace that corner area cleanly with natural surrounding scene texture and rich/darker shaded tones in the top-left corner. NEVER copy, keep, trace, or duplicate any corner logo or watermark from the reference image.';
 
+const AUTHENTIC_REALISTIC_PHOTO_RULES = [
+  'AUTHENTIC NON-AI REAL-WORLD PHOTOGRAPHY: Shoot this as a genuine, unretouched candid documentary photograph captured on a smartphone or handheld DSLR in everyday South Africa. Preserve natural skin texture with visible pores, natural creases, knuckles, slight skin tone variations, natural flyaway hairs, and natural fabric creases. Use real-world ambient South African daylight or natural indoor room lighting, lived-in everyday local surroundings, authentic shadows, and natural lens depth.',
+  'STRICTLY AVOID AI-GENERATED LOOKS: NO plastic, airbrushed, waxy, or overly smoothed skin; NO glossy CGI studio sheen; NO hyper-saturated HDR contrast; NO overly symmetrical stock-photo poses; NO artificial perfection.',
+].join('\n');
+
+const SOUTH_AFRICAN_DEMOGRAPHICS = [
+  'a Black South African person (reflecting South Africa\'s diverse heritage such as Zulu, Xhosa, Sotho, Tswana, Pedi, or Venda)',
+  'a Coloured South African person',
+  'a White South African person',
+  'an Indian / South Asian South African person',
+];
+
+function pickSouthAfricanDemographic(randomFn = Math.random) {
+  const fn = typeof randomFn === 'function' ? randomFn : Math.random;
+  const raw = Number(fn());
+  const bounded = Number.isFinite(raw) ? Math.min(0.999999, Math.max(0, raw)) : 0;
+  const index = Math.floor(bounded * SOUTH_AFRICAN_DEMOGRAPHICS.length);
+  return SOUTH_AFRICAN_DEMOGRAPHICS[index] || SOUTH_AFRICAN_DEMOGRAPHICS[0];
+}
+
+function buildSouthAfricanPeopleRule(randomFn = Math.random) {
+  const chosenDemographic = pickSouthAfricanDemographic(randomFn);
+  return `SOUTH AFRICAN DIVERSITY & RANDOM CASTING: Whenever people, clients, service providers/helpers, hands, or feet appear in this photograph, randomly depict South Africa's real demographic diversity—for this specific photograph, feature ${chosenDemographic} as an authentic everyday South African local (never defaulting to one fixed look or non-South-African stereotypes).`;
+}
+
 function buildHelpersUniformLogoRules({
   hasReferenceImage = false,
   contextImageDescriptors = [],
@@ -260,6 +285,7 @@ function buildOptionImagePrompt({
   hasReferenceImage = false,
   contextImageDescriptors = [],
   hasHelpersLogo = true,
+  randomFn = Math.random,
 } = {}) {
   const serviceLabel = cleanText(serviceContext?.label || serviceContext?.serviceId || 'Home & Personal Service', 120);
   const categoryName = cleanText(serviceContext?.categoryName || serviceContext?.categoryId || '', 80);
@@ -273,6 +299,7 @@ function buildOptionImagePrompt({
     contextImageDescriptors,
     hasHelpersLogo,
   });
+  const southAfricanPeopleRule = buildSouthAfricanPeopleRule(randomFn);
 
   if (targetType === 'service_image') {
     const rawNumber = Number(serviceImageContext?.imageNumber || 1);
@@ -284,6 +311,8 @@ function buildOptionImagePrompt({
       serviceDescription ? `Service overview: ${serviceDescription}.` : '',
       siblingServiceOptions.length ? `Available service options for realistic visual context: ${siblingServiceOptions.join(', ')}.` : '',
       'Deliver an authentic, well-lit, edge-to-edge photograph suitable for full-bleed gallery display.',
+      southAfricanPeopleRule,
+      AUTHENTIC_REALISTIC_PHOTO_RULES,
       helpersUniformLogoRules,
       SERVICE_GALLERY_FULL_BLEED_RULES,
     ].filter(Boolean).join('\n');
@@ -302,6 +331,8 @@ function buildOptionImagePrompt({
         optionDescription ? `Option details: ${optionDescription}.` : '',
         serviceDescription ? `Service context: ${serviceDescription}.` : '',
         siblingServiceOptions.length ? `Other packages in this service for context (keep visually distinct yet cohesive): ${siblingServiceOptions.join(', ')}.` : '',
+        southAfricanPeopleRule,
+        AUTHENTIC_REALISTIC_PHOTO_RULES,
         helpersUniformLogoRules,
         OPTION_PORTRAIT_FULL_BLEED_RULES,
       ].filter(Boolean).join('\n');
@@ -313,6 +344,8 @@ function buildOptionImagePrompt({
       serviceDescription ? `Overall service context: ${serviceDescription}.` : '',
       siblingServiceOptions.length ? `Keep this visually focused specifically on "${optionTitle}" (distinct from sibling options: ${siblingServiceOptions.join(', ')}).` : '',
       'Use clean natural lighting and balanced vertical framing centered on the key visual subject so it looks great in a full-screen mobile reel.',
+      southAfricanPeopleRule,
+      AUTHENTIC_REALISTIC_PHOTO_RULES,
       helpersUniformLogoRules,
       OPTION_PORTRAIT_FULL_BLEED_RULES,
     ].filter(Boolean).join('\n');
@@ -338,6 +371,7 @@ function buildOptionImagePrompt({
         'For example: if this is about nail color, length, or finish, keep the exact same hand/feet, pose, skin, and backdrop and ONLY change the nails to show "' + optionLabel + '". If about room/load/scale/equipment, keep the exact same camera framing and room/setting and adjust only the attribute for "' + optionLabel + '".',
         flowContextBlock,
         siblingLabels.length ? `Sibling choices in this exact series: ${siblingLabels.join(', ')}.` : '',
+        AUTHENTIC_REALISTIC_PHOTO_RULES,
         helpersUniformLogoRules,
         'CRITICAL: Do NOT swap to a different person/model, do NOT change camera angle or background, and do NOT draw, keep, or duplicate any text, labels, corner logos, corner watermarks, floating badges, borders, frames, bottom strips, or multi-panel collages. Never place any logo in the bottom-right, bottom-left, top-left, top-right, or anywhere outside a visible service provider\'s uniform. Keep the photograph full-bleed 9:16 portrait edge-to-edge with a darker/contrasting top-left corner.',
       ].filter(Boolean).join('\n');
@@ -345,13 +379,15 @@ function buildOptionImagePrompt({
 
     return [
       'ANCHOR IMAGE FOR A CONSISTENT OPTION SERIES:',
-      `Generate a crisp, realistic, full-bleed 9:16 vertical portrait studio-quality photograph illustrating the answer choice "${optionLabel}" for the question "${questionPrompt || 'Service preference'}".`,
+      `Generate a crisp, realistic, full-bleed 9:16 vertical portrait photograph illustrating the answer choice "${optionLabel}" for the question "${questionPrompt || 'Service preference'}".`,
       `Service: "${serviceLabel}"${categoryName ? ` (${categoryName})` : ''}.`,
       serviceDescription ? `Service context: ${serviceDescription}.` : '',
       flowContextBlock,
       hasUpstreamPictures ? REMOVE_REFERENCE_LOGO_RULE : '',
       siblingLabels.length ? `All choices in this same question: ${siblingLabels.join(', ')}.` : '',
       'IMPORTANT: Compose a clean, unmistakable, repeatable vertical portrait scene (for example: for manicure/nails show a close-up of manicured hands over a rich/darker contrasting surface or deep neutral drape; for pedicure show neatly posed feet on a rich/darker surface; for home/car/yard services show a clear medium close-up of the exact area/task). Keep framing, lighting, and background clean and dark/rich enough in the top-left corner across every option in this series.',
+      southAfricanPeopleRule,
+      AUTHENTIC_REALISTIC_PHOTO_RULES,
       helpersUniformLogoRules,
       OPTION_PORTRAIT_FULL_BLEED_RULES,
     ].filter(Boolean).join('\n');
@@ -365,6 +401,8 @@ function buildOptionImagePrompt({
     hasUpstreamPictures ? REMOVE_REFERENCE_LOGO_RULE : '',
     siblingLabels.length ? `Sibling choices in this question: ${siblingLabels.join(', ')}. Make sure this image clearly illustrates "${optionLabel}" specifically.` : '',
     'Clean natural vertical portrait composition centered on the subject.',
+    southAfricanPeopleRule,
+    AUTHENTIC_REALISTIC_PHOTO_RULES,
     helpersUniformLogoRules,
     OPTION_PORTRAIT_FULL_BLEED_RULES,
   ].filter(Boolean).join('\n');
@@ -544,18 +582,22 @@ async function generateAdminOptionImage({
 }
 
 module.exports = {
+  AUTHENTIC_REALISTIC_PHOTO_RULES,
   DEFAULT_IMAGE_MODEL,
   DEFAULT_OPTION_IMAGE_ASPECT_RATIO,
   DEFAULT_SERVICE_IMAGE_ASPECT_RATIO,
   HELPERS_WHITE_LOGO_ASSET_PATH,
+  SOUTH_AFRICAN_DEMOGRAPHICS,
   buildHelpersUniformLogoRules,
   buildOptionImagePrompt,
   buildQuestionFlowContextBlock,
+  buildSouthAfricanPeopleRule,
   extractGeneratedImagePart,
   generateAdminOptionImage,
   getHelpersWordmarkLogoPart,
   isAllowedRemoteReferenceUrl,
   parseDataUrl,
+  pickSouthAfricanDemographic,
   resolveContextImageParts,
   resolveReferenceImagePart,
 };

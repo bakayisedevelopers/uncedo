@@ -929,3 +929,39 @@ export async function submitServiceRequestRating({ requestId, score, comment = '
 
   return payload.rating || { requestId, score: normalizedScore, comment: String(comment || '').trim() };
 }
+
+export async function respondToServicePriceAdjustment({ requestId, proposalId = '', choice }) {
+  const cleanRequestId = String(requestId || '').trim();
+  const cleanChoice = String(choice || '').trim().toLowerCase();
+  if (!cleanRequestId || !['confirm', 'decline'].includes(cleanChoice)) {
+    throw new Error('A valid request ID and response choice are required.');
+  }
+
+  const { auth } = getFirebaseClients();
+  const currentUser = auth.currentUser;
+  const token = await currentUser?.getIdToken();
+  if (!token) {
+    throw new Error('You must be signed in to respond to a price change.');
+  }
+
+  const response = await fetch(getFunctionEndpoint('respondToServicePriceAdjustment'), {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      requestId: cleanRequestId,
+      ...(proposalId ? { proposalId: String(proposalId).trim() } : {}),
+      choice: cleanChoice,
+    }),
+  });
+
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok || payload?.success === false) {
+    throw new Error(payload?.message || 'Unable to update this price change right now.');
+  }
+
+  return payload;
+}
+

@@ -152,3 +152,36 @@ test('generateApiKeyGeminiContent retries transient 503/504 spikes and fails fas
   );
   assert.equal(badRequestAttempts, 1);
 });
+
+test('createApiKeyGeminiError distinguishes free-tier limit: 0 and quota exhaustion from temporary rate limits', () => {
+  const limitZeroErr = createApiKeyGeminiError(
+    Object.assign(
+      new Error('You exceeded your current quota, please check your plan and billing details. Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 0, model: gemini-3.1-flash-lite-image'),
+      { status: 429 },
+    ),
+    'gemini-3.1-flash-lite-image',
+  );
+  assert.equal(limitZeroErr.code, 'gemini_api_key_http_429');
+  assert.equal(limitZeroErr.quotaReason, 'free_tier_limit_zero');
+  assert.equal(safeProviderFailures([limitZeroErr])[0].failureClass, 'billing_disabled');
+
+  const exhaustedErr = createApiKeyGeminiError(
+    Object.assign(
+      new Error('You exceeded your current quota, please check your plan and billing details.'),
+      { status: 429 },
+    ),
+    'gemini-3.1-flash-lite-image',
+  );
+  assert.equal(exhaustedErr.code, 'gemini_api_key_http_429');
+  assert.equal(exhaustedErr.quotaReason, 'quota_exhausted');
+  assert.equal(safeProviderFailures([exhaustedErr])[0].failureClass, 'quota_or_rate_limit');
+
+  const transient429Err = createApiKeyGeminiError(
+    Object.assign(new Error('Too many requests per minute'), { status: 429 }),
+    'gemini-3.1-flash-lite-image',
+  );
+  assert.equal(transient429Err.code, 'gemini_api_key_http_429');
+  assert.equal(transient429Err.quotaReason, undefined);
+  assert.equal(safeProviderFailures([transient429Err])[0].failureClass, 'quota_or_rate_limit');
+});
+

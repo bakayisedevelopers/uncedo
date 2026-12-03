@@ -27,7 +27,17 @@ import {
   normalizeMlProfile,
   rankFeedItems,
   recordMlInteraction,
+  resolveFeedItemVariationKey,
 } from './feedRecommendationEngine';
+
+export function buildFeedItemStatKey(item = null) {
+  if (!item || typeof item !== 'object') return '';
+  return buildOptionStatKey(
+    item.serviceId,
+    item.optionId || 'default',
+    resolveFeedItemVariationKey(item),
+  );
+}
 
 export {
   WHATSAPP_BOOK_PHONE,
@@ -45,6 +55,7 @@ export {
   getSouthAfricanContext,
   normalizeItemStats,
   rankFeedItems,
+  resolveFeedItemVariationKey,
   shuffleServiceOptions,
 };
 
@@ -76,51 +87,6 @@ export function saveLikedServiceOptionIds(idSet) {
     );
   } catch {
     // Ignore storage quota errors
-  }
-}
-
-export function mergeLikedServiceOptionIdSets(...sets) {
-  const merged = new Set();
-  sets.forEach((source) => {
-    if (!source) return;
-    const list = source instanceof Set ? Array.from(source) : Array.isArray(source) ? source : [];
-    list.forEach((id) => {
-      const clean = String(id || '').trim();
-      if (clean) merged.add(clean);
-    });
-  });
-  return merged;
-}
-
-export async function fetchUserLikedServiceOptionIds(uid) {
-  const cleanUid = String(uid || '').trim();
-  if (!cleanUid || !firebaseConfigured || !db) return new Set();
-  try {
-    const snap = await getDoc(doc(db, 'users', cleanUid));
-    if (!snap.exists()) return new Set();
-    const data = snap.data() || {};
-    return mergeLikedServiceOptionIdSets(data.likedServiceOptionIds);
-  } catch {
-    return new Set();
-  }
-}
-
-export async function saveUserLikedServiceOptionIds(uid, idSet) {
-  const cleanUid = String(uid || '').trim();
-  if (!cleanUid || !firebaseConfigured || !db) return false;
-  try {
-    const ids = Array.from(mergeLikedServiceOptionIdSets(idSet)).slice(-500);
-    await setDoc(
-      doc(db, 'users', cleanUid),
-      {
-        likedServiceOptionIds: ids,
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true },
-    );
-    return true;
-  } catch {
-    return false;
   }
 }
 
@@ -252,6 +218,8 @@ export function saveServiceAiChats(chatsMap) {
 export async function reportReelEngagement({ item, action } = {}) {
   const serviceId = String(item?.serviceId || '').trim();
   const optionId = String(item?.optionId || 'default').trim();
+  const variationKey = resolveFeedItemVariationKey(item);
+  const feedItemId = String(item?.id || '').trim();
   const cleanAction = String(action || '').trim().toLowerCase();
   if (!serviceId || !['like', 'unlike', 'share', 'book_click'].includes(cleanAction)) {
     return null;
@@ -264,6 +232,8 @@ export async function reportReelEngagement({ item, action } = {}) {
       body: JSON.stringify({
         serviceId,
         optionId,
+        ...(variationKey ? { variationKey } : {}),
+        ...(feedItemId ? { feedItemId } : {}),
         action: cleanAction,
       }),
       cache: 'no-store',
@@ -276,7 +246,7 @@ export async function reportReelEngagement({ item, action } = {}) {
       return null;
     }
     return {
-      statKey: String(data.statKey || buildOptionStatKey(serviceId, optionId)),
+      statKey: String(data.statKey || buildOptionStatKey(serviceId, optionId, variationKey)),
       stats: normalizeItemStats(data.stats),
     };
   } catch {
@@ -320,7 +290,7 @@ export async function fetchServiceOptionStatsMap() {
     snap.forEach((docSnap) => {
       const data = docSnap.data() || {};
       const key = String(data.statKey || docSnap.id || '').trim()
-        || buildOptionStatKey(data.serviceId, data.optionId);
+        || buildOptionStatKey(data.serviceId, data.optionId, data.variationKey);
       if (key) {
         map.set(key, normalizeItemStats(data));
       }
@@ -344,7 +314,7 @@ export function subscribeToServiceOptionStats(onStatsMap, onError) {
       snapshot.forEach((docSnap) => {
         const data = docSnap.data() || {};
         const key = String(data.statKey || docSnap.id || '').trim()
-          || buildOptionStatKey(data.serviceId, data.optionId);
+          || buildOptionStatKey(data.serviceId, data.optionId, data.variationKey);
         if (key) {
           map.set(key, normalizeItemStats(data));
         }
@@ -363,7 +333,7 @@ export function mergeItemsWithStatsMap(items = [], statsMap = new Map()) {
   }
   return items.map((item) => {
     if (!item || typeof item !== 'object') return item;
-    const key = buildOptionStatKey(item.serviceId, item.optionId || 'default');
+    const key = buildFeedItemStatKey(item);
     const liveStats = key ? statsMap.get(key) : null;
     if (!liveStats) return item;
     return {

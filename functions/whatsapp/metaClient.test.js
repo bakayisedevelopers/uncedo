@@ -97,3 +97,26 @@ test('unapproved recipients are blocked before an HTTP send or media upload', as
   }), { code: 'recipient-not-allowlisted' });
   assert.equal(calls, 0);
 });
+
+test('uploadTemplateMedia validates recipient allowlist, mime type, and magic bytes for document and image headers', async () => {
+  const client = createMetaWhatsAppClient({
+    accessToken: 'test-access-token', phoneNumberId: 'sender-1', graphApiVersion: 'v99.0',
+    isRecipientAllowed: () => true,
+    fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ id: 'meta-template-media-1' }) }),
+  });
+  const uploaded = await client.uploadTemplateMedia({
+    to: '+27820001111',
+    buffer: Buffer.from('%PDF-1.4\ntest'),
+    mimeType: 'application/pdf',
+    mediaType: 'document',
+    filename: 'notice.pdf',
+  });
+  assert.equal(uploaded.mediaId, 'meta-template-media-1');
+  await assert.rejects(client.uploadTemplateMedia({
+    to: '+27820001111',
+    buffer: Buffer.from('not-a-pdf'),
+    mimeType: 'application/pdf',
+    mediaType: 'document',
+    filename: 'fake.pdf',
+  }), /does not match/);
+});

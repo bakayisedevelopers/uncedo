@@ -144,6 +144,50 @@ const TOOL_DEFINITIONS = Object.freeze({
       }),
     }, ['code']),
   },
+  lookupWebsiteBookingReference: {
+    description: 'Look up a website booking reference code (such as "UNC-7K4M9P" or "wfq_...") from the Uncedo website Reels/Services view. Returns the authoritative published serviceId, serviceName, selectedOptionId, selectedOptionTitle, variation title and description, website quote, pre-answered variation details, remaining missing questions (e.g. service address), and lock status. Whenever a customer message contains a website booking reference code, ALWAYS call this tool with referenceCode instead of guessing a serviceId from keywords in the message.',
+    roles: ['guest', 'customer', 'helper'],
+    auth: 'public',
+    fields: { referenceCode: 'short-text' },
+    required: ['referenceCode'],
+    handler: 'lookupWebsiteBookingReference',
+    canonicalBackend: 'webFeedQuoteReferenceResolver',
+    outputSchema: resultSchema({
+      code: stringSchema,
+      referenceCode: stringSchema,
+      status: stringSchema,
+      locked: Object.freeze({ type: 'boolean' }),
+      expired: Object.freeze({ type: 'boolean' }),
+      serviceId: stringSchema,
+      serviceName: stringSchema,
+      categoryName: stringSchema,
+      selectedOptionId: stringSchema,
+      selectedOptionTitle: stringSchema,
+      title: stringSchema,
+      description: stringSchema,
+      quotedTotal: Object.freeze({ type: 'number' }),
+      travelFee: Object.freeze({ type: 'number' }),
+      currency: stringSchema,
+      answeredSummary: Object.freeze({
+        type: 'array',
+        items: resultSchema({
+          questionId: stringSchema,
+          prompt: stringSchema,
+          answer: stringSchema,
+        }, ['questionId', 'answer']),
+      }),
+      missingQuestions: Object.freeze({
+        type: 'array',
+        items: resultSchema({
+          id: stringSchema,
+          prompt: stringSchema,
+          required: Object.freeze({ type: 'boolean' }),
+        }, ['id', 'prompt']),
+      }),
+      expiresAtMs: Object.freeze({ type: 'number' }),
+      error: stringSchema,
+    }, ['code']),
+  },
   applyForHelperService: {
     description: 'Allow a verified linked helper to apply to offer additional Uncedo services or specific service options on WhatsApp. Accepts optional serviceId, query, and serviceOption (single or comma-separated option names/IDs). If no service is specified, sends/lists available services; if a service requires options and none are specified, sends/lists available unapplied options; if options (or a unified service) are specified, submits the pending helperService applications and prompts for work photos.',
     roles: ['helper'],
@@ -670,6 +714,148 @@ const TOOL_DEFINITIONS = Object.freeze({
       error: stringSchema,
     }, ['code']),
   },
+  getPlatformHelpAndFaqs: {
+    description: 'Search Uncedo’s authoritative help articles and platform policies to answer generic questions from customers, guests, or helpers (how pricing, travel fees, arrival waiting fees, card/cash payments, cancellations, verification, police clearance, or safety reporting work).',
+    roles: ['guest', 'customer', 'helper'],
+    auth: 'public',
+    fields: { query: 'short-text', topic: 'short-text' },
+    required: [],
+    handler: 'getPlatformHelpAndFaqs',
+    canonicalBackend: 'platformHelpAndPolicyReader',
+    outputSchema: resultSchema({
+      code: stringSchema,
+      topic: stringSchema,
+      articles: Object.freeze({
+        type: 'array',
+        items: resultSchema({
+          id: stringSchema,
+          title: stringSchema,
+          category: stringSchema,
+          summary: stringSchema,
+        }, ['id', 'title']),
+      }),
+      policyNotes: Object.freeze({ type: 'array', items: stringSchema }),
+      error: stringSchema,
+    }, ['code']),
+  },
+  reportSystemBug: {
+    description: 'Log a structured bug report ticket (with category "bug_report") for engineering/admin triage while keeping WhatsApp AI active. Only call after the user has explained what went wrong (and screen/step or expected behavior); if the user only says "I found a bug", ask concise diagnostic questions first.',
+    roles: ['guest', 'customer', 'helper'],
+    auth: 'public',
+    fields: {
+      summary: 'long-text',
+      screenOrFlow: 'short-text',
+      expectedBehavior: 'short-text',
+      stepsToReproduce: 'long-text',
+      requestId: 'short-text',
+      severity: 'bug-severity',
+    },
+    required: ['summary'],
+    handler: 'reportSystemBug',
+    canonicalBackend: 'whatsappBugReportService',
+    stateChanging: true,
+    confirmation: 'not-required',
+    idempotency: 'inbound-event-id',
+    outputSchema: resultSchema({
+      code: stringSchema,
+      ticketId: stringSchema,
+      caseReference: stringSchema,
+      category: stringSchema,
+      severity: stringSchema,
+      requestId: stringSchema,
+      aiRemainsActive: Object.freeze({ type: 'boolean' }),
+      error: stringSchema,
+    }, ['code']),
+  },
+  inspectBookingBlockerAndResumeDraft: {
+    description: 'Diagnose why a customer or guest cannot start a new booking (active open request, unpaid finalized request, negative wallet balance, account pending deletion, or safety booking freeze) and optionally resume a saved incomplete booking draft ("inspect" or "resume_draft").',
+    roles: ['guest', 'customer'],
+    auth: 'public',
+    fields: { action: 'blocker-action', requestId: 'short-text' },
+    required: [],
+    handler: 'inspectBookingBlockerAndResumeDraft',
+    canonicalBackend: 'customerBookingBlockerResolver',
+    stateChanging: true,
+    confirmation: 'not-required',
+    idempotency: 'inbound-event-id',
+    outputSchema: resultSchema({
+      code: stringSchema,
+      blockedBy: stringSchema,
+      explanation: stringSchema,
+      activeRequestId: stringSchema,
+      activeRequestReference: stringSchema,
+      activeRequestStatus: stringSchema,
+      activeRequestCanCancel: Object.freeze({ type: 'boolean' }),
+      unpaidRequestId: stringSchema,
+      unpaidRequestReference: stringSchema,
+      unpaidAmount: Object.freeze({ type: ['number', 'null'] }),
+      paymentUrl: stringSchema,
+      hasResumableDraft: Object.freeze({ type: 'boolean' }),
+      draftServiceId: stringSchema,
+      draftServiceName: stringSchema,
+      missingPrompt: stringSchema,
+      bookingFrozen: Object.freeze({ type: 'boolean' }),
+      freezeCaseId: stringSchema,
+      recommendedNextStep: stringSchema,
+      error: stringSchema,
+    }, ['code']),
+  },
+  verifyAndReconcileRequestPayment: {
+    description: 'Verify a customer or guest’s unpaid or disputed service request directly against Paystack (using recorded payment attempts or an optional customer-supplied Paystack reference). When Paystack confirms success, automatically marks the request paid, triggers settlement/receipts, clears unpaid booking blockers, and notifies the assigned helper.',
+    roles: ['guest', 'customer'],
+    auth: 'public',
+    fields: { requestId: 'short-text', paystackReference: 'short-text', note: 'long-text' },
+    required: [],
+    handler: 'verifyAndReconcileRequestPayment',
+    canonicalBackend: 'paystackPaymentReconciler',
+    stateChanging: true,
+    confirmation: 'not-required',
+    idempotency: 'inbound-event-id',
+    outputSchema: resultSchema({
+      code: stringSchema,
+      requestId: stringSchema,
+      publicRequestReference: stringSchema,
+      serviceSummary: stringSchema,
+      amount: Object.freeze({ type: ['number', 'null'] }),
+      currency: stringSchema,
+      paystackStatus: stringSchema,
+      paystackReference: stringSchema,
+      helperNotified: Object.freeze({ type: 'boolean' }),
+      ticketId: stringSchema,
+      caseReference: stringSchema,
+      paymentUrl: stringSchema,
+      error: stringSchema,
+    }, ['code']),
+  },
+  reportSafetyOrConductIncident: {
+    description: 'Report rudeness, abuse, harassment, inappropriate conduct, or safety/criminal threats involving a helper or customer. Creates an urgent safety case, freezes matching/new bookings on the reported booking counterparty pending Admin suspension approval, and sends an automated case notice to the reported party.',
+    roles: ['guest', 'customer', 'helper'],
+    auth: 'public',
+    fields: {
+      summary: 'long-text',
+      incidentType: 'incident-type',
+      requestId: 'short-text',
+      targetRole: 'reported-role',
+    },
+    required: ['summary', 'incidentType'],
+    handler: 'reportSafetyOrConductIncident',
+    canonicalBackend: 'safetyIncidentAndFreezeWorkflow',
+    stateChanging: true,
+    confirmation: 'not-required',
+    idempotency: 'inbound-event-id',
+    outputSchema: resultSchema({
+      code: stringSchema,
+      ticketId: stringSchema,
+      caseReference: stringSchema,
+      requestId: stringSchema,
+      publicRequestReference: stringSchema,
+      reportedRole: stringSchema,
+      freezeApplied: Object.freeze({ type: 'boolean' }),
+      reportedPartyNotified: Object.freeze({ type: 'boolean' }),
+      pendingAdminSuspension: Object.freeze({ type: 'boolean' }),
+      error: stringSchema,
+    }, ['code']),
+  },
 });
 
 function safeText(value, max = 500) {
@@ -742,6 +928,37 @@ function validateToolArguments(definition, args) {
         throw new Error('Cash action must be confirm or reject.');
       }
       normalized[key] = item;
+    } else if (type === 'bug-severity') {
+      const item = safeText(value, 20).toLowerCase();
+      if (!['low', 'medium', 'high', 'critical'].includes(item)) {
+        throw new Error('Bug severity must be low, medium, high, or critical.');
+      }
+      normalized[key] = item;
+    } else if (type === 'blocker-action') {
+      const item = safeText(value, 24).toLowerCase();
+      if (!['inspect', 'resume_draft'].includes(item)) {
+        throw new Error('Booking inspection action must be inspect or resume_draft.');
+      }
+      normalized[key] = item;
+    } else if (type === 'incident-type') {
+      const item = safeText(value, 48).toLowerCase();
+      if (![
+        'rudeness_or_verbal_abuse',
+        'inappropriate_behavior',
+        'harassment_or_intimidation',
+        'physical_threat_or_criminal',
+        'property_or_theft',
+        'other_safety_violation',
+      ].includes(item)) {
+        throw new Error('Unsupported safety incident type.');
+      }
+      normalized[key] = item;
+    } else if (type === 'reported-role') {
+      const item = safeText(value, 20).toLowerCase();
+      if (!['helper', 'customer', 'auto'].includes(item)) {
+        throw new Error('Reported role must be helper, customer, or auto.');
+      }
+      normalized[key] = item;
     }
   }
   return normalized;
@@ -795,11 +1012,29 @@ function createWhatsAppToolRegistry({ handlers = {} } = {}) {
                     ? { type: 'string', enum: ['accept', 'decline'] }
                     : kind === 'cash-action'
                       ? { type: 'string', enum: ['confirm', 'reject'] }
-                      : kind === 'long-text'
-                        ? { type: 'string', maxLength: 1000 }
-                        : kind === 'multi-text'
-                          ? { type: 'string', maxLength: 240 }
-                          : { type: 'string', maxLength: 120 },
+                      : kind === 'bug-severity'
+                        ? { type: 'string', enum: ['low', 'medium', 'high', 'critical'] }
+                        : kind === 'blocker-action'
+                          ? { type: 'string', enum: ['inspect', 'resume_draft'] }
+                          : kind === 'incident-type'
+                            ? {
+                              type: 'string',
+                              enum: [
+                                'rudeness_or_verbal_abuse',
+                                'inappropriate_behavior',
+                                'harassment_or_intimidation',
+                                'physical_threat_or_criminal',
+                                'property_or_theft',
+                                'other_safety_violation',
+                              ],
+                            }
+                            : kind === 'reported-role'
+                              ? { type: 'string', enum: ['helper', 'customer', 'auto'] }
+                              : kind === 'long-text'
+                                ? { type: 'string', maxLength: 1000 }
+                                : kind === 'multi-text'
+                                  ? { type: 'string', maxLength: 240 }
+                                  : { type: 'string', maxLength: 120 },
           ])),
           required: definition.required || [],
         },
