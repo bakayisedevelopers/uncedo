@@ -889,6 +889,8 @@ async function executeReportSafetyOrConductIncident({
       await db.collection('users').doc(reportedUid).set({
         matchingFrozen: true,
         dispatchPaused: true,
+        onlineStatus: 'offline',
+        locationSharingEnabled: false,
         freezeCaseId: caseReference,
         freezeTicketId: ticketId,
         freezeReason,

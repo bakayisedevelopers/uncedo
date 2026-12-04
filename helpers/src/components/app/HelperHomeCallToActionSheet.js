@@ -3,7 +3,30 @@ import { Animated, PanResponder, Pressable, StyleSheet, Text, View } from 'react
 import { Ionicons } from '@expo/vector-icons';
 import { colors } from '../../theme/colors';
 
-function getSlideTone(isOnline, needsProfileCompletion) {
+function getSlideTone(isOnline, needsProfileCompletion, restriction = null) {
+  if (restriction?.restricted) {
+    if (restriction.isSafetyPaused) {
+      return {
+        trackBackground: '#fffbeb',
+        fillBackground: '#fef3c7',
+        borderColor: '#fcd34d',
+        textColor: '#92400e',
+        thumbBackground: '#ffffff',
+        thumbColor: '#b45309',
+        glowColor: 'rgba(217,119,6,0.18)',
+      };
+    }
+    return {
+      trackBackground: '#fef2f2',
+      fillBackground: '#fee2e2',
+      borderColor: '#fca5a5',
+      textColor: '#991b1b',
+      thumbBackground: '#ffffff',
+      thumbColor: '#b91c1c',
+      glowColor: 'rgba(185,28,28,0.18)',
+    };
+  }
+
   if (needsProfileCompletion) {
     return {
       trackBackground: '#f1f5f9',
@@ -43,6 +66,8 @@ function SlideToToggle({
   disabled = false,
   isOnline = false,
   needsProfileCompletion = false,
+  restriction = null,
+  onBlockedPress,
   onComplete,
 }) {
   const [layoutWidth, setLayoutWidth] = useState(0);
@@ -50,20 +75,24 @@ function SlideToToggle({
   const startXRef = useRef(0);
   const thumbSize = 44;
   const thumbInset = 4;
+  const isRestricted = Boolean(restriction?.restricted);
 
-  const tone = useMemo(() => getSlideTone(isOnline, needsProfileCompletion), [isOnline, needsProfileCompletion]);
+  const tone = useMemo(
+    () => getSlideTone(isOnline, needsProfileCompletion, restriction),
+    [isOnline, needsProfileCompletion, restriction],
+  );
   const maxTranslate = Math.max(0, layoutWidth - thumbSize - thumbInset);
 
   useEffect(() => {
-    panX.stopAnimation((value) => {
-      const reset = needsProfileCompletion ? 0 : (isOnline ? maxTranslate : 0);
+    panX.stopAnimation(() => {
+      const reset = (needsProfileCompletion || isRestricted) ? 0 : (isOnline ? maxTranslate : 0);
       panX.setValue(reset || 0);
     });
-  }, [isOnline, needsProfileCompletion, maxTranslate, panX]);
+  }, [isOnline, isRestricted, needsProfileCompletion, maxTranslate, panX]);
 
   const resetToCurrentState = () => {
     Animated.spring(panX, {
-      toValue: isOnline ? maxTranslate : 0,
+      toValue: (!isRestricted && isOnline) ? maxTranslate : 0,
       useNativeDriver: false,
     }).start();
   };
@@ -74,17 +103,25 @@ function SlideToToggle({
     onMoveShouldSetPanResponder: (_, gestureState) => Math.abs(gestureState.dx) > 5,
     onMoveShouldSetPanResponderCapture: (_, gestureState) => Math.abs(gestureState.dx) > 3,
     onPanResponderGrant: () => {
-      startXRef.current = isOnline ? maxTranslate : 0;
+      startXRef.current = (!isRestricted && isOnline) ? maxTranslate : 0;
     },
     onPanResponderMove: (_, gestureState) => {
-      if (disabled) return;
+      if (disabled || isRestricted) return;
       const next = Math.max(0, Math.min(maxTranslate, startXRef.current + gestureState.dx));
       panX.setValue(next);
     },
     onPanResponderRelease: (_, gestureState) => {
       if (disabled) return;
+      if (isRestricted) {
+        resetToCurrentState();
+        onBlockedPress?.();
+        return;
+      }
       if (needsProfileCompletion) {
         resetToCurrentState();
+        if (Math.abs(gestureState.dx) < 8) {
+          onBlockedPress?.();
+        }
         return;
       }
 
@@ -104,13 +141,15 @@ function SlideToToggle({
     onPanResponderTerminate: () => {
       resetToCurrentState();
     },
-  }), [disabled, isOnline, maxTranslate, needsProfileCompletion, onComplete, panX]);
+  }), [disabled, isOnline, isRestricted, maxTranslate, needsProfileCompletion, onBlockedPress, onComplete, panX]);
 
-  const promptText = needsProfileCompletion
-    ? 'Complete your profile to go online'
-    : isOnline
-      ? 'Slide to go offline'
-      : 'Slide to go online';
+  const promptText = isRestricted
+    ? (restriction?.isSafetyPaused ? 'Safety review pause — Offline' : 'Account suspended — Offline')
+    : needsProfileCompletion
+      ? 'Complete your profile to go online'
+      : isOnline
+        ? 'Slide to go offline'
+        : 'Slide to go online';
 
   return (
     <View
@@ -159,7 +198,11 @@ function SlideToToggle({
           },
         ]}
       >
-        <Ionicons color={tone.thumbColor} name={isOnline ? 'power-outline' : 'arrow-forward'} size={18} />
+        <Ionicons
+          color={tone.thumbColor}
+          name={isRestricted ? 'lock-closed' : isOnline ? 'power-outline' : 'arrow-forward'}
+          size={18}
+        />
       </Animated.View>
     </View>
   );
@@ -168,10 +211,12 @@ function SlideToToggle({
 export function HelperHomeCallToActionSheet({
   disabled = false,
   needsProfileCompletion = false,
+  restriction = null,
   isOnline = false,
   hasActiveJob = false,
   walletAmountLabel = 'R0.00',
   onPress,
+  onBlockedPress,
   onGoToActiveJob,
 }) {
   if (hasActiveJob) {
@@ -205,6 +250,8 @@ export function HelperHomeCallToActionSheet({
             disabled={disabled}
             isOnline={isOnline}
             needsProfileCompletion={needsProfileCompletion}
+            restriction={restriction}
+            onBlockedPress={onBlockedPress}
             onComplete={onPress}
           />
         </View>

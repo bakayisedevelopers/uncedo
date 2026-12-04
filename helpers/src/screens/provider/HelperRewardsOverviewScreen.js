@@ -131,7 +131,7 @@ export function HelperRewardsOverviewScreen({ navigate, goBack }) {
             />
             <MembershipBadge
               level={rewardAccount?.membership?.currentLevel}
-              restricted={Boolean(profile?.blocked || profile?.suspended)}
+              restricted={Boolean(profile?.blocked || profile?.suspended || profile?.adminStatus === 'suspended' || profile?.matchingFrozen || profile?.dispatchPaused)}
               subtitle="Current helper membership"
               variant="expanded"
             />

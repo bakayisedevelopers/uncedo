@@ -403,6 +403,14 @@ async function executeSendAdminDirectWhatsAppMessage({
           lastMessageSenderType: 'admin',
           updatedAt: nowTs,
         }, { merge: true });
+        if (ticket?.keepAiActive !== true) {
+          transaction.set(db.collection('whatsappConversations').doc(identityId), {
+            currentMode: 'human_handoff',
+            activeSupportTicketId: ticketId,
+            humanHandoff: true,
+            updatedAt: nowTs,
+          }, { merge: true });
+        }
       }
     }
 
@@ -568,6 +576,9 @@ async function executeReviewWhatsAppSafetyCase({
     const caseReference = String(ticket.caseReference || `CASE-${ticketId.slice(-6).toUpperCase()}`).trim();
     const requestId = String(ticket.requestId || '').trim();
 
+    const conversationRef = ticket.identityId ? db.collection('whatsappConversations').doc(String(ticket.identityId)) : null;
+    const convSnap = conversationRef ? await transaction.get(conversationRef) : null;
+
     const nowTs = admin.firestore.FieldValue.serverTimestamp();
     const outcome = decision === 'approve_suspension' ? 'suspension_approved' : 'freeze_lifted';
     const nextMetadata = {
@@ -593,17 +604,13 @@ async function executeReviewWhatsAppSafetyCase({
       updatedAt: nowTs,
     }, { merge: true });
 
-    const conversationRef = ticket.identityId ? db.collection('whatsappConversations').doc(String(ticket.identityId)) : null;
-    if (conversationRef) {
-      const convSnap = await transaction.get(conversationRef);
-      if (convSnap.exists) {
-        transaction.set(conversationRef, {
-          humanHandoff: false,
-          currentMode: 'assistant',
-          activeSupportTicketId: null,
-          updatedAt: nowTs,
-        }, { merge: true });
-      }
+    if (conversationRef && convSnap?.exists) {
+      transaction.set(conversationRef, {
+        humanHandoff: false,
+        currentMode: 'assistant',
+        activeSupportTicketId: null,
+        updatedAt: nowTs,
+      }, { merge: true });
     }
 
     if (reportedUid && !reportedUid.startsWith('guest_')) {
@@ -611,12 +618,15 @@ async function executeReviewWhatsAppSafetyCase({
       if (decision === 'approve_suspension') {
         transaction.set(userRef, {
           suspended: true,
+          adminStatus: 'suspended',
           suspendedAtMs: nowMs,
           suspendedBy: adminUid,
           suspensionReason: String(ticket.incidentType || metadata.incidentType || 'safety_case'),
           suspensionCaseId: caseReference,
+          ...(adminNotes ? { suspensionNotes: adminNotes } : {}),
           matchingFrozen: reportedRole === 'helper',
           dispatchPaused: reportedRole === 'helper',
+          ...(reportedRole === 'helper' ? { onlineStatus: 'offline', locationSharingEnabled: false } : {}),
           bookingFrozen: reportedRole !== 'helper',
           updatedAt: nowTs,
         }, { merge: true });
@@ -626,8 +636,15 @@ async function executeReviewWhatsAppSafetyCase({
           dispatchPaused: false,
           bookingFrozen: false,
           suspended: false,
+          adminStatus: 'active',
+          suspensionReason: null,
+          suspensionCaseId: null,
+          suspendedAtMs: null,
+          suspendedBy: null,
+          suspensionNotes: null,
           freezeCaseId: null,
           freezeTicketId: null,
+          freezeReason: null,
           freezeClearedAtMs: nowMs,
           freezeClearedBy: adminUid,
           updatedAt: nowTs,
@@ -679,6 +696,7 @@ async function executeReviewWhatsAppSafetyCase({
       reportedUid,
       reportedIdentityId,
       requestId,
+      incidentType: String(ticket.incidentType || metadata.incidentType || 'safety_case'),
     };
   });
 

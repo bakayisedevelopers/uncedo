@@ -8,8 +8,9 @@ import { colors } from '../../theme/colors';
 
 export function ProfileCompletionScreen({ navigate, goBack }) {
   const { user } = useAuth();
-  const { onboardingStatus, profile, saving, saveError, actions } = useHelpersApp();
+  const { onboardingStatus, restriction, profile, saving, saveError, actions } = useHelpersApp();
   const whatsappAuthenticated = user?.whatsappAuthenticated === true;
+  const isRestricted = Boolean(restriction?.restricted);
   const payout = profile?.payout && typeof profile.payout === 'object' ? profile.payout : {};
   const [firstName, setFirstName] = useState(profile.firstName || '');
   const [lastName, setLastName] = useState(profile.lastName || '');
@@ -74,11 +75,16 @@ export function ProfileCompletionScreen({ navigate, goBack }) {
         <Text style={styles.description}>Finish the required helper setup before going online. This flow keeps helper logic intact but now lives as a full page.</Text>
       </View>
 
-      <Card>
+      <Card style={isRestricted ? (restriction?.isSafetyPaused ? styles.restrictionCardWarning : styles.restrictionCardDanger) : undefined}>
         <SectionHeading
-          title="Setup status"
+          title={isRestricted ? restriction.headline : 'Setup status'}
           subtitle={onboardingStatus.message}
-          action={<StatusBadge label={onboardingStatus.complete ? 'Complete' : 'Required'} tone={onboardingStatus.complete ? 'success' : 'warning'} />}
+          action={
+            <StatusBadge
+              label={isRestricted ? (restriction?.isSafetyPaused ? 'Safety pause' : 'Suspended') : (onboardingStatus.complete ? 'Complete' : 'Required')}
+              tone={isRestricted ? (restriction?.isSafetyPaused ? 'warning' : 'danger') : (onboardingStatus.complete ? 'success' : 'warning')}
+            />
+          }
         />
         {message ? <Text style={styles.success}>{message}</Text> : null}
         {saveError ? <Text style={styles.error}>{saveError}</Text> : null}
@@ -291,5 +297,13 @@ const styles = StyleSheet.create({
     color: colors.danger,
     fontSize: 13,
     fontWeight: '700',
+  },
+  restrictionCardDanger: {
+    backgroundColor: '#fef2f2',
+    borderColor: '#fca5a5',
+  },
+  restrictionCardWarning: {
+    backgroundColor: '#fffbeb',
+    borderColor: '#fcd34d',
   },
 });

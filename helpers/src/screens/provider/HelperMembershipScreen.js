@@ -70,7 +70,7 @@ export function HelperMembershipScreen({ goBack }) {
           <EmptyState title="Loading membership" description="Reading your trusted membership snapshot." />
         ) : (
           <>
-            <MembershipBadge level={currentLevel} restricted={Boolean(profile?.blocked || profile?.suspended)} subtitle="Current helper membership" variant="expanded" />
+            <MembershipBadge level={currentLevel} restricted={Boolean(profile?.blocked || profile?.suspended || profile?.adminStatus === 'suspended' || profile?.matchingFrozen || profile?.dispatchPaused)} subtitle="Current helper membership" variant="expanded" />
             <Text style={styles.copy}>
               Highest achieved level: {getMembershipDisplayMeta(rewardAccount?.membership?.highestLevel || currentLevel).label}
             </Text>

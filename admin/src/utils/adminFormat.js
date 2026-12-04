@@ -172,15 +172,19 @@ export function resolveHelperAgreementMeta(profile = {}) {
 }
 
 export function resolveHelperAccountMeta(profile = {}) {
-  if (profile.suspended || profile.adminStatus === 'suspended') {
-    return { label: 'Suspended', textClass: 'text-rose-400', suspended: true, verified: false };
+  const adminStatus = String(profile.adminStatus || '').trim().toLowerCase();
+  if (profile.suspended || profile.blocked || adminStatus === 'suspended') {
+    return { label: 'Suspended', textClass: 'text-rose-400', suspended: true, frozen: false, verified: false };
+  }
+  if (profile.matchingFrozen || profile.dispatchPaused) {
+    return { label: 'Safety freeze', textClass: 'text-amber-300', suspended: false, frozen: true, verified: false };
   }
   const verification = String(profile.verificationStatus || '').toLowerCase();
   if (verification === 'verified') {
-    return { label: 'Verified', textClass: 'text-emerald-400', suspended: false, verified: true };
+    return { label: 'Verified', textClass: 'text-emerald-400', suspended: false, frozen: false, verified: true };
   }
   if (verification === 'rejected') {
-    return { label: 'Rejected', textClass: 'text-rose-400', suspended: false, verified: false };
+    return { label: 'Rejected', textClass: 'text-rose-400', suspended: false, frozen: false, verified: false };
   }
-  return { label: 'Pending review', textClass: 'text-amber-400', suspended: false, verified: false };
+  return { label: 'Pending review', textClass: 'text-amber-400', suspended: false, frozen: false, verified: false };
 }

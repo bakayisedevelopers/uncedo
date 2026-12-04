@@ -7,8 +7,9 @@ import { getMyPoliceClearanceReview, getMyPoliceClearanceViewUrl } from '../../s
 import { colors } from '../../theme/colors';
 
 export function VerificationScreen({ navigate, goBack }) {
-  const { profile } = useHelpersApp();
-  const isVerified = profile.verificationStatus === 'verified';
+  const { profile, restriction } = useHelpersApp();
+  const isRestricted = Boolean(restriction?.restricted);
+  const isVerified = !isRestricted && profile.verificationStatus === 'verified';
   const clearanceStatus = String(profile.policeClearanceStatus || 'missing').toLowerCase();
   const [clearanceReview, setClearanceReview] = useState(null);
   const [clearanceBusyId, setClearanceBusyId] = useState('');
@@ -49,13 +50,33 @@ export function VerificationScreen({ navigate, goBack }) {
         <Text style={styles.copy}>Verification remains a dedicated trust checkpoint for helpers before full activation.</Text>
       </View>
 
+      {isRestricted ? (
+        <Card style={restriction?.isSafetyPaused ? styles.restrictionCardWarning : styles.restrictionCardDanger}>
+          <SectionHeading
+            title={restriction.headline}
+            subtitle={restriction.detail}
+            action={<StatusBadge label={restriction.isSafetyPaused ? 'safety pause' : 'suspended'} tone={restriction?.isSafetyPaused ? 'warning' : 'danger'} />}
+          />
+          <ActionButton
+            label="Open notifications"
+            tone="secondary"
+            onPress={() => navigate({ key: 'HelperNotifications', params: { parentTab: 'Profile' } })}
+          />
+        </Card>
+      ) : null}
+
       <Card>
         <SectionHeading
           title="Verification status"
           subtitle={profile.policeClearanceRequired === true
             ? 'Uncedo verification and police-clearance review are separate checks. Both must be complete before helper activation.'
             : 'Uncedo verification is a trust checkpoint before full helper activation.'}
-          action={<StatusBadge label={profile.verificationStatus} tone={isVerified ? 'success' : 'warning'} />}
+          action={
+            <StatusBadge
+              label={isRestricted ? (restriction?.isSafetyPaused ? 'safety pause' : 'suspended') : profile.verificationStatus}
+              tone={isRestricted ? (restriction?.isSafetyPaused ? 'warning' : 'danger') : isVerified ? 'success' : 'warning'}
+            />
+          }
         />
 
         <View style={styles.list}>
@@ -153,4 +174,6 @@ const styles = StyleSheet.create({
   documentRow: { alignItems: 'center', borderTopColor: colors.border, borderTopWidth: 1, flexDirection: 'row', gap: 12, justifyContent: 'space-between', marginTop: 12, paddingTop: 12 },
   documentCopy: { flex: 1, gap: 3 },
   documentStatus: { color: colors.text, fontSize: 13, fontWeight: '800', textTransform: 'capitalize' },
+  restrictionCardDanger: { backgroundColor: '#fef2f2', borderColor: '#fca5a5' },
+  restrictionCardWarning: { backgroundColor: '#fffbeb', borderColor: '#fcd34d' },
 });

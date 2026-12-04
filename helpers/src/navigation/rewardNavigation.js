@@ -23,6 +23,14 @@ export function resolveHelperRewardNotificationRoute(notification = {}) {
   if (targetPath.includes('/rewards/ratings') || type.includes('rating')) {
     return { key: 'HelperRatingSummary', params: { parentTab: 'Profile' } };
   }
+  if (
+    targetPath.includes('/support')
+    || targetPath.includes('/safety')
+    || type.includes('safety')
+    || type.includes('suspension')
+  ) {
+    return { key: 'HelperNotifications', params: { parentTab: 'Profile' } };
+  }
   if (targetPath.includes('/rewards') || type.includes('reward') || type.includes('points') || type.includes('campaign')) {
     return { key: 'HelperRewardsOverview', params: { parentTab: 'Profile' } };
   }

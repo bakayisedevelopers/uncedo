@@ -102,6 +102,7 @@ C:\Users\Jabu Babb\AppData\Local\Android\Sdk\platform-tools\adb.exe connect 192.
 - The helper service catalog is loaded from the shared `serviceCatalog` collection, including admin-created bundle services, and helper submissions stay pending until the admin approves them.
 - Navigation is implemented in `src/navigation/RootNavigator.js`, including the custom route history used for Android hardware back behavior and mobile system-bar insets.
 - The helper agreement UI reads published contract information and requires explicit checkbox plus typed-name acceptance. Acceptance is recorded through a callable backend operation shared by the app and WhatsApp agreement page; the backend writes the signed acceptance and PDF and blocks profile completion until the latest published version is signed.
+- Suspended or safety-paused helpers (`suspended`, `blocked`, `adminStatus: 'suspended'`, `matchingFrozen`, `dispatchPaused`) are automatically kept offline, prevented from toggling online across the dashboard slider and offer overlay, shown restricted status badges instead of verified/profile-complete indicators across profile/verification/completion screens, and receive immediate in-app login banners backed by client-sorted `notifications` subscriptions in `src/services/notificationService.js`.
 
 ## Helper rewards experience
 

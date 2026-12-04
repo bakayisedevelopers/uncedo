@@ -45,9 +45,11 @@ function ProfileRow({ icon, title, description, onPress, tone = 'default' }) {
   );
 }
 
-export function ProviderProfileScreen({ navigate }) {
+export function ProviderProfileScreen({ navigate, notifications = [] }) {
   const { logout, user } = useAuth();
-  const { profile, onboardingStatus, paymentSummary, homeLocation } = useHelpersApp();
+  const { profile, onboardingStatus, restriction, paymentSummary, homeLocation } = useHelpersApp();
+  const isRestricted = Boolean(restriction?.restricted);
+  const unreadNotificationsCount = (Array.isArray(notifications) ? notifications : []).filter((item) => !item?.read).length;
   const [liveAddress, setLiveAddress] = useState('');
   const safeMetrics = profile?.metrics && typeof profile.metrics === 'object' ? profile.metrics : {};
   const safePaymentSummary = paymentSummary && typeof paymentSummary === 'object'
@@ -155,10 +157,33 @@ export function ProviderProfileScreen({ navigate }) {
         </View>
 
         <View style={styles.statusRow}>
-          <View style={styles.statusPill}>
-            <Ionicons color={onboardingStatus.complete ? colors.success : colors.warning} name={onboardingStatus.complete ? 'checkmark-circle' : 'alert-circle'} size={16} />
-            <Text style={styles.statusText}>{onboardingStatus.complete ? 'Profile complete' : onboardingStatus.message}</Text>
-          </View>
+          {isRestricted ? (
+            <View
+              style={[
+                styles.statusPill,
+                restriction?.isSafetyPaused ? styles.statusPillWarning : styles.statusPillDanger,
+              ]}
+            >
+              <Ionicons
+                color={restriction?.isSafetyPaused ? '#92400e' : '#b91c1c'}
+                name={restriction?.isSafetyPaused ? 'warning' : 'ban'}
+                size={16}
+              />
+              <Text
+                style={[
+                  styles.statusText,
+                  restriction?.isSafetyPaused ? styles.statusTextWarning : styles.statusTextDanger,
+                ]}
+              >
+                {restriction.badgeLabel}
+              </Text>
+            </View>
+          ) : (
+            <View style={styles.statusPill}>
+              <Ionicons color={onboardingStatus.complete ? colors.success : colors.warning} name={onboardingStatus.complete ? 'checkmark-circle' : 'alert-circle'} size={16} />
+              <Text style={styles.statusText}>{onboardingStatus.complete ? 'Profile complete' : onboardingStatus.message}</Text>
+            </View>
+          )}
           <View style={styles.walletPill}>
             <Text style={styles.walletPillLabel}>Wallet</Text>
             <Text style={styles.walletPillValue}>{formatCurrency(safePaymentSummary.unpaidAmount)}</Text>
@@ -191,7 +216,15 @@ export function ProviderProfileScreen({ navigate }) {
         </View>
       </View>
 
-      {!onboardingStatus.complete ? (
+      {isRestricted ? (
+        <ProfileRow
+          icon={restriction?.isSafetyPaused ? 'warning-outline' : 'ban-outline'}
+          title={restriction.headline}
+          description={restriction.detail}
+          onPress={() => navigate({ key: 'HelperNotifications', params: { parentTab: 'Profile' } })}
+          tone={restriction?.isSafetyPaused ? 'warning' : 'danger'}
+        />
+      ) : !onboardingStatus.complete ? (
         <ProfileRow
           icon="sparkles-outline"
           title="Complete your profile"
@@ -217,9 +250,12 @@ export function ProviderProfileScreen({ navigate }) {
         />
         <ProfileRow
           icon="notifications-outline"
-          title="Notifications"
-          description="Open job, payout, and server-authored reward updates."
+          title={unreadNotificationsCount > 0 ? `Notifications (${unreadNotificationsCount})` : 'Notifications'}
+          description={unreadNotificationsCount > 0
+            ? `${unreadNotificationsCount} unread update${unreadNotificationsCount === 1 ? '' : 's'} — view safety, job, payout, and reward updates.`
+            : 'Open safety, job, payout, and server-authored reward updates.'}
           onPress={() => navigate({ key: 'HelperNotifications', params: { parentTab: 'Profile' } })}
+          tone={unreadNotificationsCount > 0 && isRestricted ? 'danger' : 'default'}
         />
         <ProfileRow
           icon="person-circle-outline"
@@ -372,10 +408,28 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 8,
   },
+  statusPillDanger: {
+    backgroundColor: '#fee2e2',
+    borderColor: '#fca5a5',
+    borderWidth: 1,
+  },
+  statusPillWarning: {
+    backgroundColor: '#fef3c7',
+    borderColor: '#fcd34d',
+    borderWidth: 1,
+  },
   statusText: {
     color: colors.text,
     fontSize: 12,
     fontWeight: '700',
+  },
+  statusTextDanger: {
+    color: '#991b1b',
+    fontWeight: '800',
+  },
+  statusTextWarning: {
+    color: '#92400e',
+    fontWeight: '800',
   },
   walletPill: {
     alignSelf: 'flex-start',

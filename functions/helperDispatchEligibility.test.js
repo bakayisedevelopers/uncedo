@@ -10,6 +10,7 @@ const {
   buildHelperDispatchServiceIds,
   buildRequestedOptionQueryKeys,
   helperServiceOfferingMatchesRequest,
+  hasHelperServiceOfferingBecomeDispatchEnabled,
 } = require('./helperDispatchEligibility');
 
 test('dispatch payout check accepts the canonical nested and legacy root status fields consistently', () => {
@@ -335,6 +336,48 @@ test('per-option active toggle filters out disabled offerings for both verified 
   const disabledDispatch = buildHelperDispatchServiceIds(disabledPending, catalogIndex);
   assert.deepEqual(disabledDispatch.pendingOptionKeys, []);
   assert.deepEqual(disabledDispatch.pendingServiceIds, []);
+});
+
+test('hasHelperServiceOfferingBecomeDispatchEnabled detects enabling, creation, and approval transitions', () => {
+  const approvedActive = {
+    serviceId: 'hairstyles',
+    optionId: 'knotless_braids',
+    status: 'approved',
+    approved: true,
+    verified: true,
+    active: true,
+  };
+  const approvedInactive = { ...approvedActive, active: false };
+  const pendingActive = {
+    serviceId: 'hairstyles',
+    optionId: 'knotless_braids',
+    status: 'pending',
+    approved: false,
+    verified: false,
+    active: true,
+  };
+  const pendingInactive = { ...pendingActive, active: false };
+
+  // Enabling an existing approved or pending service triggers pending-request matching
+  assert.equal(hasHelperServiceOfferingBecomeDispatchEnabled(approvedInactive, approvedActive), true);
+  assert.equal(hasHelperServiceOfferingBecomeDispatchEnabled(pendingInactive, pendingActive), true);
+
+  // Creating a new active offering or approving an existing pending offering triggers matching
+  assert.equal(hasHelperServiceOfferingBecomeDispatchEnabled(null, approvedActive), true);
+  assert.equal(hasHelperServiceOfferingBecomeDispatchEnabled(null, pendingActive), true);
+  assert.equal(hasHelperServiceOfferingBecomeDispatchEnabled(pendingActive, approvedActive), true);
+
+  // Disabling, deleting, or updating unrelated fields on an already-enabled offering does not trigger
+  assert.equal(hasHelperServiceOfferingBecomeDispatchEnabled(approvedActive, approvedInactive), false);
+  assert.equal(hasHelperServiceOfferingBecomeDispatchEnabled(approvedActive, null), false);
+  assert.equal(
+    hasHelperServiceOfferingBecomeDispatchEnabled(approvedActive, { ...approvedActive, serviceName: 'Renamed' }),
+    false,
+  );
+  assert.equal(
+    hasHelperServiceOfferingBecomeDispatchEnabled(pendingActive, { ...pendingActive, serviceName: 'Renamed' }),
+    false,
+  );
 });
 
 

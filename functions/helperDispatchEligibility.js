@@ -304,6 +304,48 @@ function helperServiceOfferingMatchesRequest(
   return catalogEntry?.optionApplicationMode === 'unified';
 }
 
+function isHelperServiceOfferingDispatchable(offering = null) {
+  if (!offering || typeof offering !== 'object') return false;
+  if (offering.active === false) return false;
+  const status = String(offering.status || '').trim().toLowerCase();
+  const isApprovedVerified = offering.approved === true
+    && offering.verified === true
+    && status === 'approved';
+  const isPendingUnverified = status === 'pending' && offering.approved !== true;
+  return isApprovedVerified || isPendingUnverified;
+}
+
+function hasHelperServiceOfferingBecomeDispatchEnabled(before = null, after = null) {
+  if (!after || typeof after !== 'object') return false;
+  if (after.active === false) return false;
+  if (!isHelperServiceOfferingDispatchable(after)) return false;
+
+  const wasActive = Boolean(before && before.active !== false);
+  const wasDispatchableBefore = isHelperServiceOfferingDispatchable(before);
+  if (!wasActive || !wasDispatchableBefore) {
+    return true;
+  }
+
+  const serviceChanged = normalizeDispatchToken(before?.serviceId || '') !== normalizeDispatchToken(after.serviceId || '')
+    || normalizeDispatchToken(before?.optionId || '') !== normalizeDispatchToken(after.optionId || '');
+  if (serviceChanged) {
+    return true;
+  }
+
+  const wasApprovedVerified = Boolean(
+    before
+    && before.approved === true
+    && before.verified === true
+    && String(before.status || '').trim().toLowerCase() === 'approved',
+  );
+  const isApprovedVerifiedNow = Boolean(
+    after.approved === true
+    && after.verified === true
+    && String(after.status || '').trim().toLowerCase() === 'approved',
+  );
+  return !wasApprovedVerified && isApprovedVerifiedNow;
+}
+
 module.exports = {
   normalizeDispatchToken,
   getHelperPayoutVerificationStatus,
@@ -316,4 +358,6 @@ module.exports = {
   buildHelperDispatchServiceIds,
   buildRequestedOptionQueryKeys,
   helperServiceOfferingMatchesRequest,
+  isHelperServiceOfferingDispatchable,
+  hasHelperServiceOfferingBecomeDispatchEnabled,
 };
