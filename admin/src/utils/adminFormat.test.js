@@ -32,6 +32,14 @@ test('helper compliance and account metadata helpers return accurate states', ()
     'Suspended',
   );
   assert.equal(
+    resolveHelperAccountMeta({ matchingFrozen: true, verificationStatus: 'verified' }).label,
+    'Safety freeze',
+  );
+  assert.equal(
+    resolveHelperAccountMeta({ matchingFrozen: true, verificationStatus: 'verified' }).verified,
+    false,
+  );
+  assert.equal(
     resolveHelperAccountMeta({ suspended: false, verificationStatus: 'verified' }).verified,
     true,
   );

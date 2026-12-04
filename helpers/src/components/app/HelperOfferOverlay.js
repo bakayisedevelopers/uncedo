@@ -15,7 +15,7 @@ function getCountdownColor(secondsLeft) {
 
 export function HelperOfferOverlay({ bottomSafeInset = 0 }) {
   const { user } = useAuth();
-  const { onboardingStatus, jobOffers, activeJob, offerResponseState, actions } = useHelpersApp();
+  const { onboardingStatus, restriction, jobOffers, activeJob, offerResponseState, actions } = useHelpersApp();
   const [now, setNow] = useState(Date.now());
   const shimmer = useRef(new Animated.Value(0)).current;
 
@@ -26,9 +26,11 @@ export function HelperOfferOverlay({ bottomSafeInset = 0 }) {
   ), [jobOffers, now]);
   const activeOffer = visibleOffers[0] || null;
   const isVerificationOffer = Boolean(activeOffer?.isVerificationJob);
+  const isRestricted = Boolean(restriction?.restricted || onboardingStatus?.restriction?.restricted);
   const canRespond = Boolean(
     user?.uid
     && !activeJob
+    && !isRestricted
     && (onboardingStatus.complete || (isVerificationOffer && onboardingStatus.verificationDispatchReady)),
   );
   const isProcessingOffer = activeOffer?.id && offerResponseState.offerId === activeOffer.id;

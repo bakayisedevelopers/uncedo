@@ -101,6 +101,7 @@ export default function SupportTicketsPage() {
   const [safetyNotes, setSafetyNotes] = useState('');
   const [notifySafetyParticipant, setNotifySafetyParticipant] = useState(true);
   const [safetyBusy, setSafetyBusy] = useState(false);
+  const [safetyFeedback, setSafetyFeedback] = useState(null);
   const [assistantFailures, setAssistantFailures] = useState([]);
   const [assistantFailuresBusy, setAssistantFailuresBusy] = useState(false);
   const [retryingJobId, setRetryingJobId] = useState('');
@@ -192,6 +193,7 @@ export default function SupportTicketsPage() {
     setTemplateKind('auto');
     setSafetyNotes('');
     setNotifySafetyParticipant(true);
+    setSafetyFeedback(null);
     if (fileInputRef.current) fileInputRef.current.value = '';
 
     let unsubscribeMessages = () => {};
@@ -247,15 +249,18 @@ export default function SupportTicketsPage() {
     finally { setBusy(false); }
   }
 
-  async function loadConversationHistory() {
+  async function loadConversationHistory({ refreshLatest = false } = {}) {
     if (!selected?.identityId || historyBusy) return;
+    const isInitialLoad = historyMessages.length === 0;
+    const useRefresh = refreshLatest || isInitialLoad;
+    const cursorToUse = useRefresh ? '' : historyCursor;
     setHistoryBusy(true); setNotice('');
     try {
       const clients = await getFirebaseClients();
       const result = await clients.httpsCallable(clients.functions, 'getWhatsAppConversationHistory')({
         identityId: selected.identityId,
         pageSize: 50,
-        cursor: historyCursor,
+        cursor: cursorToUse,
       });
       const payload = result.data || {};
       setHistoryMessages((current) => {
@@ -263,8 +268,10 @@ export default function SupportTicketsPage() {
         for (const item of payload.messages || []) byId.set(item.id, { ...item, fromHistory: true });
         return [...byId.values()].sort((left, right) => Number(left.createdAtMs || 0) - Number(right.createdAtMs || 0));
       });
-      setHistoryCursor(String(payload.nextCursor || ''));
-      setHistoryHasMore(payload.hasMore === true);
+      if (!useRefresh || isInitialLoad) {
+        setHistoryCursor(String(payload.nextCursor || ''));
+        setHistoryHasMore(payload.hasMore === true);
+      }
     } catch (error) { setNotice(error?.message || 'Unable to load conversation history.'); }
     finally { setHistoryBusy(false); }
   }
@@ -333,15 +340,30 @@ export default function SupportTicketsPage() {
   async function handleSafetyReview(decision) {
     if (!selected || safetyBusy) return;
     setSafetyBusy(true);
+    setSafetyFeedback(null);
     setNotice('');
     try {
+      const submittedNotes = String(safetyNotes || '').trim();
       const result = await reviewWhatsAppSafetyCase({
         ticketId: selected.id,
         decision,
-        adminNotes: safetyNotes,
+        adminNotes: submittedNotes,
         notifyParticipant: notifySafetyParticipant,
       });
       setSafetyNotes('');
+      const outcomeCode = result?.outcome || (decision === 'approve_suspension' ? 'suspension_approved' : 'freeze_lifted');
+      setTicketDetails((current) => ({
+        ...(current || {}),
+        caseReference: result?.caseReference || current?.caseReference || selected.caseReference || '',
+        metadata: {
+          ...(current?.metadata || {}),
+          pendingAdminSuspension: false,
+          freezeApplied: false,
+          moderationOutcome: outcomeCode,
+          reviewedAtMs: Date.now(),
+          ...(submittedNotes ? { adminNotes: submittedNotes } : {}),
+        },
+      }));
       const clients = await getFirebaseClients();
       if (clients) {
         const refreshed = await clients.httpsCallable(clients.functions, 'getWhatsAppSupportTicketDetails')({ ticketId: selected.id }).catch(() => null);
@@ -350,9 +372,13 @@ export default function SupportTicketsPage() {
       const outcomeLabel = decision === 'approve_suspension'
         ? `Suspension approved for ${result?.caseReference || 'safety case'}.`
         : `Temporary freeze lifted for ${result?.caseReference || 'safety case'}.`;
-      setNotice(`${outcomeLabel}${result?.participantNotified ? ' Participant notified.' : ''}`);
+      const fullMessage = `${outcomeLabel}${result?.participantNotified ? ' Participant notified.' : ''}`;
+      setSafetyFeedback({ tone: 'success', text: fullMessage });
+      setNotice(fullMessage);
     } catch (error) {
-      setNotice(error?.message || 'Unable to review this safety case.');
+      const errorText = error?.message || 'Unable to review this safety case.';
+      setSafetyFeedback({ tone: 'error', text: errorText });
+      setNotice(errorText);
     } finally {
       setSafetyBusy(false);
     }
@@ -672,6 +698,18 @@ export default function SupportTicketsPage() {
                   </button>
                 </div>
               </div>
+              {safetyFeedback ? (
+                <p
+                  role={safetyFeedback.tone === 'error' ? 'alert' : 'status'}
+                  className={`mt-3 rounded-xl border px-3 py-2 text-xs font-medium ${
+                    safetyFeedback.tone === 'error'
+                      ? 'border-rose-400/40 bg-rose-500/15 text-rose-100'
+                      : 'border-emerald-400/35 bg-emerald-500/15 text-emerald-100'
+                  }`}
+                >
+                  {safetyFeedback.text}
+                </p>
+              ) : null}
             </div>
           ) : null}
 
@@ -683,9 +721,16 @@ export default function SupportTicketsPage() {
                   : 'Outside 24h WhatsApp window · replies send via approved Utility template')
                 : 'No WhatsApp thread linked'}
             </span>
-            <button type="button" onClick={loadConversationHistory} disabled={historyBusy || !selected.identityId || (historyMessages.length > 0 && !historyHasMore)} className="font-bold text-brand-soft underline disabled:opacity-50">
-              {historyBusy ? 'Loading history…' : historyMessages.length ? 'Load more conversation history' : 'Load conversation history'}
-            </button>
+            <div className="flex items-center gap-3">
+              <button type="button" onClick={() => loadConversationHistory({ refreshLatest: true })} disabled={historyBusy || !selected.identityId} className="font-bold text-brand-soft underline disabled:opacity-50">
+                {historyBusy ? 'Loading history…' : historyMessages.length ? 'Refresh conversation history' : 'Load conversation history'}
+              </button>
+              {historyHasMore ? (
+                <button type="button" onClick={() => loadConversationHistory({ refreshLatest: false })} disabled={historyBusy || !selected.identityId} className="font-bold text-ink-300 underline hover:text-white disabled:opacity-50">
+                  Load older history
+                </button>
+              ) : null}
+            </div>
           </div>
 
           <div className="flex-1 space-y-3 overflow-y-auto py-5">
@@ -693,10 +738,12 @@ export default function SupportTicketsPage() {
               const mediaLink = mediaLinks[message.id];
               const mediaLinkExpired = Number(mediaLink?.expiresAtMs || 0) <= Date.now();
               const downloadable = canDownloadMedia(message);
+              const isAdminSide = message.senderType === 'admin' || message.senderType === 'support';
+              const isOutboundHistory = !isAdminSide && message.direction === 'outbound';
               return (
-                <div key={message.id} className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm leading-6 ${message.senderType === 'admin' ? 'ml-auto bg-brand/20 text-white' : 'bg-black/20 text-ink-100'}`}>
+                <div key={message.id} className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm leading-6 ${isAdminSide ? 'ml-auto bg-brand/20 text-white' : isOutboundHistory ? 'ml-auto bg-white/10 text-ink-100' : 'bg-black/20 text-ink-100'}`}>
                   <p className="mb-1 text-[10px] font-bold uppercase tracking-wider text-ink-300">
-                    {message.senderType === 'admin' ? 'Support team' : 'Customer / helper'}
+                    {isAdminSide ? 'Support team' : isOutboundHistory ? 'Uncedo WhatsApp' : 'Customer / helper'}
                     {message.media?.filename ? ` · ${message.media.filename}` : ''}
                   </p>
                   <p className="whitespace-pre-wrap">{message.text || `[${message.type || 'attachment'}]`}</p>

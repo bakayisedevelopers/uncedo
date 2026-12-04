@@ -51,13 +51,16 @@ function normalizeSupportMessage(inbound = {}) {
 
 async function createOrAppendWhatsAppSupportMessage({
   db, admin, identityId, conversationRef, eventId, principalId, linkedUid = '', role = 'customer',
-  requestId = '', inbound = {}, escalationReason = '', category = 'general_support', priority = '',
-  caseReference: requestedCaseReference = '', keepAiActive = false, metadata = null, forceNewTicket = false, now = Date.now(),
+  requestId = '', inbound = {}, escalationReason = '', category = '', priority = '',
+  caseReference: requestedCaseReference = '', keepAiActive = false, metadata = null, forceNewTicket = false,
+  preserveActiveCategory = false, allowNonLatestInbound = false, now = Date.now(),
 } = {}) {
   if (!db || !admin || !identityId || !conversationRef || !eventId) throw new Error('Support ticket context is incomplete.');
   const message = normalizeSupportMessage(inbound);
-  const normalizedCategory = normalizeTicketCategory(category);
-  const normalizedPriority = normalizeTicketPriority(priority, normalizedCategory);
+  const explicitCategory = !preserveActiveCategory && String(category || '').trim()
+    ? normalizeTicketCategory(category)
+    : '';
+  const defaultCategory = normalizeTicketCategory(category || 'general_support');
   const pauseAiForHumanHandoff = keepAiActive !== true;
   const safeMetadata = metadata && typeof metadata === 'object' && !Array.isArray(metadata) ? metadata : null;
 
@@ -66,17 +69,21 @@ async function createOrAppendWhatsAppSupportMessage({
     const [currentConversation, rootMessageSnapshot] = await Promise.all([
       transaction.get(conversationRef), transaction.get(rootMessageRef),
     ]);
-    if (currentConversation.exists && String(currentConversation.data()?.lastInboundEventId || '') !== eventId) {
+    const isCurrentInbound = !currentConversation.exists
+      || String(currentConversation.data()?.lastInboundEventId || '') === eventId;
+    if (!allowNonLatestInbound && !isCurrentInbound) {
       return { ticketId: String(currentConversation.data()?.activeSupportTicketId || ''), duplicate: true, stale: true };
     }
     const activeTicketId = forceNewTicket ? '' : String(currentConversation.data()?.activeSupportTicketId || '').trim();
-    let ticketId = activeTicketId || supportTicketId(identityId, `${normalizedCategory}:${eventId}`);
+    let ticketId = activeTicketId || supportTicketId(identityId, `${defaultCategory}:${eventId}`);
     let ticketRef = db.collection('supportTickets').doc(ticketId);
     let currentTicket = activeTicketId ? await transaction.get(ticketRef) : null;
-    const existingCategory = currentTicket?.exists ? normalizeTicketCategory(currentTicket.data()?.category) : '';
-    const categoryMismatch = Boolean(currentTicket?.exists && existingCategory !== normalizedCategory);
-    if (!currentTicket?.exists || categoryMismatch || ['closed', 'resolved'].includes(String(currentTicket.data()?.status || '').toLowerCase())) {
-      ticketId = supportTicketId(identityId, `${normalizedCategory}:${eventId}`);
+    const existingStatus = String(currentTicket?.data()?.status || '').toLowerCase();
+    const existingOpen = Boolean(currentTicket?.exists && !['closed', 'resolved'].includes(existingStatus));
+    const existingCategory = existingOpen ? normalizeTicketCategory(currentTicket.data()?.category) : '';
+    const categoryMismatch = Boolean(existingOpen && explicitCategory && existingCategory !== explicitCategory);
+    if (!existingOpen || categoryMismatch) {
+      ticketId = supportTicketId(identityId, `${defaultCategory}:${eventId}`);
       ticketRef = db.collection('supportTickets').doc(ticketId);
       currentTicket = await transaction.get(ticketRef);
     }
@@ -85,11 +92,28 @@ async function createOrAppendWhatsAppSupportMessage({
     if (existingMessage.exists) return { ticketId, duplicate: true };
     const timestamp = admin.firestore.FieldValue.serverTimestamp();
     const isNew = !currentTicket.exists;
+    const resolvedCategory = isNew
+      ? defaultCategory
+      : normalizeTicketCategory(currentTicket?.data()?.category || defaultCategory);
+    const resolvedPriority = isNew
+      ? normalizeTicketPriority(priority, resolvedCategory)
+      : normalizeTicketPriority(currentTicket?.data()?.priority || priority, resolvedCategory);
+    const currentStatus = String(currentTicket?.data()?.status || 'open').toLowerCase();
+    const nextStatus = isNew
+      ? 'open'
+      : (currentStatus === 'waiting_on_customer'
+        ? (currentTicket?.data()?.assignedAdminUid ? 'in_progress' : 'open')
+        : (currentStatus || 'open'));
+    const existingSubject = String(currentTicket?.data()?.subject || '').trim();
+    const messageSubject = String(message.text || 'WhatsApp support request').split('\n')[0].slice(0, 180);
     const caseReference = String(
       currentTicket?.data()?.caseReference
       || requestedCaseReference
       || `CASE-${ticketId.slice(-6).toUpperCase()}`,
     ).trim();
+    const resolvedLastMessageAtMs = isNew
+      ? now
+      : Math.max(Number(currentTicket?.data()?.lastMessageAtMs || 0), now);
     const ticketData = {
       ticketId,
       caseReference,
@@ -98,13 +122,13 @@ async function createOrAppendWhatsAppSupportMessage({
       linkedUid: String(linkedUid || '') || null,
       principalId: String(principalId || '') || null,
       role: String(role || 'customer').slice(0, 40),
-      requestId: String(requestId || '') || null,
-      category: isNew ? normalizedCategory : normalizeTicketCategory(currentTicket?.data()?.category || normalizedCategory),
-      priority: isNew ? normalizedPriority : normalizeTicketPriority(currentTicket?.data()?.priority || normalizedPriority, normalizedCategory),
+      requestId: String(requestId || currentTicket?.data()?.requestId || '') || null,
+      category: resolvedCategory,
+      priority: resolvedPriority,
       keepAiActive: !pauseAiForHumanHandoff,
-      status: isNew ? 'open' : String(currentTicket.data()?.status || 'open'),
-      subject: String(message.text || 'WhatsApp support request').split('\n')[0].slice(0, 180),
-      lastMessageAtMs: now,
+      status: nextStatus,
+      subject: isNew ? messageSubject : (existingSubject || messageSubject),
+      lastMessageAtMs: resolvedLastMessageAtMs,
       lastMessageSenderType: 'user',
       ...(escalationReason ? { escalationReason: String(escalationReason).slice(0, 300), aiSummary: String(message.text || escalationReason).slice(0, 500) } : {}),
       ...(safeMetadata ? { ...safeMetadata, metadata: safeMetadata } : {}),
@@ -132,7 +156,7 @@ async function createOrAppendWhatsAppSupportMessage({
     if (pauseAiForHumanHandoff) {
       transaction.set(conversationRef, {
         currentMode: 'human_handoff',
-        currentIntent: normalizedCategory === 'safety_incident' ? 'safety_incident' : 'human_escalation',
+        currentIntent: resolvedCategory === 'safety_incident' ? 'safety_incident' : 'human_escalation',
         activeSupportTicketId: ticketId,
         humanHandoff: true,
         updatedAt: timestamp,

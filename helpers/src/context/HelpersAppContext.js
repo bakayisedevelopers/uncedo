@@ -169,6 +169,88 @@ function normalizeProfile(user, existingProfile = null) {
   }, existingProfile);
 }
 
+function formatRestrictionReasonLabel(reason = '') {
+  const clean = String(reason || '').trim().toLowerCase();
+  if (!clean) return 'Safety / moderation review';
+  if (clean === 'admin_manual_suspension') return 'Manual administrator suspension';
+  return clean.replaceAll('_', ' ');
+}
+
+export function resolveHelperAccountRestriction(profile = {}) {
+  const adminStatus = String(profile?.adminStatus || '').trim().toLowerCase();
+  const verificationStatus = String(profile?.verificationStatus || '').trim().toLowerCase();
+  const accountStatus = String(profile?.accountStatus || '').trim().toLowerCase();
+
+  const isSuspended = Boolean(
+    profile?.suspended === true
+      || profile?.isSuspended === true
+      || adminStatus === 'suspended',
+  );
+  const isBlocked = Boolean(profile?.blocked === true || profile?.isBlocked === true);
+  const isSafetyPaused = Boolean(
+    !isSuspended
+      && !isBlocked
+      && (profile?.matchingFrozen === true
+        || profile?.isMatchingFrozen === true
+        || profile?.dispatchPaused === true
+        || profile?.isDispatchPaused === true),
+  );
+  const isPendingDeletion = accountStatus === 'pending_deletion';
+  const isRejected = !isSuspended && !isBlocked && verificationStatus === 'rejected';
+
+  const caseReference = String(profile?.suspensionCaseId || profile?.freezeCaseId || '').trim();
+  const rawReason = String(profile?.suspensionReason || profile?.freezeReason || '').trim();
+  const notes = String(profile?.suspensionNotes || '').trim();
+  const reasonLabel = formatRestrictionReasonLabel(rawReason);
+
+  const restricted = isSuspended || isBlocked || isSafetyPaused || isPendingDeletion || isRejected;
+
+  let badgeLabel = '';
+  let headline = '';
+  let detail = '';
+
+  if (isSuspended || isBlocked) {
+    badgeLabel = 'Account suspended';
+    headline = 'Your helper account has been suspended';
+    const parts = [`Your helper account is suspended (${reasonLabel}).`];
+    if (caseReference) parts.push(`Case ref: ${caseReference}.`);
+    if (notes) parts.push(`Admin note: ${notes}.`);
+    parts.push('Going online and receiving job requests are disabled.');
+    detail = parts.join(' ');
+  } else if (isSafetyPaused) {
+    badgeLabel = 'Safety review pause';
+    headline = 'Your account is temporarily paused under safety review';
+    const parts = [`Your account is under a temporary safety review pause (${reasonLabel}).`];
+    if (caseReference) parts.push(`Case ref: ${caseReference}.`);
+    parts.push('You cannot go online or accept jobs until Uncedo Trust & Safety completes the review.');
+    detail = parts.join(' ');
+  } else if (isPendingDeletion) {
+    badgeLabel = 'Scheduled for deletion';
+    headline = 'Account scheduled for deletion';
+    detail = 'Your helper account is scheduled for deletion. Reactivate your account before going online.';
+  } else if (isRejected) {
+    badgeLabel = 'Account flagged for review';
+    headline = 'Your helper account is currently blocked from dispatch';
+    detail = 'Your helper profile is marked under review or rejected by Uncedo admin.';
+  }
+
+  return {
+    restricted,
+    isSuspended,
+    isBlocked,
+    isSafetyPaused,
+    isPendingDeletion,
+    isRejected,
+    caseReference,
+    rawReason,
+    reasonLabel,
+    notes,
+    badgeLabel,
+    headline,
+    detail,
+  };
+}
+
 function getHelperOnboardingStatus(profile, { serviceCatalog = [], serviceCatalogResolved = false, helperServiceOfferings = [], whatsappAuthenticated = false } = {}) {
   const firstName = String(profile?.firstName || '').trim();
   const lastName = String(profile?.lastName || '').trim();
@@ -231,7 +313,8 @@ function getHelperOnboardingStatus(profile, { serviceCatalog = [], serviceCatalo
   const hasWhatsAppNumber = Boolean(String(profile?.phoneNumber || '').trim() || whatsappAuthenticated);
   const clearanceStatusLower = String(profile?.policeClearanceStatus || '').trim().toLowerCase();
   const clearanceApproved = profile?.policeClearanceRequired !== true || clearanceStatusLower === 'approved';
-  const accountRejected = String(profile?.verificationStatus || '').trim().toLowerCase() === 'rejected';
+  const restriction = resolveHelperAccountRestriction(profile);
+  const accountBlockedOrSuspended = restriction.restricted;
   const verificationDispatchReady = Boolean(
     hasName
       && hasProviderType
@@ -244,49 +327,62 @@ function getHelperOnboardingStatus(profile, { serviceCatalog = [], serviceCatalo
       && hasAgreement
       && clearanceApproved
       && hasPayout
-      && !accountRejected,
+      && !accountBlockedOrSuspended,
   );
 
+  if (restriction.restricted) {
+    return {
+      complete: false,
+      verificationDispatchReady: false,
+      restricted: true,
+      restriction,
+      step: 'verification',
+      message: restriction.detail,
+    };
+  }
+
   if (!hasName) {
-    return { complete: false, verificationDispatchReady, step: 'profile', message: 'Add the helper name before going online.' };
+    return { complete: false, verificationDispatchReady, restricted: false, restriction, step: 'profile', message: 'Add the helper name before going online.' };
   }
 
   if (!hasProviderType) {
-    return { complete: false, verificationDispatchReady, step: 'profile', message: 'Choose whether the helper profile is an individual or a business.' };
+    return { complete: false, verificationDispatchReady, restricted: false, restriction, step: 'profile', message: 'Choose whether the helper profile is an individual or a business.' };
   }
 
   if (!hasBusinessName) {
-    return { complete: false, verificationDispatchReady, step: 'profile', message: 'Add the business name before going online.' };
+    return { complete: false, verificationDispatchReady, restricted: false, restriction, step: 'profile', message: 'Add the business name before going online.' };
   }
 
   if (!hasWhatsAppNumber) {
-    return { complete: false, verificationDispatchReady, step: 'profile', message: 'Add a WhatsApp number to complete your helper profile.' };
+    return { complete: false, verificationDispatchReady, restricted: false, restriction, step: 'profile', message: 'Add a WhatsApp number to complete your helper profile.' };
   }
 
   if (!hasProfilePhoto) {
-    return { complete: false, verificationDispatchReady, step: 'profile', message: 'Capture a helper profile selfie before going online.' };
+    return { complete: false, verificationDispatchReady, restricted: false, restriction, step: 'profile', message: 'Capture a helper profile selfie before going online.' };
   }
 
   if (!hasAnyService) {
-    return { complete: false, verificationDispatchReady, step: 'services', message: 'Add at least one helper offering before going online.' };
+    return { complete: false, verificationDispatchReady, restricted: false, restriction, step: 'services', message: 'Add at least one helper offering before going online.' };
   }
 
   if (!serviceCatalogResolved) {
-    return { complete: false, verificationDispatchReady, step: 'services', message: 'Loading the live service catalog...' };
+    return { complete: false, verificationDispatchReady, restricted: false, restriction, step: 'services', message: 'Loading the live service catalog...' };
   }
 
   if (!hasQualifiedServiceOfferings) {
-    return { complete: false, verificationDispatchReady, step: 'services', message: 'Add at least one approved offering with a portfolio or an approved inherited bundle before going online.' };
+    return { complete: false, verificationDispatchReady, restricted: false, restriction, step: 'services', message: 'Add at least one approved offering with a portfolio or an approved inherited bundle before going online.' };
   }
 
   if (!hasAgreement) {
-    return { complete: false, verificationDispatchReady, step: 'agreement', message: 'Accept the latest Helper Agreement before going online.' };
+    return { complete: false, verificationDispatchReady, restricted: false, restriction, step: 'agreement', message: 'Accept the latest Helper Agreement before going online.' };
   }
 
   if (!clearanceApproved) {
     return {
       complete: false,
       verificationDispatchReady,
+      restricted: false,
+      restriction,
       step: 'verification',
       message: clearanceStatusLower === 'pending' || clearanceStatusLower === 'uploading'
         ? 'Your police-clearance document is waiting for Uncedo review.'
@@ -295,16 +391,18 @@ function getHelperOnboardingStatus(profile, { serviceCatalog = [], serviceCatalo
   }
 
   if (!hasPayout) {
-    return { complete: false, verificationDispatchReady, step: 'payout', message: 'Add verified payout details so Uncedo can pay your helper share.' };
+    return { complete: false, verificationDispatchReady, restricted: false, restriction, step: 'payout', message: 'Add verified payout details so Uncedo can pay your helper share.' };
   }
 
   if (!isVerified) {
-    return { complete: false, verificationDispatchReady, step: 'verification', message: 'Your account must be verified before you can accept helper jobs.' };
+    return { complete: false, verificationDispatchReady, restricted: false, restriction, step: 'verification', message: 'Your account must be verified before you can accept helper jobs.' };
   }
 
   return {
     complete: true,
     verificationDispatchReady: true,
+    restricted: false,
+    restriction,
     step: null,
     message: 'Helper profile complete. You can go online, accept jobs, and receive payouts.',
   };
@@ -515,7 +613,7 @@ export function HelpersAppProvider({ children }) {
       helperLocationWatchRef.current = null;
     };
 
-    if (!user?.uid || profile.onlineStatus !== 'online') {
+    if (!user?.uid || profile.onlineStatus !== 'online' || profileRestrictionRestricted) {
       stopWatchingLocation();
       return () => {
         active = false;
@@ -557,7 +655,7 @@ export function HelpersAppProvider({ children }) {
       active = false;
       stopWatchingLocation();
     };
-  }, [profile.onlineStatus, user?.uid]);
+  }, [profile.onlineStatus, profileRestrictionRestricted, user?.uid]);
 
   useEffect(() => {
     let cancelled = false;
@@ -648,7 +746,29 @@ export function HelpersAppProvider({ children }) {
     () => getHelperOnboardingStatus(profile, { serviceCatalog, serviceCatalogResolved, helperServiceOfferings: helperServiceOfferingsState, whatsappAuthenticated: user?.whatsappAuthenticated === true }),
     [profile, serviceCatalog, serviceCatalogResolved, helperServiceOfferingsState, user?.whatsappAuthenticated],
   );
+  const helperRestriction = onboardingStatus.restriction || resolveHelperAccountRestriction(profile);
+  const profileRestrictionRestricted = Boolean(helperRestriction.restricted);
   const helperServiceOfferings = helperServiceOfferingsState;
+
+  useEffect(() => {
+    if (!user?.uid || profile.onlineStatus !== 'online' || !profileRestrictionRestricted) {
+      return;
+    }
+    helperLocationWatchRef.current?.remove?.();
+    helperLocationWatchRef.current = null;
+    setProfile((current) => withServiceMetadata({
+      ...current,
+      onlineStatus: 'offline',
+      locationSharingEnabled: false,
+    }));
+    setSaveError(helperRestriction.detail);
+    updateHelperProfile(user.uid, {
+      onlineStatus: 'offline',
+      locationSharingEnabled: false,
+    }, 'helpers:context:enforceRestrictionOffline').catch((error) => {
+      logError('HelpersAppContext.enforceRestrictionOffline', error);
+    });
+  }, [helperRestriction.detail, profile.onlineStatus, profileRestrictionRestricted, user?.uid]);
 
   const completedJobs = useMemo(
     () => serviceRequests.filter((item) => Number(item.raw?.helperWalletAccountingVersion || item.helperWalletAccountingVersion || 0) !== 1 && shouldIncludeJobInPayouts(item)),
@@ -678,6 +798,18 @@ export function HelpersAppProvider({ children }) {
   }, [weeklyGroups]);
 
   const toggleOnlineStatus = async () => {
+    if (helperRestriction.restricted) {
+      if (profile.onlineStatus === 'online') {
+        return applyProfileUpdate((current) => ({
+          ...current,
+          onlineStatus: 'offline',
+          locationSharingEnabled: false,
+        }), 'helpers:context:toggleOnlineStatus:restrictedOffline');
+      }
+      setSaveError(helperRestriction.detail);
+      return { success: false, message: helperRestriction.detail };
+    }
+
     if (!onboardingStatus.complete && !onboardingStatus.verificationDispatchReady) {
       return { success: false, message: onboardingStatus.message };
     }
@@ -692,6 +824,10 @@ export function HelpersAppProvider({ children }) {
   const acceptOffer = async (offerId) => {
     const offer = jobOffers.find((item) => item.id === offerId);
     if (!offer || !user?.uid) return;
+    if (helperRestriction.restricted) {
+      setSaveError(helperRestriction.detail);
+      return;
+    }
 
     setSaveError('');
     setOfferResponseState({ offerId, action: 'accept' });
@@ -1024,6 +1160,7 @@ export function HelpersAppProvider({ children }) {
     homeLocation,
     helperServiceOfferings,
     onboardingStatus,
+    restriction: helperRestriction,
     jobOffers,
     offerResponseState,
     activeJob,
@@ -1046,6 +1183,7 @@ export function HelpersAppProvider({ children }) {
     setHomeLocation,
     actions: {
       toggleOnlineStatus,
+      clearSaveError: () => setSaveError(''),
       acceptOffer,
       declineOffer,
       updateActiveJobStatus,
@@ -1065,6 +1203,7 @@ export function HelpersAppProvider({ children }) {
     },
   }), [
     activeJob,
+    helperRestriction,
     helperServiceOfferings,
     homeLocation,
     jobOffers,

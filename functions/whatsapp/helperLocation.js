@@ -87,6 +87,7 @@ function isHelperProfileBlocked(profile = {}) {
     || truthy(profile.matchingFrozen ?? profile.isMatchingFrozen)
     || truthy(profile.suspended ?? profile.isSuspended)
     || truthy(profile.blocked ?? profile.isBlocked)
+    || String(profile.adminStatus || '').trim().toLowerCase() === 'suspended'
     || String(profile.accountStatus || '').trim().toLowerCase() === 'pending_deletion';
 }
 

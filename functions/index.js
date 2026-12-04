@@ -188,6 +188,7 @@ const {
   buildHelperDispatchServiceIds,
   buildRequestedOptionQueryKeys,
   helperServiceOfferingMatchesRequest: matchHelperServiceOfferingForRequest,
+  hasHelperServiceOfferingBecomeDispatchEnabled,
 } = require('./helperDispatchEligibility');
 const { calculateCustomerCancellationTerms, cancellationQuoteMatches } = require('./serviceRequestCancellation');
 const {
@@ -501,6 +502,7 @@ async function createUserNotification({
     metadata: metadata || {},
     read: false,
     readAt: null,
+    createdAtMs: Date.now(),
     createdAt: admin.firestore.FieldValue.serverTimestamp(),
     updatedAt: admin.firestore.FieldValue.serverTimestamp(),
   };
@@ -531,6 +533,7 @@ async function createUserNotificationOnce({
       metadata: notificationInput.metadata || {},
       read: false,
       readAt: null,
+      createdAtMs: Date.now(),
       createdAt: admin.firestore.FieldValue.serverTimestamp(),
       updatedAt: admin.firestore.FieldValue.serverTimestamp(),
     });
@@ -1507,7 +1510,8 @@ function buildHelperDispatchIndexDocument(helperId = '', helper = {}, catalogInd
   const onlineStatus = String(helper.onlineStatus || '').trim().toLowerCase();
   const dispatchPaused = isTruthyFlag(helper.dispatchPaused ?? helper.isDispatchPaused);
   const matchingFrozen = isTruthyFlag(helper.matchingFrozen ?? helper.isMatchingFrozen);
-  const suspended = isTruthyFlag(helper.suspended ?? helper.isSuspended);
+  const suspended = isTruthyFlag(helper.suspended ?? helper.isSuspended)
+    || String(helper.adminStatus || '').trim().toLowerCase() === 'suspended';
   const blocked = isTruthyFlag(helper.blocked ?? helper.isBlocked);
   const pendingDeletion = isAccountPendingDeletion(helper);
   const verificationStatus = String(helper.verificationStatus || '').trim().toLowerCase();
@@ -1515,7 +1519,13 @@ function buildHelperDispatchIndexDocument(helperId = '', helper = {}, catalogInd
   const policeClearanceRequired = helperPoliceClearanceRequired();
   const payoutVerificationStatus = getHelperPayoutVerificationStatus(helper);
   const agreementCurrent = isHelperAgreementCurrent(helper);
-  const online = activeRole === 'helper' && onlineStatus === 'online' && !pendingDeletion;
+  const online = activeRole === 'helper'
+    && onlineStatus === 'online'
+    && !pendingDeletion
+    && !suspended
+    && !blocked
+    && !matchingFrozen
+    && !dispatchPaused;
   const activeServiceRequestId = String(helper.activeServiceRequestId || '').trim() || null;
   const hasApprovedServices = (dispatchServices.approvedOptionKeys?.length || 0) > 0;
   const hasPendingServices = (dispatchServices.pendingOptionKeys?.length || 0) > 0;
@@ -1857,6 +1867,31 @@ async function countNearbyUnverifiedHelpersForBooking({
   };
 }
 
+function buildHelperRestrictionErrorMessage(helper = {}) {
+  const suspended = isTruthyFlag(helper.suspended ?? helper.isSuspended)
+    || String(helper.adminStatus || '').trim().toLowerCase() === 'suspended';
+  const blocked = isTruthyFlag(helper.blocked ?? helper.isBlocked);
+  const safetyPaused = isTruthyFlag(helper.matchingFrozen ?? helper.isMatchingFrozen)
+    || isTruthyFlag(helper.dispatchPaused ?? helper.isDispatchPaused);
+  const caseRef = String(helper.suspensionCaseId || helper.freezeCaseId || '').trim();
+  const rawReason = String(helper.suspensionReason || helper.freezeReason || '').trim().replaceAll('_', ' ');
+  const notes = String(helper.suspensionNotes || '').trim();
+  const caseSegment = caseRef ? ` (Case: ${caseRef})` : '';
+  const reasonSegment = rawReason ? ` for ${rawReason}` : '';
+  const noteSegment = notes ? ` Note: ${notes}` : '';
+
+  if (suspended || blocked) {
+    return `Your helper account has been suspended${reasonSegment}${caseSegment} and cannot go online or accept jobs.${noteSegment} Please check your notifications or contact Uncedo support.`;
+  }
+  if (safetyPaused) {
+    return `Your helper account is temporarily paused for safety review${reasonSegment}${caseSegment} and cannot go online right now.${noteSegment} Please check your notifications or contact Uncedo support.`;
+  }
+  if (isAccountPendingDeletion(helper)) {
+    return 'Your helper account is scheduled for deletion. Reactivate your account before going online.';
+  }
+  return 'Your helper account cannot go online right now. Please contact Uncedo support.';
+}
+
 function isHelperDispatchEligible(helper = {}, categoryId = '', requestServiceIds = [], catalogIndex = null, helperOfferings = [], requestOptionId = '') {
   const isDispatchPaused = isTruthyFlag(helper.dispatchPaused ?? helper.isDispatchPaused);
   const isMatchingFrozen = isTruthyFlag(helper.matchingFrozen ?? helper.isMatchingFrozen);
@@ -1865,7 +1900,7 @@ function isHelperDispatchEligible(helper = {}, categoryId = '', requestServiceId
       ?? helper.isSuspended
       ?? helper.blocked
       ?? helper.isBlocked,
-  );
+  ) || String(helper.adminStatus || '').trim().toLowerCase() === 'suspended';
   const verificationStatus = String(helper?.verificationStatus || '').toLowerCase();
 
   return verificationStatus === 'verified'
@@ -1986,7 +2021,8 @@ function isHelperMapVisible(helper = {}) {
     && isHelperAgreementCurrent(helper)
     && !isDispatchPaused
     && !isMatchingFrozen
-    && !isTruthyFlag(helper.suspended ?? helper.isSuspended ?? helper.blocked ?? helper.isBlocked);
+    && !isTruthyFlag(helper.suspended ?? helper.isSuspended ?? helper.blocked ?? helper.isBlocked)
+    && String(helper.adminStatus || '').trim().toLowerCase() !== 'suspended';
 }
 
 function getLastKnownLocationSnapshot(user = {}) {
@@ -6441,7 +6477,7 @@ async function beginWhatsAppHelperOnline({ identityId, eventId, identity, conver
   const [profileSnapshot, readiness] = await Promise.all([userRef.get(), getWhatsAppHelperReadiness(helperId)]);
   const profile = profileSnapshot.data() || {};
   if (!profileSnapshot.exists || isHelperProfileBlocked(profile)) {
-    await reply('Your helper account cannot go online at the moment. Please contact Uncedo support.');
+    await reply(profileSnapshot.exists ? buildHelperRestrictionErrorMessage(profile) : 'Your helper account cannot go online at the moment. Please contact Uncedo support.');
     return { code: 'helper-unavailable' };
   }
   if (!readiness.readyByCurrentAppRules) {
@@ -9282,7 +9318,16 @@ function buildWhatsAppAssistantToolRegistry({ identityId, conversationRef, event
           listRequests: listWhatsAppRequests,
           sendParticipantNotice: sendParticipantSafetyWhatsAppNotice,
           createUserNotificationOnce,
-          onHelperFreezeUpdated: (uid) => syncHelperDispatchIndexById(uid),
+          onHelperFreezeUpdated: async (uid) => {
+        await syncHelperDispatchIndexById(uid);
+        const latestSnap = await db.collection('users').doc(uid).get().catch(() => null);
+        if (latestSnap?.exists && isHelperProfileBlocked(latestSnap.data() || {})) {
+          await admin.database().ref(`liveTracking/helpers/${uid}`).update({
+            online: false,
+            updatedAtMs: Date.now(),
+          }).catch(() => null);
+        }
+      },
         });
       },
     },
@@ -9920,7 +9965,7 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
     let conversation = conversationSnap.data() || {};
     let inbound = inboundSnap.data() || {};
     const originalUserText = String(inbound.text || inbound.media?.caption || '').slice(0, 1200);
-    if (String(conversation.lastInboundEventId || '') !== eventId) {
+    if (conversation.humanHandoff !== true && String(conversation.lastInboundEventId || '') !== eventId) {
       await jobRef.set({ status: 'superseded', updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
       return;
     }
@@ -9983,6 +10028,7 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
     sendAssistantReply = reply;
 
     if (conversation.humanHandoff === true) {
+      const inboundMessageAtMs = Number(inbound.timestampMs || Date.now());
       const clearanceStepActive = String(conversation.whatsappOnboarding?.stage || '')
         .startsWith('awaiting_helper_police_clearance');
       if (clearanceStepActive && inbound.media) {
@@ -9995,31 +10041,46 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
           role: identity.role || 'unknown',
           requestId: conversation.activeServiceRequestId || '',
           inbound: safeInbound,
+          preserveActiveCategory: true,
+          allowNonLatestInbound: true,
+          now: inboundMessageAtMs,
         }).catch((error) => logger.warn('whatsapp_support_message_append_failed', { eventId, errorCode: String(error?.code || 'ticket_write_failed').slice(0, 80) }));
-        await reply('A support person is currently handling this chat. I did not attach this file to the support conversation. Please wait for support to return the chat to onboarding, then resend your police-clearance document when asked.');
+        if (String(conversation.lastInboundEventId || '') === eventId) {
+          await reply('A support person is currently handling this chat. I did not attach this file to the support conversation. Please wait for support to return the chat to onboarding, then resend your police-clearance document when asked.');
+        }
         await jobRef.set({ status: 'completed', intent: 'helper_police_clearance', reason: 'human_handoff_active', updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
         return;
       }
-      let mediaResult = null;
       if (inbound.media) {
         try {
-          mediaResult = await processWhatsAppInboundMedia({ identityId, eventId, identity, conversation, inbound });
+          const mediaResult = await processWhatsAppInboundMedia({ identityId, eventId, identity, conversation, inbound });
           if (mediaResult.code === 'stored') inbound = { ...inbound, media: { ...inbound.media, assetId: mediaResult.assetId, storagePath: mediaResult.storagePath || mediaResult.asset?.storagePath || '' } };
         } catch (error) {
           logger.warn('whatsapp_support_media_processing_failed', { eventId, errorCode: String(error?.code || 'media_processing_failed').slice(0, 80) });
         }
       }
-      await createOrAppendWhatsAppSupportMessage({
+      const supportResult = await createOrAppendWhatsAppSupportMessage({
         db, admin, identityId, conversationRef, eventId,
         principalId: identity.linkedFirebaseUid || identity.guestPrincipalId || '',
         linkedUid: identity.linkedFirebaseUid || '',
         role: identity.role || (identity.guestPrincipalId ? 'customer' : 'unknown'),
         requestId: conversation.activeServiceRequestId || '',
         inbound,
-      }).catch((error) => logger.warn('whatsapp_support_message_append_failed', { eventId, errorCode: String(error?.code || 'ticket_write_failed').slice(0, 80) }));
-      const mediaNote = inbound.media && mediaResult?.code !== 'stored' ? ' I could not securely attach that media yet; please describe the issue in text.' : '';
-      await reply(`Your message is with the Uncedo support team. A support person is handling this conversation.${mediaNote}`);
-      await jobRef.set({ status: 'completed', intent: 'human_escalation', reason: 'human_handoff_active', updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
+        preserveActiveCategory: true,
+        allowNonLatestInbound: true,
+        now: inboundMessageAtMs,
+      }).catch((error) => {
+        logger.warn('whatsapp_support_message_append_failed', { eventId, errorCode: String(error?.code || 'ticket_write_failed').slice(0, 80) });
+        return null;
+      });
+      await jobRef.set({
+        status: 'completed',
+        intent: 'human_escalation',
+        reason: 'human_handoff_active',
+        silentHandoff: true,
+        ticketId: String(supportResult?.ticketId || '') || null,
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      }, { merge: true });
       return;
     }
 
@@ -18699,7 +18760,7 @@ exports.promoteScheduledServiceRequests = onSchedule({
 exports.syncHelperDispatchIndexOnServiceOfferingWrite = onDocumentWritten({
   document: 'helperServices/{offeringId}',
   maxInstances: 2,
-  ...MICRO_CPU_OPTIONS,
+  ...HALF_CPU_OPTIONS,
 }, async (event) => {
   const before = event.data.before.exists ? event.data.before.data() : null;
   const after = event.data.after.exists ? event.data.after.data() : null;
@@ -18710,6 +18771,9 @@ exports.syncHelperDispatchIndexOnServiceOfferingWrite = onDocumentWritten({
     source: newlyApproved ? 'helper_service_moderation' : 'offering_sync',
   }).catch(() => null);
   await syncHelperDispatchIndexById(helperId);
+  if (hasHelperServiceOfferingBecomeDispatchEnabled(before, after)) {
+    await triggerPendingRequestsForAvailableHelper(helperId, null, { skipDispatchIndexSync: true });
+  }
 });
 
 exports.syncHelperOfferingsOnServiceCatalogWrite = onDocumentWritten({
@@ -18990,6 +19054,54 @@ exports.syncHelperDispatchIndex = onDocumentWritten({
   });
 
   const before = event.data.before.exists ? event.data.before.data() : null;
+  if (isHelperProfileBlocked(effectiveAfter)) {
+    await admin.database().ref(`liveTracking/helpers/${helperId}`).update({
+      online: false,
+      updatedAtMs: Date.now(),
+    }).catch((error) => {
+      logger.warn('helper_blocked_rtdb_offline_failed', { helperId, error: error?.message || 'unknown' });
+    });
+    if (String(effectiveAfter.onlineStatus || '').trim().toLowerCase() === 'online'
+      || effectiveAfter.locationSharingEnabled === true) {
+      await db.collection('users').doc(helperId).set({
+        onlineStatus: 'offline',
+        locationSharingEnabled: false,
+        appVisibilityState: 'offline',
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      }, { merge: true }).catch((error) => {
+        logger.warn('helper_blocked_force_offline_failed', { helperId, error: error?.message || 'unknown' });
+      });
+    }
+  }
+
+  const wasSuspended = Boolean(before && (
+    isTruthyFlag(before.suspended ?? before.isSuspended)
+    || String(before.adminStatus || '').trim().toLowerCase() === 'suspended'
+  ));
+  const isNowSuspended = Boolean(
+    isTruthyFlag(effectiveAfter.suspended ?? effectiveAfter.isSuspended)
+    || String(effectiveAfter.adminStatus || '').trim().toLowerCase() === 'suspended',
+  );
+  if (!wasSuspended && isNowSuspended && !effectiveAfter.freezeTicketId && !effectiveAfter.suspensionCaseId) {
+    const suspensionStamp = Number(effectiveAfter.suspendedAtMs || 0) || 'manual';
+    const rawReason = String(effectiveAfter.suspensionReason || '').trim().replaceAll('_', ' ');
+    const notes = String(effectiveAfter.suspensionNotes || '').trim();
+    const messageText = `Your Uncedo helper account has been suspended${rawReason ? ` (${rawReason})` : ''}.${notes ? ` Note: ${notes}` : ''} You cannot go online or accept customer requests until an administrator restores your account.`;
+    await createUserNotificationOnce({
+      notificationId: `manual_suspension_${helperId}_${suspensionStamp}`,
+      userId: helperId,
+      title: 'Account suspended',
+      message: messageText,
+      type: 'account_suspension',
+      targetPath: '/provider/support',
+      metadata: {
+        suspendedBy: String(effectiveAfter.suspendedBy || 'admin'),
+        suspensionReason: String(effectiveAfter.suspensionReason || 'admin_manual_suspension'),
+        ...(notes ? { adminNotes: notes } : {}),
+      },
+    }).catch(() => null);
+  }
+
   const wasNotVerified = !before || String(before.verificationStatus || '').toLowerCase() !== 'verified';
   const isNowVerified = String(after.verificationStatus || '').toLowerCase() === 'verified';
   const handledByRecentServiceModeration = String(after.lastVerificationNoticeSource || '') === 'helper_service_moderation'
@@ -19141,7 +19253,7 @@ exports.getMyOfferedTutorSummary = onCall({ maxInstances: 1, ...MICRO_CPU_OPTION
   return buildPublicTutorSummary(tutor, classRequest.tutorName);
 });
 
-async function triggerPendingRequestsForAvailableHelper(helperId, helperData = null) {
+async function triggerPendingRequestsForAvailableHelper(helperId, helperData = null, { skipDispatchIndexSync = false } = {}) {
   const safeHelperId = String(helperId || '').trim();
   if (!safeHelperId) return;
   const helper = helperData || (await db.collection('users').doc(safeHelperId).get()).data() || null;
@@ -19150,7 +19262,9 @@ async function triggerPendingRequestsForAvailableHelper(helperId, helperData = n
   if (String(helper.activeServiceRequestId || '').trim()) return;
   if (String(helper.queuedServiceRequestId || '').trim()) return;
 
-  await writeHelperDispatchIndexFromUser(safeHelperId, helper);
+  if (!skipDispatchIndexSync) {
+    await writeHelperDispatchIndexFromUser(safeHelperId, helper);
+  }
 
   const requestsSnap = await db.collection('serviceRequests')
     .where('status', 'in', [
@@ -19301,7 +19415,7 @@ exports.syncHelperQueueOnHelperOnline = onDocumentWritten({
 
   const wasOnline = String(before?.onlineStatus || '').toLowerCase() === 'online';
   const isOnline = String(after.onlineStatus || '').toLowerCase() === 'online';
-  if (!isOnline) return;
+  if (!isOnline || isHelperProfileBlocked(after)) return;
 
   const wasFresh = Boolean(before && isHelperLocationFresh(getLiveLocationSnapshot(before)));
   const isNowFresh = isHelperLocationFresh(getLiveLocationSnapshot(after));
@@ -21756,7 +21870,16 @@ exports.replyToWhatsAppSupportTicket = onCall({ maxInstances: 1, ...MICRO_CPU_OP
       messageId: replyId, senderType: 'admin', senderUid: adminUid,
       text, type: 'text', createdAt: now, createdAtMs: Date.now(), deliveryStatus: 'sending',
     });
-    transaction.set(ticketRef, { status: 'waiting_on_customer', lastMessageAtMs: Date.now(), updatedAt: now }, { merge: true });
+    const nowMs = Date.now();
+    transaction.set(ticketRef, { status: 'waiting_on_customer', lastMessageAtMs: nowMs, lastMessageSenderType: 'admin', updatedAt: now }, { merge: true });
+    if (ticket.keepAiActive !== true) {
+      transaction.set(conversationRef, {
+        currentMode: 'human_handoff',
+        activeSupportTicketId: ticketId,
+        humanHandoff: true,
+        updatedAt: now,
+      }, { merge: true });
+    }
     return {
       code: 'claimed', to: String(identity.waId), identityId: ticket.identityId,
       lastInboundAtMs: Number(conversation.lastInboundMessageAtMs || 0),
@@ -28386,12 +28509,28 @@ exports.updateWebHelperLiveLocation = onCall({ maxInstances: 2, ...MICRO_CPU_OPT
   }
 
   const existingHelper = snap.data() || {};
-  if (isAccountPendingDeletion(existingHelper) && String(request.data?.onlineStatus || '').trim().toLowerCase() !== 'offline') {
-    throw new HttpsError('failed-precondition', 'Your helper account is scheduled for deletion. Reactivate your account before going online.');
-  }
   const existingOnlineStatus = String(existingHelper.onlineStatus || '').trim().toLowerCase();
   const data = request.data || {};
   const requestedOnlineStatus = String(data.onlineStatus || '').trim().toLowerCase();
+  if (isAccountPendingDeletion(existingHelper) && requestedOnlineStatus !== 'offline') {
+    throw new HttpsError('failed-precondition', 'Your helper account is scheduled for deletion. Reactivate your account before going online.');
+  }
+  if (isHelperProfileBlocked(existingHelper) && requestedOnlineStatus !== 'offline') {
+    if (existingOnlineStatus === 'online' || existingHelper.locationSharingEnabled === true) {
+      await userRef.set({
+        onlineStatus: 'offline',
+        locationSharingEnabled: false,
+        appVisibilityState: 'offline',
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      }, { merge: true }).catch(() => null);
+      await syncHelperDispatchIndexById(uid).catch(() => null);
+      await admin.database().ref(`liveTracking/helpers/${uid}`).update({
+        online: false,
+        updatedAtMs: Date.now(),
+      }).catch(() => null);
+    }
+    throw new HttpsError('failed-precondition', buildHelperRestrictionErrorMessage(existingHelper));
+  }
   const syncOnly = data.syncOnly === true;
   const preserveOnlineStatus = data.preserveOnlineStatus === true;
 

@@ -134,6 +134,7 @@ export default function HelperDetailsPage() {
   const [openingClearanceSubmissionId, setOpeningClearanceSubmissionId] = useState('');
   const [replacementReasonOpen, setReplacementReasonOpen] = useState(false);
   const [replacementReason, setReplacementReason] = useState('');
+  const [manualSuspensionNotes, setManualSuspensionNotes] = useState('');
   const [pendingRemovalRow, setPendingRemovalRow] = useState(null);
 
   const load = useCallback(async () => {
@@ -621,11 +622,53 @@ export default function HelperDetailsPage() {
               <p className="mt-1 text-xs text-slate-400">
                 Approve helper verification, flag for review, or suspend dispatch access without erasing history.
               </p>
+
+              {(accountMeta.suspended || accountMeta.frozen) ? (
+                <div className={`mt-4 rounded-xl border p-3.5 text-xs ${accountMeta.suspended ? 'border-rose-400/35 bg-rose-500/10 text-rose-100' : 'border-amber-400/35 bg-amber-500/10 text-amber-100'}`}>
+                  <p className="font-semibold">
+                    {accountMeta.suspended ? 'Helper account is suspended' : 'Helper account is on temporary safety freeze'}
+                  </p>
+                  <p className="mt-1 opacity-90">
+                    Reason: {String(selected.suspensionReason || selected.freezeReason || 'Safety / moderation review').replaceAll('_', ' ')}
+                    {selected.suspensionCaseId || selected.freezeCaseId ? ` · Case ${selected.suspensionCaseId || selected.freezeCaseId}` : ''}
+                  </p>
+                  {selected.suspensionNotes ? (
+                    <p className="mt-1 opacity-90">Admin note: {selected.suspensionNotes}</p>
+                  ) : null}
+                </div>
+              ) : null}
+
+              <label className="mt-4 block text-xs text-slate-300">
+                Suspension reason / note (optional — shown to helper if suspended)
+                <input
+                  value={manualSuspensionNotes}
+                  onChange={(event) => setManualSuspensionNotes(event.target.value)}
+                  placeholder="e.g. Policy violation or conduct review"
+                  disabled={isMutating}
+                  className="mt-1.5 min-h-[38px] w-full rounded-xl border border-white/10 bg-ink-900/80 px-3 py-2 text-xs text-white outline-none placeholder:text-slate-500 focus:border-brand disabled:opacity-60"
+                />
+              </label>
+
               <div className="mt-4 flex flex-wrap gap-2.5">
                 <button
                   type="button"
                   disabled={isMutating}
-                  onClick={() => applyProviderPatch({ verificationStatus: 'verified', suspended: false, adminStatus: 'active' })}
+                  onClick={() => applyProviderPatch({
+                    verificationStatus: 'verified',
+                    suspended: false,
+                    blocked: false,
+                    adminStatus: 'active',
+                    matchingFrozen: false,
+                    dispatchPaused: false,
+                    bookingFrozen: false,
+                    suspensionReason: null,
+                    suspensionCaseId: null,
+                    suspendedAtMs: null,
+                    suspensionNotes: null,
+                    freezeCaseId: null,
+                    freezeTicketId: null,
+                    freezeReason: null,
+                  })}
                   className="inline-flex min-h-[40px] shrink-0 items-center gap-2 whitespace-nowrap rounded-xl bg-brand px-4 py-2 text-xs font-semibold text-white transition hover:bg-brand-dark disabled:opacity-60"
                 >
                   <ShieldCheck className="h-4 w-4" />
@@ -643,7 +686,22 @@ export default function HelperDetailsPage() {
                 <button
                   type="button"
                   disabled={isMutating}
-                  onClick={() => applyProviderPatch({ suspended: true, adminStatus: 'suspended', onlineStatus: 'offline' })}
+                  onClick={async () => {
+                    const trimmedNotes = manualSuspensionNotes.trim();
+                    await applyProviderPatch({
+                      suspended: true,
+                      blocked: true,
+                      adminStatus: 'suspended',
+                      onlineStatus: 'offline',
+                      locationSharingEnabled: false,
+                      matchingFrozen: true,
+                      dispatchPaused: true,
+                      suspendedAtMs: Date.now(),
+                      suspensionReason: 'admin_manual_suspension',
+                      suspensionNotes: trimmedNotes || null,
+                    });
+                    setManualSuspensionNotes('');
+                  }}
                   className="inline-flex min-h-[40px] shrink-0 items-center gap-2 whitespace-nowrap rounded-xl border border-rose-400/25 bg-rose-500/10 px-4 py-2 text-xs font-semibold text-rose-200 transition hover:bg-rose-500/20 disabled:opacity-60"
                 >
                   <ShieldAlert className="h-4 w-4" />
@@ -652,7 +710,21 @@ export default function HelperDetailsPage() {
                 <button
                   type="button"
                   disabled={isMutating}
-                  onClick={() => applyProviderPatch({ suspended: false, adminStatus: 'active' })}
+                  onClick={() => applyProviderPatch({
+                    suspended: false,
+                    blocked: false,
+                    adminStatus: 'active',
+                    matchingFrozen: false,
+                    dispatchPaused: false,
+                    bookingFrozen: false,
+                    suspensionReason: null,
+                    suspensionCaseId: null,
+                    suspendedAtMs: null,
+                    suspensionNotes: null,
+                    freezeCaseId: null,
+                    freezeTicketId: null,
+                    freezeReason: null,
+                  })}
                   className="inline-flex min-h-[40px] shrink-0 items-center gap-2 whitespace-nowrap rounded-xl border border-white/10 bg-white/5 px-4 py-2 text-xs font-semibold text-white transition hover:bg-white/10 disabled:opacity-60"
                 >
                   <Check className="h-4 w-4" />

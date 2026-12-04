@@ -65,13 +65,21 @@ function createMockDb(seed = {}) {
     docs,
     collection,
     async runTransaction(fn) {
+      let hasWritten = false;
       const tx = {
-        async get(target) { return target.get(); },
+        async get(target) {
+          if (hasWritten) {
+            throw new Error('Firestore transactions require all reads to be executed before all writes.');
+          }
+          return target.get();
+        },
         set(target, data, options) {
+          hasWritten = true;
           const current = options?.merge ? (docs.get(target.path) || {}) : {};
           docs.set(target.path, { ...current, ...structuredClone(data) });
         },
         create(target, data) {
+          hasWritten = true;
           docs.set(target.path, structuredClone(data));
         },
       };
@@ -276,6 +284,7 @@ test('executeReviewWhatsAppSafetyCase approves suspension or lifts freeze and re
   assert.deepEqual(rebuiltFor, ['helper_1']);
   assert.equal(db.docs.get('users/helper_1').matchingFrozen, false);
   assert.equal(db.docs.get('users/helper_1').dispatchPaused, false);
+  assert.equal(db.docs.get('users/helper_1').adminStatus, 'active');
   assert.equal(db.docs.get('whatsappConversations/id_reporter').humanHandoff, false);
 
   const suspendRes = await executeReviewWhatsAppSafetyCase({
@@ -290,6 +299,53 @@ test('executeReviewWhatsAppSafetyCase approves suspension or lifts freeze and re
 
   assert.equal(suspendRes.outcome, 'suspension_approved');
   assert.equal(db.docs.get('users/helper_1').suspended, true);
+  assert.equal(db.docs.get('users/helper_1').adminStatus, 'suspended');
+  assert.equal(db.docs.get('users/helper_1').onlineStatus, 'offline');
+  assert.equal(db.docs.get('users/helper_1').locationSharingEnabled, false);
   assert.equal(db.docs.get('users/helper_1').matchingFrozen, true);
+  assert.equal(db.docs.get('users/helper_1').suspensionNotes, 'Confirmed violation.');
   assert.equal(db.docs.get(`supportTickets/${ticketId}`).moderationOutcome, 'suspension_approved');
+});
+
+test('executeSendAdminDirectWhatsAppMessage anchors conversation humanHandoff to the replied support ticket', async () => {
+  const ticketId = 'wa_support_fedcba9876543210fedcba9876543210';
+  const db = createMockDb({
+    [`supportTickets/${ticketId}`]: {
+      ticketId,
+      caseReference: 'CASE-555',
+      identityId: 'id_cust_1',
+      category: 'safety_incident',
+      status: 'open',
+      keepAiActive: false,
+    },
+    'whatsappIdentities/id_cust_1': { waId: '27821112222', phoneNumberId: 'pn_1', linkedFirebaseUid: 'cust_1' },
+    'whatsappConversations/id_cust_1': { lastInboundMessageAtMs: Date.now(), humanHandoff: false, activeSupportTicketId: null },
+  });
+  const secrets = { phoneNumberId: 'pn_1', approvedTemplateNames: [] };
+  const fakeClient = {
+    async sendText() { return { messageId: 'wamid.admin_reply_1' }; },
+  };
+
+  const res = await executeSendAdminDirectWhatsAppMessage({
+    db,
+    admin: mockAdmin,
+    adminUid: 'admin_1',
+    data: {
+      ticketId,
+      identityId: 'id_cust_1',
+      replyId: 'reply_ticket_anchor_1',
+      text: 'Can you share any photo of the damage?',
+    },
+    getWhatsAppMetaClient: () => ({ client: fakeClient, secrets }),
+    getWhatsAppSecrets: () => secrets,
+    isWithinCustomerServiceWindow: () => true,
+    classifyMetaDeliveryError: () => 'failed',
+  });
+
+  assert.equal(res.sent, true);
+  assert.equal(db.docs.get(`supportTickets/${ticketId}`).status, 'waiting_on_customer');
+  const conv = db.docs.get('whatsappConversations/id_cust_1');
+  assert.equal(conv.humanHandoff, true);
+  assert.equal(conv.activeSupportTicketId, ticketId);
+  assert.equal(conv.currentMode, 'human_handoff');
 });
