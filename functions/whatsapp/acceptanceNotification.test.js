@@ -152,3 +152,17 @@ test('resolveHelperAcceptanceSummary reads serviceOptions mastery and rating col
   assert.equal(summary.optionRatingAverage, 4.7);
   assert.equal(summary.optionRatingCount, 19);
 });
+
+test('buildCustomerRequestAcceptedWhatsAppText prefers reelTitle over generic serviceSummary', () => {
+  const message = buildCustomerRequestAcceptedWhatsAppText({
+    request: {
+      publicRequestReference: 'UNC-2026',
+      reelTitle: 'Pink Straight Back with Curls',
+      serviceSummary: 'Hair Braiding — Straight Back',
+      helperAssignment: { helperId: 'helper-1', helperName: 'Thandi Nkosi' },
+    },
+    beforeStatus: 'matching',
+  });
+  assert.match(message, /\*Pink Straight Back with Curls\*/);
+});
+

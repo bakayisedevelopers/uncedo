@@ -66,6 +66,25 @@ function extractDependencyOptionValues(rule = null) {
   return values;
 }
 
+function normalizeKitItemList(value = [], maxItems = 20) {
+  const source = Array.isArray(value)
+    ? value
+    : typeof value === 'string'
+      ? value.split(/[\n,;]+/)
+      : [];
+  const seen = new Set();
+  const items = [];
+  for (const entry of source) {
+    const clean = String(entry || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+    const key = clean.toLowerCase();
+    if (!clean || seen.has(key)) continue;
+    seen.add(key);
+    items.push(clean);
+    if (items.length >= maxItems) break;
+  }
+  return items;
+}
+
 function normalizeOption(option = {}) {
   const value = String(option.value || option.id || '').trim();
   if (!value) return null;
@@ -83,6 +102,8 @@ function normalizeOption(option = {}) {
     imageUrl: String(option.imageUrl || option.imageUri || '').trim(),
     feedTitle: String(option.feedTitle || '').trim(),
     feedDescription: String(option.feedDescription || '').trim(),
+    requiredTools: normalizeKitItemList(option.requiredTools),
+    requiredConsumables: normalizeKitItemList(option.requiredConsumables),
     dependsOn: option.dependsOn && typeof option.dependsOn === 'object' && option.dependsOn.questionId ? {
       questionId: String(option.dependsOn.questionId).trim(),
       optionValue: depValues[0] || '',
@@ -104,6 +125,8 @@ function normalizeServiceOption(option = {}, index = 0) {
     description: String(option.description || '').trim(),
     feedTitle: String(option.feedTitle || '').trim(),
     feedDescription: String(option.feedDescription || '').trim(),
+    requiredTools: normalizeKitItemList(option.requiredTools),
+    requiredConsumables: normalizeKitItemList(option.requiredConsumables),
     imageUrl: String(option.imageUrl || '').trim(),
     price: Math.max(0, roundCurrency(normalizeNumber(option.price ?? option.priceAdder ?? 0, 0))),
     selectedQuestionIds: [...new Set(
@@ -242,6 +265,8 @@ function normalizeServiceCatalogEntry(entry = {}) {
     options: (Array.isArray(entry.options) ? entry.options : [])
       .map((opt, index) => normalizeServiceOption(opt, index))
       .filter(Boolean),
+    requiredTools: normalizeKitItemList(entry.requiredTools),
+    requiredConsumables: normalizeKitItemList(entry.requiredConsumables),
     pricing: normalizePricing(entry.pricing || {}),
     questionnaire: {
       required: (Array.isArray(questionSets?.required) ? questionSets.required : [])
@@ -757,6 +782,7 @@ module.exports = {
   computeMarketplaceQuote,
   inferSignalLevels,
   isQuestionIncludedForOption,
+  normalizeKitItemList,
   normalizeServiceCatalogEntry,
   normalizeServiceOption,
   resolveSelectedServiceOption,

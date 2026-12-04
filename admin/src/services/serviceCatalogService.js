@@ -11,6 +11,25 @@ function slugify(value = '') {
     .replace(/^_+|_+$/g, '');
 }
 
+export function normalizeKitList(value = [], maxItems = 20) {
+  const source = Array.isArray(value)
+    ? value
+    : typeof value === 'string'
+      ? value.split(/[\n,;]+/)
+      : [];
+  const seen = new Set();
+  const items = [];
+  for (const entry of source) {
+    const clean = String(entry || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+    const key = clean.toLowerCase();
+    if (!clean || seen.has(key)) continue;
+    seen.add(key);
+    items.push(clean);
+    if (items.length >= maxItems) break;
+  }
+  return items;
+}
+
 function normalizeImage(image) {
   if (!image) return null;
   if (typeof image === 'string') {
@@ -80,6 +99,8 @@ export function normalizeServiceCatalogEntry(entry = {}, fallback = null) {
                 imageUrl: String(opt?.imageUrl || opt?.imageUri || '').trim(),
                 feedTitle: String(opt?.feedTitle || '').trim(),
                 feedDescription: String(opt?.feedDescription || '').trim(),
+                requiredTools: normalizeKitList(opt?.requiredTools),
+                requiredConsumables: normalizeKitList(opt?.requiredConsumables),
               }
         ))
         : [],
@@ -111,11 +132,15 @@ export function normalizeServiceCatalogEntry(entry = {}, fallback = null) {
       description: String(opt.description || '').trim(),
       feedTitle: String(opt.feedTitle || '').trim(),
       feedDescription: String(opt.feedDescription || '').trim(),
+      requiredTools: normalizeKitList(opt.requiredTools),
+      requiredConsumables: normalizeKitList(opt.requiredConsumables),
       imageUrl: String(opt.imageUrl || '').trim(),
       price: Number(opt.price ?? opt.priceAdder ?? 0),
       selectedQuestionIds: (Array.isArray(opt.selectedQuestionIds) ? opt.selectedQuestionIds : []).map(id => String(id).trim()).filter(Boolean),
       requiresNoOptionSpecificQuestions: Boolean(opt.requiresNoOptionSpecificQuestions),
     })),
+    requiredTools: normalizeKitList(entry.requiredTools ?? fallbackItem?.requiredTools),
+    requiredConsumables: normalizeKitList(entry.requiredConsumables ?? fallbackItem?.requiredConsumables),
     includedServiceIds: (Array.isArray(entry.includedServiceIds) ? entry.includedServiceIds : [])
       .map((item) => String(item || '').trim().toLowerCase())
       .filter(Boolean),

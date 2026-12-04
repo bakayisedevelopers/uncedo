@@ -384,11 +384,11 @@ function formatWhatsAppPriceGuidance(serviceName, priceRange) {
     const minimum = Number(priceRange.minimum).toFixed(2);
     const maximum = Number(priceRange.maximum).toFixed(2);
     if (minimum === maximum) {
-      return `💰 *${name}* is currently listed at *${currency} ${minimum}*. This is an indication; your final quote depends on the service details.`;
+      return `💰 *${name}* is currently listed at *${currency} ${minimum}*. This is an indication; your final quote depends on the service details, and prices can be negotiated with the helper once they arrive (subject to helper approval).`;
     }
-    return `💰 *${name}* is currently listed in the range of *${currency} ${minimum}–${currency} ${maximum}*. This is an indication; your final quote depends on the service details.`;
+    return `💰 *${name}* is currently listed in the range of *${currency} ${minimum}–${currency} ${maximum}*. This is an indication; your final quote depends on the service details, and prices can be negotiated with the helper once they arrive (subject to helper approval).`;
   }
-  return `ℹ️ I don’t have a reliable price range for *${name}* in the current catalogue. The final amount depends on the service details, and I’d be happy to help collect them so Uncedo can prepare an accurate quote.`;
+  return `ℹ️ I don’t have a reliable price range for *${name}* in the current catalogue. The final amount depends on the service details, and prices can be negotiated with the helper once they arrive (subject to helper approval). I’d be happy to help collect your details so Uncedo can prepare an accurate quote.`;
 }
 
 function boundInteractiveBodyText(text, maxLength = MAX_INTERACTIVE_BODY_CHARS) {
@@ -405,7 +405,7 @@ function formatWhatsAppPriceDetailsMessage({ service = {}, matchedOption = null 
     const optTitle = formatWhatsAppText(matchedOption.title || matchedOption.id || 'Selected option').replace(/\n/g, ' ').slice(0, 100);
     const optDesc = matchedOption.description ? `\n📝 ${truncateCleanly(formatWhatsAppText(matchedOption.description), 220)}` : '';
     return boundInteractiveBodyText(
-      `💰 *${label} — ${optTitle}* starts at *R${optPrice.toFixed(2)} ZAR*.${optDesc}\n\nYour final quote depends on the service details. Reply with a question or tap below to book.`,
+      `💰 *${label} — ${optTitle}* starts at *R${optPrice.toFixed(2)} ZAR*.\n*_PRICES CAN BE NEGOTIATED WITH THE HELPER ONCE THEY ARRIVE (subject to helper approval)._*${optDesc}\n\nYour final quote depends on the service details. Reply with a question or tap below to book.`,
     );
   }
   const guidance = formatWhatsAppPriceGuidance(label, getConfiguredServicePriceRange(service));
@@ -426,11 +426,11 @@ function formatWhatsAppServiceDetailsMessage({ service = {}, selectedOption = nu
 
   const priceRange = getConfiguredServicePriceRange(service);
   const priceText = selectedOption && Number.isFinite(Number(selectedOption.price))
-    ? `\n💰 *${formatWhatsAppText(selectedOption.title || selectedOption.id).slice(0, 60)} price:* R${Number(selectedOption.price).toFixed(2)} ZAR`
+    ? `\n💰 *${formatWhatsAppText(selectedOption.title || selectedOption.id).slice(0, 60)} price:* R${Number(selectedOption.price).toFixed(2)} ZAR\n_Prices can be negotiated with the helper once they arrive (subject to helper approval)._`
     : priceRange
       ? (priceRange.minimum === priceRange.maximum
-        ? `\n💰 *Price estimate:* R${Number(priceRange.minimum).toFixed(2)} ZAR`
-        : `\n💰 *Price estimate:* R${Number(priceRange.minimum).toFixed(2)} – R${Number(priceRange.maximum).toFixed(2)} ZAR`)
+        ? `\n💰 *Price estimate:* R${Number(priceRange.minimum).toFixed(2)} ZAR\n_Prices can be negotiated with the helper once they arrive (subject to helper approval)._`
+        : `\n💰 *Price estimate:* R${Number(priceRange.minimum).toFixed(2)} – R${Number(priceRange.maximum).toFixed(2)} ZAR\n_Prices can be negotiated with the helper once they arrive (subject to helper approval)._`)
       : '\n💰 *Pricing:* Custom quote based on your service details';
 
   const serviceOptions = Array.isArray(service.options) ? service.options : [];

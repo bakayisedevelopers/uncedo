@@ -73,9 +73,160 @@ export function resolveOfferPaymentType(offer) {
   return '';
 }
 
-export function extractOfferDetails(offer, offerTitle = '') {
-  const normalizedTitle = String(offerTitle || '').trim().toLowerCase();
+export function normalizeKitItems(rawList) {
+  const source = Array.isArray(rawList)
+    ? rawList
+    : typeof rawList === 'string'
+      ? rawList.split(/[\n,;]+/)
+      : [];
+  const seen = new Set();
+  const items = [];
+  for (const entry of source) {
+    const clean = String(entry || '').replace(/\s+/g, ' ').trim();
+    const key = clean.toLowerCase();
+    if (!clean || seen.has(key)) continue;
+    seen.add(key);
+    items.push(clean);
+  }
+  return items;
+}
+
+function mergeKitLists(...lists) {
+  const seen = new Set();
+  const merged = [];
+  for (const list of lists) {
+    for (const item of normalizeKitItems(list)) {
+      const key = item.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(item);
+    }
+  }
+  return merged;
+}
+
+export function resolveOfferDisplayMeta(offer = {}, catalogEntries = []) {
+  const directReelTitle = String(
+    offer?.reelTitle || offer?.requestPayload?.reelTitle || '',
+  ).trim();
+  const directReelDescription = String(
+    offer?.reelDescription || offer?.requestPayload?.reelDescription || '',
+  ).trim();
+  const directTools = normalizeKitItems(
+    offer?.requiredTools ?? offer?.requestPayload?.requiredTools,
+  );
+  const directConsumables = normalizeKitItems(
+    offer?.requiredConsumables ?? offer?.requestPayload?.requiredConsumables,
+  );
+
+  let fallbackReelTitle = '';
+  let fallbackReelDescription = '';
+  let fallbackTools = [];
+  let fallbackConsumables = [];
+
+  const entries = Array.isArray(catalogEntries) ? catalogEntries : [];
+  if (
+    entries.length > 0
+    && (!directReelTitle || !directReelDescription || !directTools.length || !directConsumables.length)
+  ) {
+    const packageId = String(
+      offer?.selectedPackageId || offer?.requestPayload?.selectedPackageId || '',
+    ).trim().toLowerCase();
+    const serviceIds = Array.isArray(offer?.serviceIds)
+      ? offer.serviceIds
+      : Array.isArray(offer?.requestPayload?.serviceIds)
+        ? offer.requestPayload.serviceIds
+        : [];
+    const primaryServiceId = String(packageId || serviceIds[0] || offer?.serviceId || '').trim().toLowerCase();
+    const service = entries.find((entry) => String(entry?.id || '').trim().toLowerCase() === primaryServiceId) || null;
+    if (service) {
+      const optionId = String(
+        offer?.selectedOptionId || offer?.requestPayload?.selectedOptionId || '',
+      ).trim().toLowerCase();
+      const optionTitle = String(
+        offer?.selectedOptionTitle || offer?.requestPayload?.selectedOptionTitle || '',
+      ).trim().toLowerCase();
+      const options = Array.isArray(service.options) ? service.options : [];
+      const option = options.find((opt) => (
+        (optionId && String(opt?.id || '').trim().toLowerCase() === optionId)
+        || (optionTitle && String(opt?.title || '').trim().toLowerCase() === optionTitle)
+      )) || options[0] || null;
+
+      const rawAnswers = offer?.structuredAnswers || offer?.requestPayload?.structuredAnswers || {};
+      const requiredQuestions = Array.isArray(service?.questionnaire?.required) ? service.questionnaire.required : [];
+      const optionalQuestions = Array.isArray(service?.questionnaire?.optional) ? service.questionnaire.optional : [];
+      const matchedChoices = [];
+      for (const question of [...requiredQuestions, ...optionalQuestions]) {
+        const answerRaw = rawAnswers?.[question?.id];
+        if (answerRaw === undefined || answerRaw === null || answerRaw === '') continue;
+        const answerList = Array.isArray(answerRaw) ? answerRaw : [answerRaw];
+        const qOptions = Array.isArray(question?.options) ? question.options : [];
+        for (const ans of answerList) {
+          const needle = String(ans || '').trim().toLowerCase();
+          if (!needle) continue;
+          const choice = qOptions.find((opt) => (
+            String(opt?.value || '').trim().toLowerCase() === needle
+            || String(opt?.label || '').trim().toLowerCase() === needle
+          ));
+          if (choice) matchedChoices.push(choice);
+        }
+      }
+
+      for (let idx = matchedChoices.length - 1; idx >= 0; idx -= 1) {
+        if (!fallbackReelTitle && String(matchedChoices[idx]?.feedTitle || '').trim()) {
+          fallbackReelTitle = String(matchedChoices[idx].feedTitle).trim();
+        }
+        if (!fallbackReelDescription && String(matchedChoices[idx]?.feedDescription || '').trim()) {
+          fallbackReelDescription = String(matchedChoices[idx].feedDescription).trim();
+        }
+      }
+      if (!fallbackReelTitle) {
+        fallbackReelTitle = String(option?.feedTitle || option?.title || service?.label || '').trim();
+      }
+      if (!fallbackReelDescription) {
+        fallbackReelDescription = String(
+          option?.feedDescription || option?.description || service?.description || '',
+        ).trim();
+      }
+      fallbackTools = mergeKitLists(
+        service?.requiredTools,
+        option?.requiredTools,
+        ...matchedChoices.map((choice) => choice?.requiredTools),
+      );
+      fallbackConsumables = mergeKitLists(
+        service?.requiredConsumables,
+        option?.requiredConsumables,
+        ...matchedChoices.map((choice) => choice?.requiredConsumables),
+      );
+    }
+  }
+
+  const reelTitle = directReelTitle || fallbackReelTitle;
+  const reelDescription = directReelDescription || fallbackReelDescription;
+  const offerTitle = String(
+    reelTitle
+    || offer?.title
+    || offer?.topic
+    || offer?.subject
+    || offer?.serviceSummary
+    || 'Service request',
+  ).trim();
+
+  return {
+    reelTitle,
+    offerTitle,
+    reelDescription,
+    requiredTools: directTools.length ? directTools : fallbackTools,
+    requiredConsumables: directConsumables.length ? directConsumables : fallbackConsumables,
+  };
+}
+
+export function extractOfferDetails(offer, offerTitle = '', catalogEntries = []) {
+  const meta = resolveOfferDisplayMeta(offer, catalogEntries);
+  const resolvedOfferTitle = String(offerTitle || meta.offerTitle || '').trim();
+  const normalizedTitle = resolvedOfferTitle.toLowerCase();
   const candidates = [
+    meta.reelDescription,
     offer?.description,
     offer?.requestPayload?.summary,
     offer?.serviceSummary,
@@ -83,28 +234,16 @@ export function extractOfferDetails(offer, offerTitle = '') {
     offer?.requestPayload?.selectedOptionTitle,
   ];
   const summaryText =
-    candidates
+    meta.reelDescription
+    || candidates
       .map((item) => String(item || '').replace(/\s+/g, ' ').trim())
       .find(
         (item) =>
           Boolean(item)
           && item.toLowerCase() !== 'a customer is requesting help.'
           && item.toLowerCase() !== normalizedTitle,
-      ) || '';
-
-  const rawAnswers = offer?.structuredAnswers || offer?.requestPayload?.structuredAnswers || {};
-  const answerRows = [];
-  if (rawAnswers && typeof rawAnswers === 'object' && !Array.isArray(rawAnswers)) {
-    for (const [key, rawValue] of Object.entries(rawAnswers)) {
-      const normalizedKey = String(key || '').trim().toLowerCase();
-      if (!normalizedKey || IGNORED_OFFER_ANSWER_KEYS.has(normalizedKey)) continue;
-      const value = formatDetailValue(rawValue);
-      const label = formatDetailLabel(key);
-      if (!label || !value) continue;
-      answerRows.push({ key, label, value });
-      if (answerRows.length >= 8) break;
-    }
-  }
+      )
+    || '';
 
   const rawNote = String(
     offer?.notes
@@ -115,11 +254,19 @@ export function extractOfferDetails(offer, offerTitle = '') {
   )
     .replace(/\s+/g, ' ')
     .trim();
-  const noteText = rawNote && !answerRows.some((item) => item.value.toLowerCase() === rawNote.toLowerCase())
+  const noteText = rawNote && rawNote.toLowerCase() !== summaryText.toLowerCase()
     ? rawNote
     : '';
 
-  return { summaryText, answerRows, noteText };
+  return {
+    reelTitle: meta.reelTitle || resolvedOfferTitle,
+    reelDescription: meta.reelDescription,
+    summaryText,
+    requiredTools: meta.requiredTools,
+    requiredConsumables: meta.requiredConsumables,
+    answerRows: [],
+    noteText,
+  };
 }
 
 function resolveOfferArea(offer) {
@@ -185,12 +332,12 @@ export function buildOfferNotificationPayload(
     origin = '',
     nowMs = Date.now(),
     payoutAmountOverride = null,
+    catalogEntries = [],
   } = {},
 ) {
   const requestId = String(offer?.id || offer?.requestId || '').trim();
-  const offerTitle = String(
-    offer?.title || offer?.subject || offer?.serviceSummary || 'Service request',
-  ).trim();
+  const displayMeta = resolveOfferDisplayMeta(offer, catalogEntries);
+  const offerTitle = displayMeta.offerTitle;
   const customerName = String(offer?.customerName || 'Customer').trim() || 'Customer';
   const areaText = resolveOfferArea(offer);
   const payoutAmount = payoutAmountOverride !== null && payoutAmountOverride !== undefined
@@ -206,7 +353,7 @@ export function buildOfferNotificationPayload(
   const offerToken = String(offer?.offerToken || '').trim();
   const offerRevision = Math.max(0, Number(offer?.offerRevision || 0) || 0);
 
-  const details = extractOfferDetails(offer, offerTitle);
+  const details = extractOfferDetails(offer, offerTitle, catalogEntries);
   const titlePrefix = isBusyFallback ? 'Next Job Offer' : 'New Job Offer';
   const title = `${titlePrefix} · ${offerTitle} (${payoutText})`;
 
@@ -221,8 +368,11 @@ export function buildOfferNotificationPayload(
   if (details.summaryText) {
     lines.push(details.summaryText);
   }
-  if (details.answerRows.length > 0) {
-    lines.push(details.answerRows.map((row) => `${row.label}: ${row.value}`).join(' · '));
+  if (details.requiredTools.length > 0) {
+    lines.push(`Tools: ${details.requiredTools.join(', ')}`);
+  }
+  if (details.requiredConsumables.length > 0) {
+    lines.push(`Consumables: ${details.requiredConsumables.join(', ')}`);
   }
   if (details.noteText) {
     lines.push(`Notes: ${details.noteText}`);

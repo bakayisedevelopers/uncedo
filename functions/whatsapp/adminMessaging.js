@@ -157,18 +157,26 @@ function selectTemplateForAdminOutbound({
     if (!name || !approved.has(name)) {
       return { code: 'template-not-approved', templateName: name };
     }
+    const cleanBody = cleanText(text, 900);
+    const cleanSummary = cleanText(statusSummary, 200);
+    const combinedSummary = cleanBody
+      ? (cleanSummary && cleanSummary !== 'Review update from Uncedo Support' && cleanSummary !== 'Message from Uncedo Support' && !cleanBody.startsWith(cleanSummary)
+        ? `${cleanSummary} — ${cleanBody}`
+        : cleanBody)
+      : (cleanSummary || 'Update logged by Uncedo Support');
     return {
       code: 'ok',
       templateName: name,
       languageCode,
       components: buildCaseNoticeTemplateComponents({
         caseReference: caseReference || 'UNC-SUPPORT',
-        subject: caseSubject || 'Account & Case Update',
-        statusSummary: statusSummary || 'Update logged by Uncedo Support',
-        details: text,
+        caseSubject: caseSubject || 'Account & Case Update',
+        statusSummary: combinedSummary,
       }),
     };
   }
+
+  const safeReferenceCode = cleanText(caseReference || 'UNCEDO-OPS', 120) || 'UNCEDO-OPS';
 
   if (parsedAttachment?.mediaType === 'image') {
     const name = String(env.WHATSAPP_ADMIN_MESSAGE_IMAGE_TEMPLATE_NAME || 'uncedo_admin_message_image').trim();
@@ -182,10 +190,11 @@ function selectTemplateForAdminOutbound({
       templateName: name,
       languageCode,
       buildComponents: (mediaId) => buildAdminMessageTemplateComponents({
-        headerType: 'image',
+        mediaType: 'image',
         mediaId,
         contextLabel,
-        message: text,
+        messageText: text,
+        referenceCode: safeReferenceCode,
       }),
     };
   }
@@ -202,11 +211,12 @@ function selectTemplateForAdminOutbound({
       templateName: name,
       languageCode,
       buildComponents: (mediaId) => buildAdminMessageTemplateComponents({
-        headerType: 'document',
+        mediaType: 'document',
         mediaId,
         filename: parsedAttachment.filename,
         contextLabel,
-        message: text,
+        messageText: text,
+        referenceCode: safeReferenceCode,
       }),
     };
   }
@@ -219,9 +229,10 @@ function selectTemplateForAdminOutbound({
       templateName: adminTextName,
       languageCode: adminTextLang,
       components: buildAdminMessageTemplateComponents({
-        headerType: 'text',
+        mediaType: 'text',
         contextLabel,
-        message: text,
+        messageText: text,
+        referenceCode: safeReferenceCode,
       }),
     };
   }

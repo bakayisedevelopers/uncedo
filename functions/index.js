@@ -247,6 +247,7 @@ const {
   isPriceQuestion,
 } = require('./whatsapp/servicePresentation');
 const { attemptAiUnavailableReply } = require('./whatsapp/assistantFailure');
+const { evaluateWebsiteBookingBypass } = require('./whatsapp/websiteBookingBypass');
 const { appendBoundedConversationTurn } = require('./whatsapp/conversationMemory');
 const { getWhatsAppConversationHistory: queryWhatsAppConversationHistory } = require('./whatsapp/conversationHistory');
 const { createWhatsAppIntentRouter } = require('./whatsapp/aiIntentRouter');
@@ -406,6 +407,17 @@ const {
   buildWhatsAppIdentityId,
   normalizeWhatsAppIdentityPhone,
 } = require('./whatsapp/identityLink');
+const {
+  executeInspectBookingBlockerAndResumeDraft,
+  executePlatformHelpAndFaqs,
+  executeReportSafetyOrConductIncident,
+  executeReportSystemBug,
+  executeVerifyAndReconcileRequestPayment,
+} = require('./whatsapp/supportOperations');
+const {
+  executeReviewWhatsAppSafetyCase,
+  executeSendAdminDirectWhatsAppMessage,
+} = require('./whatsapp/adminMessaging');
 const {
   buildExpiredOfferLists,
   buildHelperCancelRematchTransition,
@@ -655,9 +667,32 @@ function computeStoredHelperPayoutBreakdown(request = {}) {
   return null;
 }
 
-const MATCHING_TIMEOUT_MS = 3 * 60 * 1000;
-const OFFER_TIMEOUT_MS = 30 * 1000;
-const HELPER_REOFFER_COOLDOWN_MS = OFFER_TIMEOUT_MS * 2;
+const MATCHING_TIMEOUT_MS = 5 * 60 * 1000;
+const OFFER_TIMEOUT_MS = 120 * 1000;
+const HELPER_REOFFER_COOLDOWN_MS = OFFER_TIMEOUT_MS + 60 * 1000;
+
+function resolveWhatsAppRequestTitle(request = {}, fallback = 'your Uncedo service') {
+  return String(
+    request?.reelTitle
+      || request?.requestPayload?.reelTitle
+      || request?.serviceSummary
+      || request?.subject
+      || fallback,
+  ).trim() || fallback;
+}
+
+function prependWhatsAppSenderPrefix(prefixLabel, rawText, maxLength = 0) {
+  const cleanPrefix = String(prefixLabel || '').trim();
+  const text = String(rawText || '').trim();
+  if (!cleanPrefix || !text) return text;
+  const lower = text.toLowerCase();
+  const prefixLower = cleanPrefix.toLowerCase();
+  const alreadyPrefixed = lower.startsWith(`${prefixLower}\n`)
+    || lower.startsWith(`${prefixLower}:`)
+    || lower === prefixLower;
+  const combined = alreadyPrefixed ? text : `${cleanPrefix}\n${text}`;
+  return maxLength > 0 ? combined.slice(0, maxLength) : combined;
+}
 const DISPATCH_SCORE_WEIGHTS = {
   acceptanceRate: 0.20,
   completionRate: 0.20,
@@ -1445,6 +1480,7 @@ function buildHelperDispatchIndexDocument(helperId = '', helper = {}, catalogInd
   const isTester = isHelperTester(helper);
   const onlineStatus = String(helper.onlineStatus || '').trim().toLowerCase();
   const dispatchPaused = isTruthyFlag(helper.dispatchPaused ?? helper.isDispatchPaused);
+  const matchingFrozen = isTruthyFlag(helper.matchingFrozen ?? helper.isMatchingFrozen);
   const suspended = isTruthyFlag(helper.suspended ?? helper.isSuspended);
   const blocked = isTruthyFlag(helper.blocked ?? helper.isBlocked);
   const pendingDeletion = isAccountPendingDeletion(helper);
@@ -1460,6 +1496,7 @@ function buildHelperDispatchIndexDocument(helperId = '', helper = {}, catalogInd
     && !pendingDeletion
     && !activeServiceRequestId
     && !dispatchPaused
+    && !matchingFrozen
     && !suspended
     && !blocked
     && verificationStatus === 'verified'
@@ -1498,6 +1535,7 @@ function buildHelperDispatchIndexDocument(helperId = '', helper = {}, catalogInd
     payoutVerificationStatus,
     agreementCurrent,
     dispatchPaused,
+    matchingFrozen,
     suspended,
     blocked,
     accountStatus: pendingDeletion ? 'pending_deletion' : 'active',
@@ -1637,6 +1675,7 @@ function helperServiceOfferingMatchesRequest(offering = {}, categoryId = '', req
 
 function isHelperDispatchEligible(helper = {}, categoryId = '', requestServiceIds = [], catalogIndex = null, helperOfferings = [], requestOptionId = '') {
   const isDispatchPaused = isTruthyFlag(helper.dispatchPaused ?? helper.isDispatchPaused);
+  const isMatchingFrozen = isTruthyFlag(helper.matchingFrozen ?? helper.isMatchingFrozen);
   const isSuspendedOrBlocked = isTruthyFlag(
     helper.suspended
       ?? helper.isSuspended
@@ -1652,6 +1691,7 @@ function isHelperDispatchEligible(helper = {}, categoryId = '', requestServiceId
     && isHelperAgreementCurrent(helper)
     && helperSupportsCategory(helper, categoryId, requestServiceIds, catalogIndex, helperOfferings, requestOptionId)
     && !isDispatchPaused
+    && !isMatchingFrozen
     && !isSuspendedOrBlocked;
 }
 
@@ -1753,6 +1793,7 @@ function isHelperMapVisible(helper = {}) {
   const location = getLiveLocationSnapshot(helper);
   const verificationStatus = String(helper?.verificationStatus || '').toLowerCase();
   const isDispatchPaused = isTruthyFlag(helper.dispatchPaused ?? helper.isDispatchPaused);
+  const isMatchingFrozen = isTruthyFlag(helper.matchingFrozen ?? helper.isMatchingFrozen);
 
   return isOnline
     && hasLocationSharing
@@ -1760,6 +1801,7 @@ function isHelperMapVisible(helper = {}) {
     && verificationStatus === 'verified'
     && isHelperAgreementCurrent(helper)
     && !isDispatchPaused
+    && !isMatchingFrozen
     && !isTruthyFlag(helper.suspended ?? helper.isSuspended ?? helper.blocked ?? helper.isBlocked);
 }
 
@@ -4424,6 +4466,10 @@ async function relayWhatsAppText({ eventId, identityId, identity, conversation, 
 
   const text = String(inbound.text || inbound.media?.caption || '').trim().slice(0, 4096);
   if (!text) return { handled: true, code: 'text-empty' };
+  const helperSenderName = String(request.helperAssignment?.helperName || identity.profileName || 'Helper').trim().slice(0, 80);
+  const outboundText = senderRole === 'helper'
+    ? prependWhatsAppSenderPrefix(`From ${helperSenderName}`, text, 4096)
+    : text;
   const outboundId = stableEventId(`relay:${eventId}:${recipientIdentityId}`);
   const outboundRef = db.collection('whatsappMessages').doc(outboundId);
   const sourceMessageRef = db.collection('whatsappMessages').doc(eventId);
@@ -4451,7 +4497,7 @@ async function relayWhatsAppText({ eventId, identityId, identity, conversation, 
       to: String(recipientIdentity.waId || ''),
       direction: 'relay',
       type: 'text',
-      text,
+      text: outboundText,
       status: 'sending',
       createdAtMs: Date.now(),
       retentionExpiresAtMs: Date.now() + whatsappRetentionDays('WHATSAPP_MESSAGE_RETENTION_DAYS', 180) * 24 * 60 * 60 * 1000,
@@ -4468,7 +4514,7 @@ async function relayWhatsAppText({ eventId, identityId, identity, conversation, 
 
   try {
     const { client } = getWhatsAppMetaClient();
-    const delivery = await client.sendText({ to: recipientIdentity.waId, text, lastInboundAtMs: recipientLastInbound });
+    const delivery = await client.sendText({ to: recipientIdentity.waId, text: outboundText, lastInboundAtMs: recipientLastInbound });
     await outboundRef.set({ status: 'sent', deliveryStatus: 'accepted', metaMessageId: delivery.messageId || null, sentAt: admin.firestore.FieldValue.serverTimestamp(), updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
     await reconcileWhatsAppDeliveryStatuses({ metaMessageId: delivery.messageId, recipientId: recipientIdentity.waId, messageRef: outboundRef });
     await conversationRef.set({ currentMode: 'provider_relay', activeServiceRequestId: requestId, updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
@@ -4554,6 +4600,10 @@ async function relayWhatsAppAttachment({ eventId, identityId, identity, conversa
   const outboundRef = db.collection('whatsappMessages').doc(outboundId);
   const sourceMessageRef = db.collection('whatsappMessages').doc(eventId);
   const caption = String(inbound.media?.caption || '').trim().slice(0, 1024);
+  const helperMediaSenderName = String(request.helperAssignment?.helperName || identity.profileName || 'Helper').trim().slice(0, 80);
+  const outboundCaption = senderRole === 'helper'
+    ? (caption ? prependWhatsAppSenderPrefix(`From ${helperMediaSenderName}`, caption, 1024) : `From ${helperMediaSenderName}`)
+    : caption;
   const mediaAssetRef = db.collection('whatsappMediaAssets').doc(mediaResult.assetId);
   const claim = await db.runTransaction(async (transaction) => {
     const [currentRequestSnap, currentRecipientConversation, currentRecipientIdentity, existingOutbound, assetSnap] = await Promise.all([
@@ -4589,7 +4639,7 @@ async function relayWhatsAppAttachment({ eventId, identityId, identity, conversa
       to: String(recipientIdentity.waId || ''),
       direction: 'relay',
       type: inbound.type,
-      text: caption,
+      text: outboundCaption,
       media: {
         assetId: mediaResult.assetId,
         storagePath: mediaResult.storagePath,
@@ -4625,7 +4675,7 @@ async function relayWhatsAppAttachment({ eventId, identityId, identity, conversa
       mimeType: mediaResult.mimeType,
       mediaType: mediaResult.mediaType,
       filename: inbound.media?.filename || `attachment.${mediaResult.storagePath.split('.').pop()}`,
-      caption,
+      caption: outboundCaption,
       lastInboundAtMs: recipientLastInbound,
     });
     await outboundRef.set({
@@ -5839,13 +5889,15 @@ async function getWhatsAppHelperReadiness(uid) {
   const payoutVerified = getHelperPayoutVerificationStatus(profile) === 'verified';
   const helperVerified = String(profile.verificationStatus || '').toLowerCase() === 'verified';
   const whatsappVerified = Boolean(profile.whatsappVerifiedAt && profile.whatsappPhoneNumber);
+  const matchingFrozen = isTruthyFlag(profile.matchingFrozen ?? profile.isMatchingFrozen);
   const clearancePrerequisitesComplete = Boolean(hasName && hasAddress && hasProviderType && hasBusinessName
     && hasProfilePhoto && hasSubmitEligibleOffering && agreementCurrent);
   const adminReviewEligible = Boolean(hasName && hasAddress && hasProviderType && hasBusinessName
     && hasProfilePhoto && hasSubmitEligibleOffering && agreementCurrent
     && (!policeClearanceRequired || isHelperPoliceClearanceApproved(policeClearanceStatus))
-    && payoutVerified && whatsappVerified);
+    && payoutVerified && whatsappVerified && !matchingFrozen);
   const missing = [];
+  if (matchingFrozen) missing.push('resolution of an active safety review pause');
   if (!hasName) missing.push('your full name');
   if (!hasAddress) missing.push('your home address');
   if (!hasProviderType) missing.push('whether you are an individual or a business');
@@ -5869,7 +5921,7 @@ async function getWhatsAppHelperReadiness(uid) {
   return {
     profile, offerings, missing, hasOfferings: offerings.length > 0, approvedOffering,
     pendingOfferingWithPhotos, pendingOfferingMissingPhotos, hasSubmitEligibleOffering,
-    hasProfilePhoto, payoutVerified, helperVerified, whatsappVerified, adminReviewEligible,
+    hasProfilePhoto, payoutVerified, helperVerified, whatsappVerified, matchingFrozen, adminReviewEligible,
     agreementCurrent, activeAgreementVersion,
     policeClearanceStatus,
     policeClearanceRequired,
@@ -5898,6 +5950,7 @@ async function maybeAutoVerifyHelperProfile(helperUid = '', { source = 'system' 
   if (
     isTruthyFlag(initialProfile.suspended ?? initialProfile.isSuspended)
     || isTruthyFlag(initialProfile.blocked ?? initialProfile.isBlocked)
+    || isTruthyFlag(initialProfile.matchingFrozen ?? initialProfile.isMatchingFrozen)
   ) {
     return { promoted: false, readiness, reason: 'suspended_or_blocked' };
   }
@@ -5920,6 +5973,7 @@ async function maybeAutoVerifyHelperProfile(helperUid = '', { source = 'system' 
     if (
       isTruthyFlag(latest.suspended ?? latest.isSuspended)
       || isTruthyFlag(latest.blocked ?? latest.isBlocked)
+      || isTruthyFlag(latest.matchingFrozen ?? latest.isMatchingFrozen)
     ) {
       return { promoted: false, profile: latest };
     }
@@ -8496,7 +8550,7 @@ function buildWhatsAppAssistantToolRegistry({ identityId, conversationRef, event
               const { client } = getWhatsAppMetaClient();
               await client.sendText({
                 to: custIdentity.waId,
-                text: `💬 *[Helper] ${helperName}* (${request.publicRequestReference || request.subject || 'Active job'}): ${cleanText}`,
+                text: prependWhatsAppSenderPrefix(`From ${helperName}`, cleanText, 4096),
                 lastInboundAtMs: custLastInbound,
               });
               relayedToCustomerWhatsApp = true;
@@ -8814,6 +8868,112 @@ function buildWhatsAppAssistantToolRegistry({ identityId, conversationRef, event
           bankDetails: null,
         };
       },
+      async getPlatformHelpAndFaqs(args = {}) {
+        return executePlatformHelpAndFaqs({
+          db,
+          query: args?.query || '',
+          topic: args?.topic || '',
+        });
+      },
+      async reportSystemBug(args = {}, execContext = {}) {
+        const callerIdentity = await getWhatsAppIdentityForCurrentSender(identityId, execContext.identity);
+        if (!callerIdentity) {
+          return { code: 'identity-not-authorized', error: 'Could not verify your WhatsApp identity.' };
+        }
+        return executeReportSystemBug({
+          db,
+          admin,
+          identityId,
+          conversationRef: execContext.conversationRef || conversationRef,
+          eventId,
+          callerIdentity,
+          requestId: args?.requestId || '',
+          summary: args?.summary || '',
+          screenOrFlow: args?.screenOrFlow || '',
+          expectedBehavior: args?.expectedBehavior || '',
+          stepsToReproduce: args?.stepsToReproduce || '',
+          severity: args?.severity || 'medium',
+          whatsappSupportEnabled,
+          getRequestForIdentity: getWhatsAppRequestForIdentity,
+        });
+      },
+      async inspectBookingBlockerAndResumeDraft(args = {}, execContext = {}) {
+        const callerIdentity = await getWhatsAppIdentityForCurrentSender(identityId, execContext.identity);
+        if (!callerIdentity) {
+          return { code: 'identity-not-authorized', error: 'Could not verify your WhatsApp identity.' };
+        }
+        const catalogEntries = (await getLiveServiceCatalogEntries().catch(() => []))
+          .filter((entry) => isServiceCatalogEntryPublished(entry));
+        return executeInspectBookingBlockerAndResumeDraft({
+          db,
+          admin,
+          identityId,
+          identity: callerIdentity,
+          conversationRef: execContext.conversationRef || conversationRef,
+          action: args?.action || 'inspect',
+          findUnpaidCompletedRequest,
+          buildPaymentLink: buildRequestPaymentLink,
+          catalog: catalogEntries,
+          getQuestionnaireForSelection,
+          activeRequestStatuses: [...ACTIVE_SERVICE_REQUEST_STATUSES],
+        });
+      },
+      async verifyAndReconcileRequestPayment(args = {}, execContext = {}) {
+        const callerIdentity = await getWhatsAppIdentityForCurrentSender(identityId, execContext.identity);
+        if (!callerIdentity) {
+          return { code: 'identity-not-authorized', error: 'Could not verify your WhatsApp identity.' };
+        }
+        let paystackSecretKey = '';
+        try { paystackSecretKey = getPaymentsSecrets().PAYSTACK_SECRET_KEY; } catch { paystackSecretKey = ''; }
+        return executeVerifyAndReconcileRequestPayment({
+          db,
+          admin,
+          identityId,
+          identity: callerIdentity,
+          conversationRef: execContext.conversationRef || conversationRef,
+          eventId,
+          requestId: args?.requestId || '',
+          paystackReference: args?.paystackReference || '',
+          note: args?.note || '',
+          paystackSecretKey,
+          verifyPaystackTransaction,
+          settleRequestPayment: (input) => settleRequestPayment({
+            ...input,
+            walletEnabled: helperWalletEnabled(),
+          }),
+          issuePaidRequestPostEffects,
+          buildPaymentLink: buildRequestPaymentLink,
+          createUserNotificationOnce,
+          whatsappSupportEnabled,
+          sendHelperPaymentConfirmation: sendHelperWhatsAppPaymentConfirmation,
+          getRequestForIdentity: getWhatsAppRequestForIdentity,
+          listRequests: listWhatsAppRequests,
+        });
+      },
+      async reportSafetyOrConductIncident(args = {}, execContext = {}) {
+        const callerIdentity = await getWhatsAppIdentityForCurrentSender(identityId, execContext.identity);
+        if (!callerIdentity) {
+          return { code: 'identity-not-authorized', error: 'Could not verify your WhatsApp identity.' };
+        }
+        return executeReportSafetyOrConductIncident({
+          db,
+          admin,
+          identityId,
+          identity: callerIdentity,
+          conversationRef: execContext.conversationRef || conversationRef,
+          eventId,
+          requestId: args?.requestId || '',
+          summary: args?.summary || '',
+          incidentType: args?.incidentType || 'other_safety_violation',
+          targetRole: args?.targetRole || 'auto',
+          whatsappSupportEnabled,
+          getRequestForIdentity: getWhatsAppRequestForIdentity,
+          listRequests: listWhatsAppRequests,
+          sendParticipantNotice: sendParticipantSafetyWhatsAppNotice,
+          createUserNotificationOnce,
+          onHelperFreezeUpdated: (uid) => syncHelperDispatchIndexById(uid),
+        });
+      },
     },
   });
 }
@@ -8936,6 +9096,7 @@ function formatWhatsAppToolResult(toolName, result = {}) {
         result.title ? `• *Variation:* ${result.title}` : '',
         result.description ? `• *Description:* ${result.description}` : '',
         quoteStr ? `• *Website quote:* ${quoteStr}` : '',
+        quoteStr ? '• _Prices can be negotiated with the helper once they arrive (subject to helper approval)._' : '',
       ].filter(Boolean);
       if (Array.isArray(result.missingQuestions) && result.missingQuestions.length) {
         lines.push(`• *Next needed detail:* ${result.missingQuestions[0].prompt}`);
@@ -8952,10 +9113,13 @@ function formatWhatsAppToolResult(toolName, result = {}) {
       return `${result.error || `🔍 I couldn't find a service matching "${result.query}".`}${suggestions}`;
     }
     if (result.code === 'found') {
+      const hasPricedOption = Array.isArray(result.serviceOptions)
+        && result.serviceOptions.some((opt) => Number.isFinite(Number(opt?.price)));
       const lines = [
         `✨ *${result.label}*`,
         result.description ? `📝 ${result.description}` : '',
         result.priceRange ? `💰 *Price estimate:* ${result.priceRange}` : '',
+        (result.priceRange || hasPricedOption) ? '💡 _Prices can be negotiated with the helper once they arrive (subject to helper approval)._' : '',
         result.helperCount !== undefined ? `👥 *Available helpers:* ${result.helperCount} active helper${result.helperCount === 1 ? '' : 's'} ready` : '',
       ].filter(Boolean);
       if (Array.isArray(result.serviceOptions) && result.serviceOptions.length) {
@@ -9018,7 +9182,7 @@ function formatWhatsAppToolResult(toolName, result = {}) {
   if (toolName === 'proposeProfileChange') return `I can change your ${result.field === 'firstName' ? 'first name' : 'surname'} to “${result.value}”. Please confirm this change.`;
   if (toolName === 'relayMessageToHelper') {
     if (result.code === 'relayed') {
-      return `I’ve passed your message directly to ${result.helperName || 'your assigned helper'} in the Uncedo app chat.`;
+      return '';
     }
     if (result.code === 'relay-closed' || result.code === 'no-active-request') {
       return 'There is no open active job with an assigned helper right now to pass that message to.';
@@ -9098,10 +9262,25 @@ function formatWhatsAppToolResult(toolName, result = {}) {
     if (result.helperName) lines.push(`• *Helper:* ${result.helperName}`);
     if (result.customerName) lines.push(`• *Customer:* ${result.customerName}`);
     if (result.arrivalPin) lines.push(`• *Arrival PIN:* *${result.arrivalPin}* (share with your helper on arrival)`);
+    const normalizedDetailStatus = String(result.status || '').trim().toLowerCase();
+    const isPreWorkStart = [
+      'collecting_details',
+      'scheduled_pending',
+      'matching',
+      'helper_found',
+      'busy_helper_confirmation',
+      'helper_queued',
+      'accepted',
+      'driving',
+      'en_route',
+      'buying_resources',
+      'arrived',
+    ].includes(normalizedDetailStatus);
+    const negSuffix = isPreWorkStart ? ' (negotiable once helper arrives, subject to helper approval)' : '';
     if (result.finalAmount !== null && result.finalAmount !== undefined) {
-      lines.push(`• *Total amount:* R${Number(result.finalAmount).toFixed(2)} ZAR`);
+      lines.push(`• *${isPreWorkStart ? 'Quoted amount' : 'Total amount'}:* R${Number(result.finalAmount).toFixed(2)} ZAR${negSuffix}`);
     } else if (result.estimatedAmount !== null && result.estimatedAmount !== undefined) {
-      lines.push(`• *Estimated quote:* R${Number(result.estimatedAmount).toFixed(2)} ZAR`);
+      lines.push(`• *Estimated quote:* R${Number(result.estimatedAmount).toFixed(2)} ZAR${negSuffix}`);
     }
     if (result.paymentStatus) lines.push(`• *Payment:* ${result.paymentStatus.replace(/_/g, ' ')}`);
     if (result.ratingScore) lines.push(`• *Your rating:* ${result.ratingScore}/5`);
@@ -9302,6 +9481,70 @@ function formatWhatsAppToolResult(toolName, result = {}) {
       '• You have no outstanding balance on your wallet.',
     ].join('\n');
   }
+  if (toolName === 'getPlatformHelpAndFaqs') {
+    const articles = Array.isArray(result.articles) ? result.articles : [];
+    const notes = Array.isArray(result.policyNotes) ? result.policyNotes : [];
+    if (!articles.length && !notes.length) {
+      return 'I could not find a matching help article. Let me know which part of Uncedo you would like help with.';
+    }
+    const lines = ['*Uncedo Help & Platform Policies*'];
+    articles.slice(0, 4).forEach((item) => {
+      lines.push(`• *${item.title}:* ${item.summary}`);
+    });
+    if (notes.length) {
+      lines.push(`\n_${notes[0]}_`);
+    }
+    return lines.join('\n');
+  }
+  if (toolName === 'reportSystemBug') {
+    if (result.code === 'reported') {
+      return `🐞 Thank you — I logged your bug report (Reference *${result.caseReference}*, Ticket *${result.ticketId}*) for our engineering team. You can keep chatting with me normally.`;
+    }
+    return result.error || 'Please describe what happened and which screen or step failed so I can log the bug report.';
+  }
+  if (toolName === 'inspectBookingBlockerAndResumeDraft') {
+    if (result.code === 'blocked') {
+      const lines = [
+        result.explanation || 'Your account currently has a booking blocker.',
+      ];
+      if (result.paymentUrl) lines.push(`\nPay here: ${result.paymentUrl}`);
+      if (result.recommendedNextStep) lines.push(`\n*Next step:* ${result.recommendedNextStep}`);
+      return lines.join('\n');
+    }
+    if (result.code === 'draft_resumed') {
+      return `📝 Your *${result.draftServiceName || 'service'}* booking draft is ready to continue.${result.missingPrompt ? `\n\nNext needed detail: *${result.missingPrompt}*` : '\n\nReply with your address or confirm when ready.'}`;
+    }
+    if (result.code === 'clear') {
+      return result.hasResumableDraft
+        ? `✅ Your account is clear to book, and you have an unfinished *${result.draftServiceName || 'service'}* draft.${result.missingPrompt ? ` Reply with *${result.missingPrompt}* or say "resume".` : ''}`
+        : '✅ Your account has no booking blockers. Tell me which service you would like to book!';
+    }
+    return result.error || 'I could not check your booking status right now.';
+  }
+  if (toolName === 'verifyAndReconcileRequestPayment') {
+    const ref = result.publicRequestReference || result.requestId || 'your request';
+    const amtText = Number.isFinite(Number(result.amount)) ? ` (*R${Number(result.amount).toFixed(2)} ZAR*)` : '';
+    if (result.code === 'reconciled' || result.code === 'already_paid') {
+      return `✅ Payment confirmed via Paystack for *${result.serviceSummary || ref}* (${ref})${amtText}. Your request is marked *paid*${result.helperNotified ? ' and your helper has been notified' : ''}.`;
+    }
+    if (result.code === 'not_confirmed_ticket_logged') {
+      return `I checked Paystack for ${ref}${amtText} and the payment is not confirmed as paid (${result.paystackStatus || 'unverified'}). I logged high-priority support ticket *${result.caseReference || result.ticketId}* while keeping your assistant active.${result.paymentUrl ? `\n\nIf you need a new link: ${result.paymentUrl}` : ''}`;
+    }
+    if (result.code === 'still_unpaid') {
+      return `Paystack has not confirmed a completed payment for ${ref}${amtText} yet (${result.paystackStatus || 'unpaid'}).${result.paymentUrl ? `\n\nPay here: ${result.paymentUrl}` : ''}`;
+    }
+    return result.error || 'I could not verify that payment against Paystack right now.';
+  }
+  if (toolName === 'reportSafetyOrConductIncident') {
+    if (result.code === 'incident_recorded') {
+      const ref = result.caseReference || result.ticketId;
+      const freezeLine = result.freezeApplied
+        ? ` We temporarily paused ${result.reportedRole === 'helper' ? 'matching/dispatch' : 'new bookings'} on the reported account while our Safety Team reviews suspension.`
+        : ' Our Safety Team has been alerted to review this urgently.';
+      return `🚨 Urgent safety case *${ref}* (Ticket *${result.ticketId}*) has been logged.${freezeLine} A human safety agent will follow up with you here.`;
+    }
+    return result.error || 'Please describe the safety or conduct concern so I can log an urgent case.';
+  }
   return 'I could not complete that request safely.';
 }
 
@@ -9348,6 +9591,7 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
 
   let assistantPhase = 'preparation';
   let toolExecutionStarted = false;
+  let mutatingToolExecutionStarted = false;
   let outboundAttempted = false;
   let sendAssistantReply = null;
   try {
@@ -9372,6 +9616,8 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
     const accountResolution = await autoLinkVerifiedWhatsAppAccount(identityId, identity);
     identity = accountResolution.identity || identity;
 
+    let activeRelayRequestContext = null;
+    let activeRelayReplyParticipantRole = '';
     const reply = async (text, interactive = null, purpose = 'assistant_reply') => {
       outboundAttempted = true;
       assistantPhase = 'outbound_attempted';
@@ -9380,6 +9626,25 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
       } catch (error) {
         throw withWhatsAppFailureStage(error, 'mark_assistant_send_attempt');
       }
+      const shouldPrefixSystemReply = Boolean(activeRelayRequestContext?.isOpen)
+        && activeRelayReplyParticipantRole !== 'helper';
+      const maxInteractiveBodyLen = interactive?.type === 'list' ? 1000 : 1024;
+      const outboundReplyText = shouldPrefixSystemReply
+        ? prependWhatsAppSenderPrefix('From Uncedo', text, 4096)
+        : text;
+      const outboundReplyInteractive = interactive
+        ? {
+            ...interactive,
+            ...(interactive.body && typeof interactive.body.text === 'string' && shouldPrefixSystemReply
+              ? {
+                  body: {
+                    ...interactive.body,
+                    text: prependWhatsAppSenderPrefix('From Uncedo', interactive.body.text, maxInteractiveBodyLen),
+                  },
+                }
+              : {}),
+          }
+        : null;
       let sendResult;
       try {
         sendResult = await persistWhatsAppAssistantReply({
@@ -9387,8 +9652,8 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
           identityId,
           identity,
           conversationRef,
-          text,
-          interactive,
+          text: outboundReplyText,
+          interactive: outboundReplyInteractive,
           purpose,
         });
       } catch (error) {
@@ -11702,8 +11967,16 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
         const emailNote = setupSession.requiresEmail
           ? ' Because your profile does not have a billing email yet, the page will ask for your email once and save it for future use.'
           : '';
+        const quoteTotal = Number(activeDraft.quoteSnapshot?.total || 0);
+        const quoteCurrency = String(activeDraft.quoteSnapshot?.currency || 'ZAR').trim().toUpperCase();
+        const formattedQuote = quoteTotal > 0
+          ? (quoteCurrency === 'ZAR' ? `R${quoteTotal.toFixed(2)}` : `${quoteCurrency} ${quoteTotal.toFixed(2)}`)
+          : '';
+        const quoteSection = formattedQuote
+          ? `\n*Quote: ${formattedQuote}*\n*_PRICES CAN BE NEGOTIATED WITH THE HELPER ONCE THEY ARRIVE (subject to helper approval)._*\n`
+          : '';
         await reply(
-          `💳 *Add your card for this booking*\n\nOpen this secure Uncedo link to verify your card with Paystack:\n${setupSession.url}\n\nPaystack runs a temporary *R1.00* check only to confirm your card exists and is valid — the R1.00 is *refunded immediately* back to your card.${emailNote}\n\nYour service is not booked yet until you tap *Confirm* after your card is verified. The link expires in 30 minutes.`,
+          `💳 *Add your card for this booking*${quoteSection}\nOpen this secure Uncedo link to verify your card with Paystack:\n${setupSession.url}\n\nPaystack runs a temporary *R1.00* check only to confirm your card exists and is valid — the R1.00 is *refunded immediately* back to your card.${emailNote}\n\nYour service is not booked yet until you tap *Confirm* after your card is verified. The link expires in 30 minutes.`,
         );
         await jobRef.set({ status: 'completed', intent: 'prebooking_card_setup_link', updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
         return;
@@ -11945,6 +12218,8 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
           await reply(`You already have an active Uncedo request (${confirmation.requestId}). I have not created another request.`);
         } else if (confirmation.code === 'unpaid-completed-request') {
           await reply(await buildWhatsAppUnpaidCompletedRequestReply({ unpaid: confirmation }));
+        } else if (confirmation.code === 'booking-frozen') {
+          await reply(confirmation.message || `New bookings on your account are temporarily paused pending safety review${confirmation.freezeCaseId ? ` (Ref: ${confirmation.freezeCaseId})` : ''}. Reply here if you would like to speak with Uncedo Support.`);
         } else {
           await reply('I could not confirm this quotation. It may have expired or the service details changed. Please send the service details again.');
         }
@@ -12819,7 +13094,7 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
     const toolPrincipal = await resolveWhatsAppToolAuthorization(identityId, identity);
     const toolIdentity = toolPrincipal.identity || identity;
     const toolAuthorization = toolPrincipal.authorization;
-    let activeRelayRequestContext = null;
+    activeRelayReplyParticipantRole = String(toolAuthorization?.role || toolIdentity?.role || '').toLowerCase();
     let candidateActiveRequestId = String(conversation.activeServiceRequestId || '').trim();
     if (!candidateActiveRequestId && toolAuthorization.role === 'helper' && toolAuthorization.uid) {
       const helperUserSnap = await db.collection('users').doc(toolAuthorization.uid).get().catch(() => null);
@@ -12834,7 +13109,7 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
           activeRelayRequestContext = {
             requestId: activeReqSnap.id,
             status: String(activeReqData.status || ''),
-            serviceSummary: String(activeReqData.serviceSummary || activeReqData.subject || 'Service request'),
+            serviceSummary: resolveWhatsAppRequestTitle(activeReqData, 'Service request'),
             helperName: String(activeReqData.helperAssignment?.helperName || 'Assigned helper'),
             customerName: String(activeReqData.customerName || 'Customer'),
             isOpen: true,
@@ -12855,6 +13130,16 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
     const availableTools = isLearnMoreAction
       ? rawAvailableTools.filter((tool) => tool.name !== 'initiateServiceBooking')
       : rawAvailableTools;
+    let websiteBookingBypass = evaluateWebsiteBookingBypass({
+      inboundType: inbound.type,
+      text: originalUserText,
+      hasActionChoice: Boolean(inbound.actionChoice),
+      resolvedWebFeedQuote,
+      webLockedService,
+      isLearnMoreAction,
+      hasOpenRelayRequest: Boolean(activeRelayRequestContext?.isOpen),
+    });
+    let bypassedAiForWebsiteBooking = websiteBookingBypass.bypass === true;
     const [whatsappMlProfile, statsMap] = await Promise.all([
       getOrInitWhatsAppMlProfile({ db, admin, identityId, identity }).catch(() => null),
       getCachedServiceOptionStatsMap().catch(() => new Map()),
@@ -12862,129 +13147,220 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
     const rankedCatalog = rankWhatsAppServices(catalog, whatsappMlProfile, { statsByOptionKey: statsMap });
     const personalizationDigest = buildWhatsAppMlContextDigest(whatsappMlProfile, rankedCatalog);
 
-    assistantPhase = 'classification';
-    await jobRef.set({ phase: assistantPhase, updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
-    const initialAgentInput = {
-      message: inbound,
-      recentHistory: Array.isArray(conversation.recentHistory) ? conversation.recentHistory : [],
-      conversationSummary: conversation.conversationSummary || {},
-      conversationState: {
-        mode: isLearnMoreAction
-          ? 'assistant'
-          : (!activeDraft && activeHelperServiceApp?.stage === 'selecting_options')
-            ? 'helper_service_application'
-            : conversation.currentMode,
-        intent: isLearnMoreAction
-          ? 'service_information'
-          : (!activeDraft && activeHelperServiceApp?.stage === 'selecting_options')
-            ? 'provider_support'
-            : conversation.currentIntent,
-        activeServiceRequest: activeRelayRequestContext,
-        selectedServiceId: webLockedService?.id || activeDraft?.serviceId || (!activeDraft && activeHelperServiceApp?.stage === 'selecting_options' ? (activeHelperServiceApp.serviceId || '') : ''),
-        selectedOptionId: resolvedWebFeedQuote?.selectedOptionId || draftSelectedOption?.id || activeDraft?.selectedOptionId || '',
-        selectedOptionTitle: resolvedWebFeedQuote?.selectedOptionTitle || draftSelectedOption?.title || activeDraft?.selectedOptionTitle || '',
-        answers: webLockedService ? (resolvedWebFeedQuote?.structuredAnswers || {}) : (activeDraft?.structuredAnswers || {}),
-        missingQuestionIds: webLockedService ? [] : (activeDraft?.missingQuestionIds || []),
-        locationPinRequired: webLockedService ? false : (activeDraft?.locationPinRequired === true),
-        ...(resolvedWebFeedQuote && webLockedService ? {
-          websiteBookingReference: {
-            referenceCode: resolvedWebFeedQuote.lockCode || webFeedQuoteRefCode,
-            serviceId: webLockedService.id,
-            serviceName: webLockedService.label || webLockedService.id,
-            selectedOptionId: resolvedWebFeedQuote.selectedOptionId || '',
-            selectedOptionTitle: resolvedWebFeedQuote.selectedOptionTitle || '',
-            title: resolvedWebFeedQuote.title || '',
-            quotedTotal: Math.round(Number(resolvedWebFeedQuote.quotedTotal || 0)),
-            locked: !(Number(resolvedWebFeedQuote.expiresAtMs || 0) > 0 && Date.now() > Number(resolvedWebFeedQuote.expiresAtMs || 0)),
-          },
-        } : {}),
-        ...(personalizationDigest ? { personalization: personalizationDigest } : {}),
-      },
-      services: rankedCatalog.map((service) => ({
-        id: service.id,
-        categoryId: service.categoryId,
-        label: service.label,
-        description: service.description,
-        options: Array.isArray(service.options) ? service.options : [],
-      })),
-      questions: (webLockedService || activeDraft) ? questions : [],
-      availableTools,
-      knownServiceIds: catalog.map((service) => service.id),
-    };
-    const agentOutcome = await runWhatsAppAgentLoop({
-      model,
-      input: initialAgentInput,
-      buildInput: ({ input, toolResults }) => {
-        const completedTools = new Set(
-          (toolResults || [])
-            .filter((item) => item.result && !item.errorCode && !['not-found', 'missing-query'].includes(item.result?.code))
-            .map((item) => item.toolName),
-        );
-        return {
-          ...input,
-          toolResults,
-          availableTools: (input.availableTools || []).filter((tool) => !completedTools.has(tool.name)),
-        };
-      },
-      maxToolCalls: 4,
-      beforeTool: async (call) => {
-        const currentConversation = await conversationRef.get();
-        if (!currentConversation.exists || String(currentConversation.data()?.lastInboundEventId || '') !== eventId) {
-          throw Object.assign(new Error('The inbound message was superseded.'), { code: 'stale' });
-        }
-        if (!(await consumeWhatsAppToolRateLimit(identityId))) {
-          throw Object.assign(new Error('The safe tool-call limit was reached.'), { code: 'tool-rate-limited' });
-        }
-        toolExecutionStarted = true;
-        assistantPhase = 'tool_execution';
-        await jobRef.set({
-          phase: assistantPhase,
-          toolExecutionStarted: true,
-          toolCallIndex: call.index,
-          activeToolName: call.toolName,
-          retrySafe: false,
-          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-        }, { merge: true });
-      },
-      executeTool: async (toolName, toolArguments) => runWhatsAppToolWithTimeout(() => toolRegistry.execute(
-        toolName,
-        toolArguments,
-        {
-          identity: toolIdentity,
-          authorization: toolAuthorization,
-          role: toolAuthorization.role,
-          recipient: String(toolIdentity.waId || '').trim(),
-          lastInboundAtMs: Number(conversation.lastInboundMessageAtMs || Date.now()),
-          activeServiceRequest: activeRelayRequestContext,
+    let agentOutcome;
+    if (bypassedAiForWebsiteBooking) {
+      agentOutcome = {
+        status: 'complete',
+        toolCallCount: 0,
+        toolResults: [],
+        final: {
+          intent: 'service_booking',
+          serviceId: webLockedService.id,
+          confidence: 1.0,
+          extractedAnswers: {},
         },
-      )),
-      afterTool: async (observation) => {
-        const argumentHash = createHash('sha256').update(JSON.stringify(observation.toolArguments || {})).digest('hex');
-        const executionId = stableEventId(`whatsapp-tool:${eventId}:${observation.index}:${observation.toolName}`);
-        const executionCode = observation.errorCode || String(observation.result?.code || 'ok').slice(0, 80);
-        await db.collection('whatsappToolExecutions').doc(executionId).create({
-          executionId,
+      };
+      await jobRef.set({
+        aiClassificationBypassed: true,
+        aiClassificationBypassReason: websiteBookingBypass.reason,
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      }, { merge: true });
+    } else {
+      assistantPhase = 'classification';
+      await jobRef.set({ phase: assistantPhase, updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
+      const initialAgentInput = {
+        message: inbound,
+        recentHistory: Array.isArray(conversation.recentHistory) ? conversation.recentHistory : [],
+        conversationSummary: conversation.conversationSummary || {},
+        conversationState: {
+          mode: isLearnMoreAction
+            ? 'assistant'
+            : (!activeDraft && activeHelperServiceApp?.stage === 'selecting_options')
+              ? 'helper_service_application'
+              : conversation.currentMode,
+          intent: isLearnMoreAction
+            ? 'service_information'
+            : (!activeDraft && activeHelperServiceApp?.stage === 'selecting_options')
+              ? 'provider_support'
+              : conversation.currentIntent,
+          activeServiceRequest: activeRelayRequestContext,
+          selectedServiceId: webLockedService?.id || activeDraft?.serviceId || (!activeDraft && activeHelperServiceApp?.stage === 'selecting_options' ? (activeHelperServiceApp.serviceId || '') : ''),
+          selectedOptionId: resolvedWebFeedQuote?.selectedOptionId || draftSelectedOption?.id || activeDraft?.selectedOptionId || '',
+          selectedOptionTitle: resolvedWebFeedQuote?.selectedOptionTitle || draftSelectedOption?.title || activeDraft?.selectedOptionTitle || '',
+          answers: webLockedService ? (resolvedWebFeedQuote?.structuredAnswers || {}) : (activeDraft?.structuredAnswers || {}),
+          missingQuestionIds: webLockedService ? [] : (activeDraft?.missingQuestionIds || []),
+          locationPinRequired: webLockedService ? false : (activeDraft?.locationPinRequired === true),
+          ...(resolvedWebFeedQuote && webLockedService ? {
+            websiteBookingReference: {
+              referenceCode: resolvedWebFeedQuote.lockCode || webFeedQuoteRefCode,
+              serviceId: webLockedService.id,
+              serviceName: webLockedService.label || webLockedService.id,
+              selectedOptionId: resolvedWebFeedQuote.selectedOptionId || '',
+              selectedOptionTitle: resolvedWebFeedQuote.selectedOptionTitle || '',
+              title: resolvedWebFeedQuote.title || '',
+              quotedTotal: Math.round(Number(resolvedWebFeedQuote.quotedTotal || 0)),
+              locked: !(Number(resolvedWebFeedQuote.expiresAtMs || 0) > 0 && Date.now() > Number(resolvedWebFeedQuote.expiresAtMs || 0)),
+            },
+          } : {}),
+          ...(personalizationDigest ? { personalization: personalizationDigest } : {}),
+        },
+        services: rankedCatalog.map((service) => ({
+          id: service.id,
+          categoryId: service.categoryId,
+          label: service.label,
+          description: service.description,
+          options: Array.isArray(service.options) ? service.options : [],
+        })),
+        questions: (webLockedService || activeDraft) ? questions : [],
+        availableTools,
+        knownServiceIds: catalog.map((service) => service.id),
+      };
+      const observedToolResults = [];
+      try {
+        agentOutcome = await runWhatsAppAgentLoop({
+          model,
+          input: initialAgentInput,
+          buildInput: ({ input, toolResults }) => {
+            const completedTools = new Set(
+              (toolResults || [])
+                .filter((item) => item.result && !item.errorCode && !['not-found', 'missing-query'].includes(item.result?.code))
+                .map((item) => item.toolName),
+            );
+            return {
+              ...input,
+              toolResults,
+              availableTools: (input.availableTools || []).filter((tool) => !completedTools.has(tool.name)),
+            };
+          },
+          maxToolCalls: 4,
+          beforeTool: async (call) => {
+            const currentConversation = await conversationRef.get();
+            if (!currentConversation.exists || String(currentConversation.data()?.lastInboundEventId || '') !== eventId) {
+              throw Object.assign(new Error('The inbound message was superseded.'), { code: 'stale' });
+            }
+            if (!(await consumeWhatsAppToolRateLimit(identityId))) {
+              throw Object.assign(new Error('The safe tool-call limit was reached.'), { code: 'tool-rate-limited' });
+            }
+            toolExecutionStarted = true;
+            if (!toolRegistry.isReadOnly(call.toolName)) {
+              mutatingToolExecutionStarted = true;
+            }
+            assistantPhase = 'tool_execution';
+            await jobRef.set({
+              phase: assistantPhase,
+              toolExecutionStarted: true,
+              mutatingToolExecutionStarted,
+              toolCallIndex: call.index,
+              activeToolName: call.toolName,
+              retrySafe: false,
+              updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+            }, { merge: true });
+          },
+          executeTool: async (toolName, toolArguments) => runWhatsAppToolWithTimeout(() => toolRegistry.execute(
+            toolName,
+            toolArguments,
+            {
+              identity: toolIdentity,
+              authorization: toolAuthorization,
+              role: toolAuthorization.role,
+              recipient: String(toolIdentity.waId || '').trim(),
+              lastInboundAtMs: Number(conversation.lastInboundMessageAtMs || Date.now()),
+              activeServiceRequest: activeRelayRequestContext,
+            },
+          )),
+          afterTool: async (observation) => {
+            observedToolResults.push(observation);
+            const argumentHash = createHash('sha256').update(JSON.stringify(observation.toolArguments || {})).digest('hex');
+            const executionId = stableEventId(`whatsapp-tool:${eventId}:${observation.index}:${observation.toolName}`);
+            const executionCode = observation.errorCode || String(observation.result?.code || 'ok').slice(0, 80);
+            await db.collection('whatsappToolExecutions').doc(executionId).create({
+              executionId,
+              eventId,
+              identityId,
+              toolName: observation.toolName,
+              callIndex: observation.index,
+              role: toolAuthorization.role,
+              status: observation.errorCode ? 'failed' : 'completed',
+              resultCode: executionCode,
+              argumentHash,
+              createdAt: admin.firestore.FieldValue.serverTimestamp(),
+              retentionExpiresAtMs: Date.now() + whatsappRetentionDays('WHATSAPP_JOB_RETENTION_DAYS', 30) * 24 * 60 * 60 * 1000,
+            }).catch((error) => {
+              if (error?.code !== 6 && error?.code !== 'already-exists') logger.warn('whatsapp_ai_tool_audit_write_failed', { eventId, toolName: observation.toolName });
+            });
+            await jobRef.set({
+              toolCallCount: observation.index,
+              lastToolName: observation.toolName,
+              lastToolResultCode: executionCode,
+              updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+            }, { merge: true });
+          },
+        });
+      } catch (agentLoopError) {
+        if (agentLoopError?.code === 'stale' || outboundAttempted || mutatingToolExecutionStarted || isLearnMoreAction) {
+          throw agentLoopError;
+        }
+        const recoveryConvSnap = await conversationRef.get().catch(() => null);
+        if (!recoveryConvSnap?.exists || String(recoveryConvSnap.data()?.lastInboundEventId || '') !== eventId) {
+          throw agentLoopError;
+        }
+        if (!resolvedWebFeedQuote) {
+          const websiteRefObservation = [...observedToolResults]
+            .reverse()
+            .find((item) => item.toolName === 'lookupWebsiteBookingReference' && item.result && !item.errorCode)
+            ?.result || null;
+          if (websiteRefObservation?.referenceCode && ['found', 'service-unpublished'].includes(websiteRefObservation.code)) {
+            const recoveredLookup = await lookupWebFeedQuoteLockByRef({
+              rawRef: websiteRefObservation.referenceCode,
+              publishedCatalog: catalog,
+              rawCatalogById,
+            }).catch(() => null);
+            const recoveredOutcome = await applyResolvedWebFeedQuoteLookup(recoveredLookup);
+            if (recoveredOutcome === 'unpublished') {
+              return;
+            }
+          }
+        }
+        const recoveredLockedService = resolvedWebFeedQuote
+          ? catalog.find((service) => service.id === String(resolvedWebFeedQuote.serviceId || '').trim().toLowerCase())
+          : null;
+        const recoveryBypass = evaluateWebsiteBookingBypass({
+          inboundType: inbound.type,
+          text: originalUserText,
+          hasActionChoice: Boolean(inbound.actionChoice),
+          resolvedWebFeedQuote,
+          webLockedService: recoveredLockedService,
+          isLearnMoreAction,
+          hasOpenRelayRequest: Boolean(activeRelayRequestContext?.isOpen),
+        });
+        if (recoveryBypass.bypass !== true) {
+          throw agentLoopError;
+        }
+        websiteBookingBypass = recoveryBypass;
+        bypassedAiForWebsiteBooking = true;
+        agentOutcome = {
+          status: 'complete',
+          toolCallCount: observedToolResults.length,
+          toolResults: observedToolResults,
+          final: {
+            intent: 'service_booking',
+            serviceId: recoveredLockedService.id,
+            confidence: 1.0,
+            extractedAnswers: {},
+          },
+        };
+        logger.info('whatsapp_website_booking_recovered_from_ai_failure', {
           eventId,
-          identityId,
-          toolName: observation.toolName,
-          callIndex: observation.index,
-          role: toolAuthorization.role,
-          status: observation.errorCode ? 'failed' : 'completed',
-          resultCode: executionCode,
-          argumentHash,
-          createdAt: admin.firestore.FieldValue.serverTimestamp(),
-          retentionExpiresAtMs: Date.now() + whatsappRetentionDays('WHATSAPP_JOB_RETENTION_DAYS', 30) * 24 * 60 * 60 * 1000,
-        }).catch((error) => {
-          if (error?.code !== 6 && error?.code !== 'already-exists') logger.warn('whatsapp_ai_tool_audit_write_failed', { eventId, toolName: observation.toolName });
+          serviceId: recoveredLockedService.id,
+          errorCode: String(agentLoopError?.code || 'agent_loop_failed').slice(0, 100),
         });
         await jobRef.set({
-          toolCallCount: observation.index,
-          lastToolName: observation.toolName,
-          lastToolResultCode: executionCode,
+          aiClassificationRecovered: true,
+          aiClassificationRecoveryReason: 'website_booking_reference',
           updatedAt: admin.firestore.FieldValue.serverTimestamp(),
         }, { merge: true });
-      },
-    });
+      }
+    }
     const executedToolResults = agentOutcome.toolResults || [];
     if (!resolvedWebFeedQuote) {
       const websiteRefObservation = [...executedToolResults]
@@ -13042,6 +13418,8 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
         'account_linking',
         'platform_information',
         'customer_support',
+        'bug_report',
+        'safety_incident',
         'booking_status',
         'booking_management',
         'payment_question',
@@ -13061,7 +13439,9 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
     if (helperServiceAppObservation) {
       intentResult.intent = 'provider_support';
     }
-    const explicitlyAsksPricing = intentResult.intent === 'price_enquiry' || isPriceQuestion(originalUserText);
+    const explicitlyAsksPricing = bypassedAiForWebsiteBooking
+      ? (intentResult.intent === 'price_enquiry' || isPriceQuestion(websiteBookingBypass.residualText))
+      : (intentResult.intent === 'price_enquiry' || isPriceQuestion(originalUserText));
     assistantPhase = 'workflow';
     await jobRef.set({ phase: assistantPhase, retrySafe: false, updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
 
@@ -13106,6 +13486,11 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
         'relayMessageToCustomer',
         'confirmCashPaymentReceipt',
         'checkWalletBalance',
+        'getPlatformHelpAndFaqs',
+        'reportSystemBug',
+        'inspectBookingBlockerAndResumeDraft',
+        'verifyAndReconcileRequestPayment',
+        'reportSafetyOrConductIncident',
       ].includes(item.toolName)
         && item.result && !item.errorCode && !['not-found', 'missing-query'].includes(item.result?.code),
     );
@@ -13118,8 +13503,8 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
       && Boolean(activeRelayRequestContext?.isOpen)
       && whatsappRelayEnabled()
       && Boolean(commandText)
-      && !['cancellation', 'human_escalation', 'payment_question', 'payment_initiation', 'booking_status', 'service_discovery', 'service_information', 'price_enquiry'].includes(String(intentResult.intent || '').toLowerCase())
-      && !/^(?:cancel|stop|help|support|human|status|pay|payment|menu|services)\b/i.test(commandText);
+      && !['cancellation', 'human_escalation', 'bug_report', 'safety_incident', 'payment_question', 'payment_initiation', 'booking_status', 'service_discovery', 'service_information', 'price_enquiry'].includes(String(intentResult.intent || '').toLowerCase())
+      && !/^(?:cancel|stop|help|support|human|status|pay|payment|menu|services|bug|broken|report|abuse|rude|harass|unsafe)\b/i.test(commandText);
     if (shouldFallbackRelayToHelper) {
       const directRelay = await relayWhatsAppText({
         eventId,
@@ -13130,7 +13515,6 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
         conversationRef,
       }).catch(() => ({ handled: false }));
       if (directRelay?.handled) {
-        await reply(`I’ve passed your message to ${activeRelayRequestContext.helperName || 'your assigned helper'} in your active job chat.`);
         await jobRef.set({
           status: 'completed',
           intent: 'provider_relay',
@@ -13157,19 +13541,24 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
         ? formatWhatsAppToolResult(item.toolName, item.result)
       : '').filter(Boolean).join('\n');
     const lastToolObservation = [...executedToolResults].reverse().find((item) => item.result);
+    const quietCustomerRelayRelayed = toolAuthorization.role !== 'helper'
+      && lastToolObservation?.toolName === 'relayMessageToHelper'
+      && lastToolObservation?.result?.code === 'relayed';
     let responseText = '';
     let responseGenerationFallback = false;
-    try {
-      responseText = parseResponse(JSON.stringify({ response: intentResult.assistantResponse || '' }));
-      assertNoUnsupportedMoney(responseText, evidenceText);
-    } catch (error) {
-      responseGenerationFallback = true;
-      responseText = lastToolObservation
-        ? formatWhatsAppToolResult(lastToolObservation.toolName, lastToolObservation.result)
-        : intentResult.intent === 'greeting'
-          ? 'Hi there! What can I help you with today?'
-          : 'I can answer general questions, help with an Uncedo service enquiry, or look up your linked profile details. What would you like to do?';
-      await jobRef.set({ responseGeneration: 'safe_fallback', responseFallbackCode: String(error?.code || 'invalid_response').slice(0, 80), updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
+    if (!quietCustomerRelayRelayed && !bypassedAiForWebsiteBooking) {
+      try {
+        responseText = parseResponse(JSON.stringify({ response: intentResult.assistantResponse || '' }));
+        assertNoUnsupportedMoney(responseText, evidenceText);
+      } catch (error) {
+        responseGenerationFallback = true;
+        responseText = lastToolObservation
+          ? formatWhatsAppToolResult(lastToolObservation.toolName, lastToolObservation.result)
+          : intentResult.intent === 'greeting'
+            ? 'Hi there! What can I help you with today?'
+            : 'I can answer general questions, help with an Uncedo service enquiry, or look up your linked profile details. What would you like to do?';
+        await jobRef.set({ responseGeneration: 'safe_fallback', responseFallbackCode: String(error?.code || 'invalid_response').slice(0, 80), updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
+      }
     }
 
     const carouselToolResult = executedToolResults.find(
@@ -13531,7 +13920,9 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
             responseText = formatWhatsAppToolResult('checkWalletBalance', walletObs);
           }
         }
-        await reply(responseText);
+        if (!quietCustomerRelayRelayed) {
+          await reply(responseText);
+        }
       }
       await jobRef.set({
         status: 'completed', intent: intentResult.intent,
@@ -13726,7 +14117,7 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
       attempted: false,
       fallback: false,
     };
-    if (questionnaireNeedsExtractionPass({
+    if (!websiteBookingBypass.skipQuestionnaireExtraction && questionnaireNeedsExtractionPass({
       intent: intentResult.intent,
       questionnaire: questionsForExtraction,
     })) {
@@ -14135,7 +14526,7 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
     let bookingConfirmation = isBooking
       ? formatWhatsAppBookingConfirmation({ service, selectedOption, questions: applicableQuestions, answers: validation.answers, quote })
       : null;
-    let replyText = bookingConfirmation?.text || `*${service.label}${selectedOption?.title ? ` — ${selectedOption.title}` : ''}*\n\nIndicative estimate: *R${Number(quote.total || 0).toFixed(2)} ${quote.currency || 'ZAR'}*. This is based on the current Uncedo pricing calculation. To book this service, tell me you would like to book it.`;
+    let replyText = bookingConfirmation?.text || `*${service.label}${selectedOption?.title ? ` — ${selectedOption.title}` : ''}*\n\nIndicative estimate: *R${Number(quote.total || 0).toFixed(2)} ${quote.currency || 'ZAR'}*.\n*_PRICES CAN BE NEGOTIATED WITH THE HELPER ONCE THEY ARRIVE (subject to helper approval)._*\n\nThis is based on the current Uncedo pricing calculation. To book this service, tell me you would like to book it.`;
     let canonicalRequestId = String(activeDraft?.requestId || '').trim();
     let quoteExpiresAtMs = now + (15 * 60 * 1000);
     if (isBooking) {
@@ -14157,6 +14548,8 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
           failureReply = `You already have an active Uncedo request (${requestDraft.activeRequestId}). Please complete or cancel it before starting another one.`;
         } else if (requestDraft.code === 'unpaid-completed-request') {
           failureReply = await buildWhatsAppUnpaidCompletedRequestReply({ unpaid: requestDraft });
+        } else if (requestDraft.code === 'booking-frozen') {
+          failureReply = requestDraft.message || `New bookings on your account are temporarily paused pending safety review${requestDraft.freezeCaseId ? ` (Ref: ${requestDraft.freezeCaseId})` : ''}. Reply here if you would like to speak with Uncedo Support.`;
         } else if (requestDraft.code === 'invalid-service-answers') {
           failureReply = 'I need a bit more information to set up this request. Please review your answers or let me know the service details.';
         } else if (requestDraft.code === 'service-unavailable') {
@@ -14288,12 +14681,14 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
       providerFailures: safeProviderFailures(error?.providerFailures),
       // Deliberately omit inbound content, phone numbers, prompts, and credentials.
     });
+    const onlyReadOnlyToolsExecuted = toolExecutionStarted && !mutatingToolExecutionStarted;
     let fallbackResponseSent = false;
     let fallbackFailureDiagnostics = null;
     try {
       const fallbackResult = await attemptAiUnavailableReply({
         phase: failedPhase,
         toolExecutionStarted,
+        onlyReadOnlyToolsExecuted,
         outboundAttempted,
         sendReply: sendAssistantReply,
       });
@@ -14305,16 +14700,21 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
         ...fallbackFailureDiagnostics,
       });
     }
+    const safeForRetry = !fallbackResponseSent
+      && !mutatingToolExecutionStarted
+      && !outboundAttempted
+      && (failedPhase === 'classification' || (failedPhase === 'tool_execution' && onlyReadOnlyToolsExecuted));
     await jobRef.set({
       status: 'failed',
       errorCode: String(error?.code || 'assistant_processing_failed').slice(0, 120),
       phase: failedPhase,
       toolExecutionStarted,
+      mutatingToolExecutionStarted,
       outboundAttempted,
       fallbackResponseSent,
       ...(fallbackFailureDiagnostics ? { fallbackFailureDiagnostics } : {}),
-      retrySafe: !fallbackResponseSent && failedPhase === 'classification' && !toolExecutionStarted && !outboundAttempted,
-      manualRecoveryAvailable: !fallbackResponseSent && failedPhase === 'classification' && !toolExecutionStarted && !outboundAttempted,
+      retrySafe: safeForRetry,
+      manualRecoveryAvailable: safeForRetry,
       attemptCount: Math.max(1, Number(initialJob.attemptCount || 0) + 1),
       updatedAt: admin.firestore.FieldValue.serverTimestamp(),
     }, { merge: true }).catch(() => null);
@@ -15109,7 +15509,7 @@ async function handleCustomerBusyHelperChoice({
   }
 
   if (outcome.helperId) {
-    const serviceName = String(outcome.request?.serviceSummary || outcome.request?.subject || 'Service request').trim();
+    const serviceName = resolveWhatsAppRequestTitle(outcome.request, 'Service request');
     if (outcome.code === 'confirmed_queued') {
       await Promise.all([
         createUserNotificationOnce({
@@ -15581,7 +15981,7 @@ exports.notifyWhatsAppHelperOfferOnServiceRequestWrite = onDocumentWritten({
   });
   if (!claimed) return;
 
-  const bodySummary = String(after.serviceSummary || after.subject || 'Uncedo service request').trim().slice(0, 500);
+  const bodySummary = resolveWhatsAppRequestTitle(after, 'Uncedo service request').slice(0, 500);
   const offerPayoutBreakdown = after.helperPayoutBreakdown && typeof after.helperPayoutBreakdown === 'object'
     ? after.helperPayoutBreakdown
     : getServiceHelperPayoutBreakdown(after, { closureType: 'completed', waitingCost: 0 });
@@ -16278,23 +16678,47 @@ async function dispatchCustomerPriceAdjustmentWhatsApp({
     };
   }
 
+  const shouldPrefixFromUncedo = isWhatsAppRelayRequestOpen(request);
+  const outboundAdjustmentText = shouldPrefixFromUncedo
+    ? prependWhatsAppSenderPrefix('From Uncedo', msg.text, 4096)
+    : msg.text;
+  const outboundAdjustmentInteractive = msg.interactive
+    ? {
+        ...msg.interactive,
+        ...(msg.interactive.body?.text
+          ? {
+              body: {
+                ...msg.interactive.body,
+                text: (shouldPrefixFromUncedo
+                  ? prependWhatsAppSenderPrefix('From Uncedo', msg.interactive.body.text, 1024)
+                  : msg.interactive.body.text).slice(0, 1024),
+              },
+            }
+          : {}),
+      }
+    : null;
+
   try {
     let delivery = null;
-    if (msg.interactive) {
+    if (outboundAdjustmentInteractive) {
       delivery = await client.sendInteractive({
         to: target.cleanRecipient,
         lastInboundAtMs: target.lastInboundAtMs,
-        interactive: msg.interactive,
+        interactive: outboundAdjustmentInteractive,
       }).catch(async () => client.sendText({
         to: target.cleanRecipient,
-        text: formatWhatsAppText(`${msg.text}\n\nReply *CONFIRM* to lock this price or *KEEP* to keep the original quote.`),
+        text: formatWhatsAppText(
+          shouldPrefixFromUncedo
+            ? prependWhatsAppSenderPrefix('From Uncedo', `${msg.text}\n\nReply *CONFIRM* to lock this price or *KEEP* to keep the original quote.`, 4096)
+            : `${msg.text}\n\nReply *CONFIRM* to lock this price or *KEEP* to keep the original quote.`,
+        ),
         lastInboundAtMs: target.lastInboundAtMs,
         now: nowMs,
       }));
     } else {
       delivery = await client.sendText({
         to: target.cleanRecipient,
-        text: formatWhatsAppText(msg.text),
+        text: formatWhatsAppText(outboundAdjustmentText),
         lastInboundAtMs: target.lastInboundAtMs,
         now: nowMs,
       });
@@ -16937,7 +17361,7 @@ async function promoteNextQueuedServiceRequestForHelper({ helperId, closedReques
   });
 
   if (outcome.promoted) {
-    const serviceName = String(outcome.queuedRequest?.serviceSummary || outcome.queuedRequest?.subject || 'your queued job').trim();
+    const serviceName = resolveWhatsAppRequestTitle(outcome.queuedRequest, 'your queued job');
     const requestUrl = `${getWhatsAppHelperWebBaseUrl()}/requests/${outcome.promotedRequestId}`;
     await Promise.all([
       createUserNotificationOnce({
@@ -20167,13 +20591,14 @@ exports.assignWhatsAppSupportTicket = onCall({ maxInstances: 2, ...HALF_CPU_OPTI
   return { ticketId, assignedAdminUid: adminUid };
 });
 
-exports.getWhatsAppSupportTicketDetails = onCall({ maxInstances: 3, ...HALF_CPU_OPTIONS, memory: '256MiB', timeoutSeconds: 30 }, async (request) => {
+exports.getWhatsAppSupportTicketDetails = onCall({ maxInstances: 1, ...MICRO_CPU_OPTIONS, memory: '256MiB', timeoutSeconds: 30 }, async (request) => {
   await requireWhatsAppSupportAdmin(request);
   const ticketId = String(request.data?.ticketId || '').trim();
   if (!/^wa_support_[a-f0-9]{32}$/.test(ticketId)) throw new HttpsError('invalid-argument', 'A valid support ticket is required.');
   const ticketSnapshot = await db.collection('supportTickets').doc(ticketId).get();
   if (!ticketSnapshot.exists) throw new HttpsError('not-found', 'Support ticket not found.');
   const ticket = ticketSnapshot.data() || {};
+  const meta = ticket.metadata && typeof ticket.metadata === 'object' ? ticket.metadata : {};
   const [identitySnapshot, profileSnapshot, requestSnapshot] = await Promise.all([
     ticket.identityId ? db.collection('whatsappIdentities').doc(String(ticket.identityId)).get() : null,
     ticket.linkedUid ? db.collection('users').doc(String(ticket.linkedUid)).get() : null,
@@ -20185,8 +20610,26 @@ exports.getWhatsAppSupportTicketDetails = onCall({ maxInstances: 3, ...HALF_CPU_
   const requestData = requestSnapshot?.exists ? { id: requestSnapshot.id, ...(requestSnapshot.data() || {}) } : null;
   return {
     ticketId,
+    category: String(ticket.category || 'general_support'),
+    priority: String(ticket.priority || 'normal'),
+    caseReference: String(ticket.caseReference || ''),
+    keepAiActive: ticket.keepAiActive === true,
+    metadata: {
+      ...meta,
+      reportedRole: String(ticket.reportedRole || meta.reportedRole || ''),
+      reportedUid: String(ticket.reportedUid || meta.reportedUid || ''),
+      reportedIdentityId: String(ticket.reportedIdentityId || meta.reportedIdentityId || ''),
+      pendingAdminSuspension: Boolean(ticket.pendingAdminSuspension ?? meta.pendingAdminSuspension),
+      moderationOutcome: String(ticket.moderationOutcome || meta.moderationOutcome || ''),
+      freezeApplied: Boolean(ticket.freezeApplied ?? meta.freezeApplied),
+      incidentType: String(ticket.incidentType || meta.incidentType || ''),
+      adminNotes: String(ticket.adminNotes || meta.adminNotes || ''),
+      reviewedBy: String(ticket.reviewedBy || meta.reviewedBy || ''),
+      reviewedAtMs: Number(ticket.reviewedAtMs || meta.reviewedAtMs || 0) || null,
+    },
     participant: {
       uid: String(ticket.linkedUid || ''),
+      identityId: String(ticket.identityId || ''),
       role: String(ticket.role || 'unknown'),
       name: String(profile.fullName || profile.displayName || '').slice(0, 120),
       whatsappMasked: phone.length >= 4 ? `••••${phone.slice(-4)}` : '',
@@ -20366,6 +20809,139 @@ exports.getWhatsAppSupportMediaUrl = onCall({ maxInstances: 1, ...MICRO_CPU_OPTI
   return { url: result.url, expiresAtMs: result.expiresAtMs, mimeType: result.mimeType };
 });
 
+async function sendParticipantSafetyWhatsAppNotice({
+  identityId = '',
+  requestId = '',
+  ticketId = '',
+  caseReference = '',
+  caseSubject = 'Account Safety Review',
+  statusSummary = 'Review update from Uncedo Support',
+  noticeText = '',
+} = {}) {
+  if (!identityId || !noticeText || !whatsappMessagingEnabled()) return false;
+  const replyId = stableEventId(`safety-notice:${ticketId || identityId}:${caseReference}:${statusSummary}`).slice(0, 64);
+  const res = await executeSendAdminDirectWhatsAppMessage({
+    db,
+    admin,
+    storageBucket: null,
+    adminUid: 'system_safety_workflow',
+    data: {
+      identityId,
+      ticketId,
+      requestId,
+      replyId,
+      text: noticeText,
+      templateKind: 'case_notice',
+      referenceCode: caseReference,
+      caseSubject,
+      statusSummary,
+      contextLabel: 'Uncedo Safety Team',
+    },
+    getWhatsAppMetaClient,
+    getWhatsAppSecrets,
+    isWithinCustomerServiceWindow,
+    classifyMetaDeliveryError,
+    reconcileWhatsAppDeliveryStatuses,
+    retentionDaysMs: whatsappRetentionDays('WHATSAPP_MESSAGE_RETENTION_DAYS', 180) * 24 * 60 * 60 * 1000,
+    env: process.env,
+  }).catch(() => null);
+  return Boolean(res?.sent);
+}
+
+async function sendHelperWhatsAppPaymentConfirmation({
+  helperId = '',
+  requestId = '',
+  publicRequestReference = '',
+  serviceSummary = 'Service request',
+  amountRand = 0,
+} = {}) {
+  if (!helperId || !whatsappMessagingEnabled()) return false;
+  const linkSnap = await db.collection('whatsappUserLinks').doc(String(helperId)).get().catch(() => null);
+  const helperIdentityId = String(linkSnap?.data()?.identityId || '').trim();
+  if (!helperIdentityId) return false;
+  const [idSnap, convSnap] = await Promise.all([
+    db.collection('whatsappIdentities').doc(helperIdentityId).get().catch(() => null),
+    db.collection('whatsappConversations').doc(helperIdentityId).get().catch(() => null),
+  ]);
+  const helperIdentity = idSnap?.exists ? (idSnap.data() || {}) : {};
+  const helperConv = convSnap?.exists ? (convSnap.data() || {}) : {};
+  const secrets = getWhatsAppSecrets();
+  if (!helperIdentity.waId || String(helperIdentity.phoneNumberId || '') !== String(secrets.phoneNumberId || '')) {
+    return false;
+  }
+  const ref = publicRequestReference || requestId;
+  const body = `✅ Payment confirmed via Paystack: R${Number(amountRand || 0).toFixed(2)} ZAR for ${serviceSummary} (${ref}).`;
+  const lastInboundAtMs = Number(helperConv.lastInboundMessageAtMs || 0);
+  const { client } = getWhatsAppMetaClient();
+  if (isWithinCustomerServiceWindow(lastInboundAtMs)) {
+    await client.sendText({ to: helperIdentity.waId, text: body, lastInboundAtMs });
+    return true;
+  }
+  const tplName = String(process.env.WHATSAPP_SERVICE_UPDATE_TEMPLATE_NAME || '').trim();
+  const tplLang = String(process.env.WHATSAPP_SERVICE_UPDATE_TEMPLATE_LANGUAGE || 'en_US').trim();
+  if (tplName && secrets.approvedTemplateNames.includes(tplName)) {
+    await client.sendTemplate({
+      to: helperIdentity.waId,
+      name: tplName,
+      languageCode: tplLang,
+      components: buildServiceUpdateTemplateComponents({
+        service: `${serviceSummary} (${ref})`,
+        update: `Customer Paystack payment of R${Number(amountRand || 0).toFixed(2)} ZAR confirmed.`,
+      }),
+    });
+    return true;
+  }
+  return false;
+}
+
+exports.sendAdminDirectWhatsAppMessage = onCall({ maxInstances: 1, ...MICRO_CPU_OPTIONS, memory: '256MiB', timeoutSeconds: 45 }, async (request) => {
+  const adminUid = await requireWhatsAppSupportAdmin(request);
+  if (!whatsappMessagingEnabled()) {
+    throw new HttpsError('failed-precondition', 'WhatsApp messaging is disabled.');
+  }
+  try {
+    return await executeSendAdminDirectWhatsAppMessage({
+      db,
+      admin,
+      storageBucket: admin.storage().bucket(),
+      adminUid,
+      data: request.data || {},
+      getWhatsAppMetaClient,
+      getWhatsAppSecrets,
+      isWithinCustomerServiceWindow,
+      classifyMetaDeliveryError,
+      reconcileWhatsAppDeliveryStatuses,
+      retentionDaysMs: whatsappRetentionDays('WHATSAPP_MESSAGE_RETENTION_DAYS', 180) * 24 * 60 * 60 * 1000,
+      env: process.env,
+    });
+  } catch (error) {
+    if (error instanceof HttpsError) throw error;
+    const validCodes = new Set(['invalid-argument', 'not-found', 'failed-precondition', 'permission-denied', 'unavailable']);
+    const code = validCodes.has(error?.code) ? error.code : 'internal';
+    throw new HttpsError(code, error?.message || 'Unable to send WhatsApp message.');
+  }
+});
+
+exports.reviewWhatsAppSafetyCase = onCall({ maxInstances: 1, ...MICRO_CPU_OPTIONS, memory: '256MiB', timeoutSeconds: 30 }, async (request) => {
+  const adminUid = await requireWhatsAppSupportAdmin(request);
+  try {
+    return await executeReviewWhatsAppSafetyCase({
+      db,
+      admin,
+      adminUid,
+      data: request.data || {},
+      onHelperFreezeUpdated: (uid) => syncHelperDispatchIndexById(uid),
+      sendParticipantNotice: sendParticipantSafetyWhatsAppNotice,
+      createUserNotificationOnce,
+    });
+  } catch (error) {
+    if (error instanceof HttpsError) throw error;
+    const validCodes = new Set(['invalid-argument', 'not-found', 'failed-precondition', 'permission-denied', 'unavailable']);
+    const code = validCodes.has(error?.code) ? error.code : 'internal';
+    throw new HttpsError(code, error?.message || 'Unable to review safety case.');
+  }
+});
+
 exports.setWhatsAppNotificationPreference = onCall({ maxInstances: 1, ...MICRO_CPU_OPTIONS, memory: '256MiB', timeoutSeconds: 30 }, async (request) => {
   const uid = String(request.auth?.uid || '').trim();
   const enabled = request.data?.enabled === true;
@@ -20490,7 +21066,7 @@ function buildWhatsAppLifecycleText({
   paymentUrl = '',
   helperAcceptanceSummary = null,
 }) {
-  const serviceName = String(after.serviceSummary || after.subject || 'your Uncedo service').trim();
+  const serviceName = resolveWhatsAppRequestTitle(after, 'your Uncedo service');
   const helperName = String(after.helperAssignment?.helperName || 'Your helper').trim();
   const refCode = String(after.publicRequestReference || after.requestReference || '').trim();
   const refPrefix = refCode ? `[*${refCode}*] ` : '';
@@ -20880,7 +21456,7 @@ exports.notifyWhatsAppServiceRequestLifecycle = onDocumentWritten({
       if (begunPreCash && ['created', 'existing'].includes(begunPreCash.action) && begunPreCash.attempt?.attemptId) {
         preCashAttemptId = String(begunPreCash.attempt.attemptId);
         shouldSendPreCashPrompt = true;
-        const serviceName = String(after.serviceSummary || after.subject || 'your Uncedo service').trim();
+        const serviceName = resolveWhatsAppRequestTitle(after, 'your Uncedo service');
         const helperName = String(after.helperAssignment?.helperName || 'your helper').trim() || 'your helper';
         const refCode = String(after.publicRequestReference || after.requestReference || '').trim();
         const refPrefix = refCode ? `[*${refCode}*] ` : '';
@@ -20934,13 +21510,20 @@ exports.notifyWhatsAppServiceRequestLifecycle = onDocumentWritten({
       const refCode = String(after.publicRequestReference || after.requestReference || '').trim();
       const recoveryPrompt = formatWhatsAppCompletionCardFailureRecovery({
         refPrefix: refCode ? `[*${refCode}*] ` : '',
-        serviceName: String(after.serviceSummary || after.subject || 'your Uncedo service').trim(),
+        serviceName: resolveWhatsAppRequestTitle(after, 'your Uncedo service'),
         wholeTotalDisplay: formatWholeRandDisplay(totalDueAmount),
         failedCardSummary,
         untriedCards,
       });
       effectiveMessageBody = recoveryPrompt.text;
       cardRecoveryInteractive = recoveryPrompt.interactive;
+    }
+
+    const shouldPrefixFromUncedo = recipient.eventRole === 'customer'
+      && isWhatsAppRelayRequestOpen(after)
+      && !(status === 'accepted' && beforeStatus !== 'accepted');
+    if (shouldPrefixFromUncedo) {
+      effectiveMessageBody = prependWhatsAppSenderPrefix('From Uncedo', effectiveMessageBody);
     }
 
     const shouldSendCompletedPaymentPrompt = shouldCheckCompletedUnpaid && !isPreCashCompletion;
@@ -21043,7 +21626,7 @@ exports.notifyWhatsAppServiceRequestLifecycle = onDocumentWritten({
           : await client.sendTemplate({
               to: identity.waId, name: templateName, languageCode,
               components: buildServiceUpdateTemplateComponents({
-                service: String(after.serviceSummary || after.subject || 'Uncedo service').slice(0, 180),
+                service: resolveWhatsAppRequestTitle(after, 'Uncedo service').slice(0, 180),
                 update: String(effectiveMessageBody || eventConfig.description).slice(0, 240),
               }),
             });
@@ -26997,19 +27580,33 @@ exports.sendHelperRequestMessage = onCall({ maxInstances: 2, ...MICRO_CPU_OPTION
           });
           const templateName = String(process.env.WHATSAPP_TEMPLATE_SERVICE_STARTED_NAME || '').trim();
           const languageCode = String(process.env.WHATSAPP_TEMPLATE_SERVICE_STARTED_LANGUAGE || 'en').trim();
-          const inWindow = isWithinCustomerServiceWindow(lastInbound, nowMs);
-          if (!inWindow && (!templateName || !secrets.approvedTemplateNames.includes(templateName))) {
-            deliveryStatus = 'window_closed';
-            await messageRef.set({ deliveryStatus, errorCode: 'customer_service_window_closed', updatedAt: now }, { merge: true });
-          } else {
-            const delivery = inWindow
-              ? await client.sendText({ to: identity.waId, text, lastInboundAtMs: lastInbound })
-              : await client.sendTemplate({
-                  to: identity.waId,
-                  name: templateName,
-                  languageCode,
-                  components: [{ type: 'body', parameters: [{ type: 'text', text: 'Uncedo Helper' }, { type: 'text', text: text.slice(0, 150) }] }],
-                });
+            const inWindow = isWithinCustomerServiceWindow(lastInbound, nowMs);
+            let helperName = String(reqData.helperAssignment?.helperName || '').trim();
+            if (!helperName) {
+              const helperSnap = await db.collection('users').doc(uid).get().catch(() => null);
+              const helperProfile = helperSnap?.data() || {};
+              helperName = String(
+                helperProfile.fullName
+                  || helperProfile.displayName
+                  || `${helperProfile.firstName || ''} ${helperProfile.lastName || ''}`.trim()
+                  || 'Your helper',
+              ).trim();
+            }
+            const outboundText = isWhatsAppRelayRequestOpen(reqData)
+              ? prependWhatsAppSenderPrefix(`From ${helperName}`, text, 4096)
+              : text;
+            if (!inWindow && (!templateName || !secrets.approvedTemplateNames.includes(templateName))) {
+              deliveryStatus = 'window_closed';
+              await messageRef.set({ deliveryStatus, errorCode: 'customer_service_window_closed', updatedAt: now }, { merge: true });
+            } else {
+              const delivery = inWindow
+                ? await client.sendText({ to: identity.waId, text: outboundText, lastInboundAtMs: lastInbound })
+                : await client.sendTemplate({
+                    to: identity.waId,
+                    name: templateName,
+                    languageCode,
+                    components: [{ type: 'body', parameters: [{ type: 'text', text: helperName || 'Uncedo Helper' }, { type: 'text', text: outboundText.slice(0, 150) }] }],
+                  });
             await messageRef.set({ deliveryStatus: 'sent', metaMessageId: delivery.messageId || null, updatedAt: now }, { merge: true });
             await db.runTransaction(async (transaction) => {
               const latestConv = await transaction.get(convRef);

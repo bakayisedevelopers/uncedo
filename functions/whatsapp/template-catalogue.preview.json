@@ -47,7 +47,7 @@
       "components": [
         {
           "type": "BODY",
-          "text": "New Uncedo service offer: {{1}}. Indicative amount: {{2}}. Please respond within about 30 seconds.",
+          "text": "New Uncedo service offer: {{1}}. Indicative amount: {{2}}. Please respond within 120 seconds.",
           "example": {
             "body_text": [
               [

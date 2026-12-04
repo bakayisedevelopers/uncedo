@@ -521,9 +521,13 @@ function buildWhatsAppAdjustmentConfirmationMessage({
   const safeHelperName = String(helperName || request.helperAssignment?.helperName || 'Your helper').trim();
   const refCode = String(request.id || '').slice(-6).toUpperCase();
   const refLabel = refCode ? `#${refCode} ` : '';
-  const serviceName = String(request.topic || request.subject || 'Service').trim();
+  const serviceName = String(
+    request.reelTitle || request.requestPayload?.reelTitle || request.topic || request.subject || 'Service',
+  ).trim();
   const optionTitle = String(proposal.proposedSelection?.selectedOptionTitle || '').trim();
-  const serviceLine = optionTitle ? `${serviceName} — ${optionTitle}` : serviceName;
+  const serviceLine = optionTitle && (proposal.selectionChanged || !serviceName.toLowerCase().includes(optionTitle.toLowerCase()))
+    ? `${serviceName} — ${optionTitle}`
+    : serviceName;
   const previousTotal = formatWholeRandDisplay(proposal.previousLockedTotal || proposal.originalQuotedTotal || 0);
   const agreedTotal = formatWholeRandDisplay(proposal.negotiatedTotal || 0);
 

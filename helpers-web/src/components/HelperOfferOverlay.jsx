@@ -1,16 +1,17 @@
 import { useEffect, useMemo, useState } from 'react';
-import { AlertCircle, Banknote, Clock, CreditCard, X } from 'lucide-react';
+import { AlertCircle, Banknote, Clock, CreditCard, Package, Wrench, X } from 'lucide-react';
 import { useHelperSession } from '../context/HelperSessionContext';
 import { resolveHelperPayoutAmount } from '../services/helperDataService';
 import {
   extractOfferDetails,
   formatRand,
+  resolveOfferDisplayMeta,
   resolveOfferPaymentType,
 } from '../utils/offerNotificationModel';
 
 function getCountdownColor(secondsLeft) {
-  if (secondsLeft <= 10) return '#ef4444';
-  if (secondsLeft <= 20) return '#f59e0b';
+  if (secondsLeft <= 20) return '#ef4444';
+  if (secondsLeft <= 45) return '#f59e0b';
   return '#22c55e';
 }
 
@@ -20,6 +21,8 @@ export function HelperOfferOverlay({ onNavigate }) {
     user,
     profile,
     offers = [],
+    catalog = [],
+    allCatalog = [],
     activeRequest,
     evaluation,
     offerBusyId,
@@ -57,12 +60,12 @@ export function HelperOfferOverlay({ onNavigate }) {
   }, [offerBusyId]);
 
   const offerWindowMs = useMemo(() => {
-    if (!activeOfferExpiresAt) return 30000;
+    if (!activeOfferExpiresAt) return 120000;
     const startedAt = Number(activeOffer?.lastOfferAt || 0);
     if (startedAt > 0 && activeOfferExpiresAt > startedAt) {
       return Math.max(5000, activeOfferExpiresAt - startedAt);
     }
-    return 30000;
+    return 120000;
   }, [activeOffer?.lastOfferAt, activeOfferExpiresAt]);
 
   const secondsLeft = useMemo(() => {
@@ -88,8 +91,9 @@ export function HelperOfferOverlay({ onNavigate }) {
   const isBusyFallback = String(activeOffer.offerType || '').trim().toLowerCase() === 'busy_helper_fallback';
   const canRespond = Boolean(user?.uid && (evaluation?.fullyVerified || serverVerifiedHelper) && (!activeRequest || isBusyFallback));
 
-  const offerTitle =
-    activeOffer.title || activeOffer.subject || activeOffer.serviceSummary || 'Service request';
+  const catalogEntries = Array.isArray(allCatalog) && allCatalog.length > 0 ? allCatalog : catalog;
+  const displayMeta = resolveOfferDisplayMeta(activeOffer, catalogEntries);
+  const offerTitle = displayMeta.offerTitle;
   const customerName = activeOffer.customerName || 'Customer';
   const areaText =
     activeOffer.area
@@ -102,9 +106,12 @@ export function HelperOfferOverlay({ onNavigate }) {
     ?? resolveHelperPayoutAmount(activeOffer);
 
   const paymentType = resolveOfferPaymentType(activeOffer);
-  const offerDetails = extractOfferDetails(activeOffer, offerTitle);
+  const offerDetails = extractOfferDetails(activeOffer, offerTitle, catalogEntries);
   const hasOfferDetails = Boolean(
-    offerDetails.summaryText || offerDetails.answerRows.length > 0 || offerDetails.noteText,
+    offerDetails.summaryText
+    || offerDetails.requiredTools.length > 0
+    || offerDetails.requiredConsumables.length > 0
+    || offerDetails.noteText,
   );
 
   const handleAction = async (action) => {
@@ -182,23 +189,43 @@ export function HelperOfferOverlay({ onNavigate }) {
             </div>
           </div>
 
-          {/* Request Details Under Price */}
+          {/* Reel Description & Required Kit Under Title */}
           {hasOfferDetails && (
-            <div className="rounded-[14px] bg-well/75 px-3.5 py-2.5 space-y-1.5 max-h-36 overflow-y-auto">
+            <div className="bg-transparent space-y-2.5 max-h-48 overflow-y-auto">
               {offerDetails.summaryText && (
                 <p className="text-xs font-medium text-ink-700 leading-relaxed break-words">
                   {offerDetails.summaryText}
                 </p>
               )}
-              {offerDetails.answerRows.length > 0 && (
-                <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-xs">
-                  {offerDetails.answerRows.map((item) => (
-                    <div key={item.key} className="flex items-baseline justify-between sm:justify-start gap-1.5 min-w-0">
-                      <dt className="font-semibold text-ink-500 shrink-0">{item.label}:</dt>
-                      <dd className="font-bold text-ink-900 break-words min-w-0">{item.value}</dd>
+              {(offerDetails.requiredTools.length > 0 || offerDetails.requiredConsumables.length > 0) && (
+                <div className={`grid grid-cols-1 sm:grid-cols-2 gap-2.5 ${offerDetails.summaryText ? 'pt-2 border-t border-border/60' : ''}`}>
+                  {offerDetails.requiredTools.length > 0 && (
+                    <div className="space-y-1">
+                      <div className="inline-flex items-center gap-1 text-[11px] font-extrabold uppercase tracking-wider text-ink-600">
+                        <Wrench className="h-3 w-3 text-tealbrand-700" />
+                        Tools needed
+                      </div>
+                      <ul className="space-y-0.5 text-xs font-semibold text-ink-800 list-disc list-inside">
+                        {offerDetails.requiredTools.map((tool) => (
+                          <li key={tool} className="break-words">{tool}</li>
+                        ))}
+                      </ul>
                     </div>
-                  ))}
-                </dl>
+                  )}
+                  {offerDetails.requiredConsumables.length > 0 && (
+                    <div className="space-y-1">
+                      <div className="inline-flex items-center gap-1 text-[11px] font-extrabold uppercase tracking-wider text-ink-600">
+                        <Package className="h-3 w-3 text-tealbrand-700" />
+                        Consumables
+                      </div>
+                      <ul className="space-y-0.5 text-xs font-semibold text-ink-800 list-disc list-inside">
+                        {offerDetails.requiredConsumables.map((item) => (
+                          <li key={item} className="break-words">{item}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
               )}
               {offerDetails.noteText && (
                 <p className="text-xs text-ink-600 leading-relaxed break-words">

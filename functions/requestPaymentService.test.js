@@ -130,7 +130,7 @@ test('an unreported cash choice can be cancelled before the customer reports pay
   assert.equal((await db.collection('servicePaymentOperations').doc('rq_123456').collection('attempts').doc('attempt-1').get()).data().status, 'cancelled_by_customer');
 });
 
-test('concurrent helper confirmations settle once, reconcile legacy debt, add helper payout, and deduct platform commission atomically', async () => {
+test('concurrent helper confirmations settle once, reconcile legacy debt, and deduct only platform commission atomically', async () => {
   const db = new MemoryDb({
     'serviceRequests/rq_123456': {
       customerId: 'customer-1', status: 'completed', paymentStatus: 'awaiting_cash_confirmation', totalAmount: 100,
@@ -154,18 +154,18 @@ test('concurrent helper confirmations settle once, reconcile legacy debt, add he
   const helperUser = (await db.collection('users').doc('helper-1').get()).data();
   assert.equal(request.paymentStatus, 'paid');
   assert.equal(request.cashPayment.status, 'helper_confirmed');
-  assert.equal(request.cashPayment.commissionStatus, 'settled');
-  assert.equal(request.cashPayment.netWalletDeltaMinor, 7000);
-  assert.equal(request.cashPayment.walletBalanceAfterMinor, 7000);
+  assert.equal(request.cashPayment.commissionStatus, 'negative_balance');
+  assert.equal(request.cashPayment.netWalletDeltaMinor, -1500);
+  assert.equal(request.cashPayment.walletBalanceAfterMinor, -1500);
   assert.equal(legacy.status, 'settled_success');
   assert.equal(legacy.finalOutcomeSource, 'request_payment');
   assert.equal(legacy.walletDebtOutstanding, false);
   assert.equal(payment.status, 'paid');
   assert.equal(customer.wallet.balance, 0);
-  assert.equal(helperWallet.balanceMinor, 7000);
-  assert.equal(helperWallet.balance, 70);
-  assert.equal(helperUser.wallet.balanceMinor, 7000);
-  assert.equal(helperUser.wallet.balance, 70);
+  assert.equal(helperWallet.balanceMinor, -1500);
+  assert.equal(helperWallet.balance, -15);
+  assert.equal(helperUser.wallet.balanceMinor, -1500);
+  assert.equal(helperUser.wallet.balance, -15);
   const reversals = [...db.records.entries()].filter(([path, value]) => path.startsWith('financialLedger/') && value.entryType === 'service_charge_debt_reversal');
   const paymentEntries = [...db.records.entries()].filter(([path, value]) => path.startsWith('financialLedger/') && value.entryType === 'direct_cash_payment');
   const policyReviews = [...db.records.entries()].filter(([path]) => path.startsWith('financialPolicyReviews/'));
@@ -174,7 +174,7 @@ test('concurrent helper confirmations settle once, reconcile legacy debt, add he
   assert.equal(policyReviews.length, 0);
 });
 
-test('cash settlement adds helper payout and deducts commission once on single wallet balance', async () => {
+test('cash settlement deducts only commission once on single wallet balance', async () => {
   const db = new MemoryDb({
     'serviceRequests/rq_123456': {
       customerId: 'customer-1', status: 'completed', paymentStatus: 'awaiting_cash_confirmation', totalAmount: 100,
@@ -182,8 +182,8 @@ test('cash settlement adds helper payout and deducts commission once on single w
     },
     'servicePaymentOperations/rq_123456': { status: 'awaiting_cash_confirmation', activeAttemptId: 'attempt-1' },
     'servicePaymentOperations/rq_123456/attempts/attempt-1': { method: 'cash', status: 'awaiting_cash_confirmation', amount: 100, customerId: 'customer-1' },
-    'helperWallets/helper-1': { helperId: 'helper-1', balanceMinor: 1000, balance: 10, schemaVersion: 2, currency: 'ZAR' },
-    'users/helper-1': { uid: 'helper-1', wallet: { balance: 10, balanceMinor: 1000, currency: 'ZAR' } },
+    'helperWallets/helper-1': { helperId: 'helper-1', balanceMinor: 2000, balance: 20, schemaVersion: 2, currency: 'ZAR' },
+    'users/helper-1': { uid: 'helper-1', wallet: { balance: 20, balanceMinor: 2000, currency: 'ZAR' } },
   });
   const settle = () => settleRequestPayment({
     db, admin, requestId: 'rq_123456', attemptId: 'attempt-1', outcome: 'success', helperId: 'helper-1',
@@ -193,28 +193,27 @@ test('cash settlement adds helper payout and deducts commission once on single w
   assert.equal(results.filter((result) => result.action === 'already-paid').length, 4);
   const wallet = (await db.collection('helperWallets').doc('helper-1').get()).data();
   const helperUser = (await db.collection('users').doc('helper-1').get()).data();
-  assert.equal(wallet.balanceMinor, 8000);
-  assert.equal(wallet.balance, 80);
-  assert.equal(helperUser.wallet.balanceMinor, 8000);
-  assert.equal(helperUser.wallet.balance, 80);
+  assert.equal(wallet.balanceMinor, 500);
+  assert.equal(wallet.balance, 5);
+  assert.equal(helperUser.wallet.balanceMinor, 500);
+  assert.equal(helperUser.wallet.balance, 5);
   const obligationPaths = [...db.records.keys()].filter((path) => path.startsWith('helperWallets/helper-1/commissionObligations/'));
   const earningEntries = [...db.records.entries()].filter(([path, entry]) => path.startsWith('helperWallets/helper-1/transactions/') && entry.entryType === 'job_earning_credit');
   const commissionEntries = [...db.records.entries()].filter(([path, entry]) => path.startsWith('helperWallets/helper-1/transactions/') && entry.entryType === 'cash_commission_assessed');
   assert.equal(obligationPaths.length, 0);
-  assert.equal(earningEntries.length, 1);
-  assert.equal(earningEntries[0][1].deltaMinor, 8500);
+  assert.equal(earningEntries.length, 0);
   assert.equal(commissionEntries.length, 1);
   assert.equal(commissionEntries[0][1].deltaMinor, -1500);
   const request = (await db.collection('serviceRequests').doc('rq_123456').get()).data();
   assert.equal(request.cashPayment.commissionStatus, 'settled');
   assert.equal(request.cashPayment.commissionMinor, 1500);
   assert.equal(request.cashPayment.helperAmountMinor, 8500);
-  assert.equal(request.cashPayment.netWalletDeltaMinor, 7000);
-  assert.equal(request.cashPayment.walletBalanceAfterMinor, 8000);
+  assert.equal(request.cashPayment.netWalletDeltaMinor, -1500);
+  assert.equal(request.cashPayment.walletBalanceAfterMinor, 500);
   assert.equal([...db.records.values()].filter((entry) => entry.type === 'direct_cash_platform_commission').length, 0);
 });
 
-test('cash settlement marks negative_balance if wallet balance stays below zero after payout credit and commission deduction', async () => {
+test('cash settlement marks negative_balance if wallet balance drops below zero after commission deduction', async () => {
   const db = new MemoryDb({
     'serviceRequests/rq_123456': {
       customerId: 'customer-1', status: 'completed', totalAmount: 100,
@@ -222,8 +221,8 @@ test('cash settlement marks negative_balance if wallet balance stays below zero 
     },
     'servicePaymentOperations/rq_123456': { status: 'awaiting_cash_confirmation', activeAttemptId: 'attempt-1' },
     'servicePaymentOperations/rq_123456/attempts/attempt-1': { method: 'cash', status: 'awaiting_cash_confirmation', amount: 100, customerId: 'customer-1' },
-    'helperWallets/helper-1': { helperId: 'helper-1', balanceMinor: -8000, balance: -80, schemaVersion: 2, currency: 'ZAR' },
-    'users/helper-1': { uid: 'helper-1', wallet: { balance: -80, balanceMinor: -8000, currency: 'ZAR' } },
+    'helperWallets/helper-1': { helperId: 'helper-1', balanceMinor: 1000, balance: 10, schemaVersion: 2, currency: 'ZAR' },
+    'users/helper-1': { uid: 'helper-1', wallet: { balance: 10, balanceMinor: 1000, currency: 'ZAR' } },
   });
   const result = await settleRequestPayment({
     db, admin, requestId: 'rq_123456', attemptId: 'attempt-1', outcome: 'success', helperId: 'helper-1',
@@ -232,11 +231,11 @@ test('cash settlement marks negative_balance if wallet balance stays below zero 
   const wallet = (await db.collection('helperWallets').doc('helper-1').get()).data();
   const helperUser = (await db.collection('users').doc('helper-1').get()).data();
   const request = (await db.collection('serviceRequests').doc('rq_123456').get()).data();
-  assert.equal(wallet.balanceMinor, -1000);
-  assert.equal(wallet.balance, -10);
-  assert.equal(helperUser.wallet.balanceMinor, -1000);
+  assert.equal(wallet.balanceMinor, -500);
+  assert.equal(wallet.balance, -5);
+  assert.equal(helperUser.wallet.balanceMinor, -500);
   assert.equal(request.cashPayment.commissionStatus, 'negative_balance');
-  assert.equal([...db.records.values()].filter((entry) => entry.entryType === 'job_earning_credit').length, 1);
+  assert.equal([...db.records.values()].filter((entry) => entry.entryType === 'job_earning_credit').length, 0);
   assert.equal([...db.records.values()].filter((entry) => entry.entryType === 'cash_commission_assessed').length, 1);
   assert.equal([...db.records.keys()].filter((path) => path.includes('/commissionObligations/')).length, 0);
 });
@@ -611,10 +610,10 @@ test('paid driving cancellation credits travelledKm * 4 helperAmount atomically 
   assert.equal(helperUser.wallet.balance, 24);
 });
 
-test('cash settlement with reward-point discount adds helper payout and deducts platform commission', async () => {
+test('cash settlement with reward-point discount deducts only platform commission from wallet', async () => {
   // Total = R200 (helper share R158.75, platform share R41.25).
   // Customer applies R20 service credit and pays R180 cash to helper.
-  // Net helper delta adds +158.75 helper payout and subtracts -41.25 platform commission = +117.50 (+11750 minor).
+  // Net helper wallet delta deducts only -41.25 platform commission (-4125 minor): 5000 - 4125 = +875 (+R8.75).
   const db = new MemoryDb({
     'serviceRequests/rq_cash_discount': {
       customerId: 'customer-1',
@@ -646,9 +645,9 @@ test('cash settlement with reward-point discount adds helper payout and deducts 
   assert.equal(result.action, 'settled');
   const wallet = (await db.collection('helperWallets').doc('helper-1').get()).data();
   const request = (await db.collection('serviceRequests').doc('rq_cash_discount').get()).data();
-  assert.equal(wallet.balanceMinor, 16750);
-  assert.equal(wallet.balance, 167.5);
-  assert.equal(request.cashPayment.netWalletDeltaMinor, 11750);
+  assert.equal(wallet.balanceMinor, 875);
+  assert.equal(wallet.balance, 8.75);
+  assert.equal(request.cashPayment.netWalletDeltaMinor, -4125);
 });
 
 test('wallet_debt_recorded cancellation immediately credits helper wallet and never double-credits on later card repayment', async () => {
@@ -726,7 +725,7 @@ test('wallet_debt_recorded cancellation immediately credits helper wallet and ne
   assert.equal(helperWallet.balance, 24);
 });
 
-test('failed explicit card completion credits helper wallet immediately and deducts only platform fee if customer switches to cash', async () => {
+test('failed explicit card completion credits helper wallet immediately and reverses that credit minus platform fee if customer switches to cash', async () => {
   const reqId = 'rq_card_fail_then_cash';
   const db = new MemoryDb({
     [`serviceRequests/${reqId}`]: {
@@ -782,9 +781,9 @@ test('failed explicit card completion credits helper wallet immediately and dedu
   assert.equal(cashSettled.action, 'settled');
   assert.equal(cashSettled.debtReversed, true);
   assert.equal((await db.collection('users').doc('customer-9').get()).data().wallet.balance, 0);
-  // Cumulative helper wallet balance = +7500 - 2500 = +5000 (R50) without double-crediting the R75 payout
-  assert.equal((await db.collection('helperWallets').doc('helper-9').get()).data().balanceMinor, 5000);
-  assert.equal((await db.collection('helperWallets').doc('helper-9').get()).data().balance, 50);
+  // Reverses prior +7500 card-fail credit and deducts -2500 commission -> net wallet balance = -2500 (-R25)
+  assert.equal((await db.collection('helperWallets').doc('helper-9').get()).data().balanceMinor, -2500);
+  assert.equal((await db.collection('helperWallets').doc('helper-9').get()).data().balance, -25);
 });
 
 test('checkout settlement with Paystack Split settles bank direct (0 wallet delta) or offsets negative wallet debt', async () => {

@@ -96,12 +96,12 @@ test('emptyHelperWallet and resolveSignedBalanceMinor model a single signed bala
   assert.equal(negativeClient.outstandingCommissionMinor, 1500);
 });
 
-test('single wallet balance adds helper payout and deducts platform commission on cash jobs and stacks with non-cash earnings', async () => {
+test('cash jobs deduct only platform commission without crediting helper payout and stack with non-cash earnings', async () => {
   const db = new MemoryDb({
     'users/helper-1': { uid: 'helper-1', role: 'helper' },
   });
 
-  // 1. Helper confirms R100 cash (R85 helper share, R15 platform commission) -> +8500 - 1500 = +7000 minor (R70)
+  // 1. Helper confirms R100 cash (R85 helper share kept directly, R15 platform commission) -> -1500 minor (-R15)
   const cashResult = await db.runTransaction((transaction) => applyHelperPayoutInTransaction({
     transaction,
     db,
@@ -114,26 +114,26 @@ test('single wallet balance adds helper payout and deducts platform commission o
     now: 2_000,
   }));
   assert.equal(cashResult.applied, true);
-  assert.equal(cashResult.payoutCreditDeltaMinor, 8500);
+  assert.equal(cashResult.payoutCreditDeltaMinor, 0);
+  assert.equal(cashResult.reversalMinor, 0);
   assert.equal(cashResult.commissionMinor, 1500);
-  assert.equal(cashResult.deltaMinor, 7000);
-  assert.equal(cashResult.balanceAfterMinor, 7000);
+  assert.equal(cashResult.deltaMinor, -1500);
+  assert.equal(cashResult.balanceAfterMinor, -1500);
 
   let walletDoc = (await db.collection('helperWallets').doc('helper-1').get()).data();
   let userDoc = (await db.collection('users').doc('helper-1').get()).data();
-  assert.equal(walletDoc.balanceMinor, 7000);
-  assert.equal(walletDoc.balance, 70);
-  assert.equal(userDoc.wallet.balanceMinor, 7000);
-  assert.equal(userDoc.wallet.balance, 70);
+  assert.equal(walletDoc.balanceMinor, -1500);
+  assert.equal(walletDoc.balance, -15);
+  assert.equal(userDoc.wallet.balanceMinor, -1500);
+  assert.equal(userDoc.wallet.balance, -15);
 
   const earningEntry = (await db.collection('helperWallets').doc('helper-1').collection('transactions').doc(walletEarningLedgerId('req-cash-1')).get()).data();
   const commissionEntry = (await db.collection('helperWallets').doc('helper-1').collection('transactions').doc(walletLedgerId('cash:req-cash-1', 'cash_commission')).get()).data();
-  assert.equal(earningEntry.entryType, 'job_earning_credit');
-  assert.equal(earningEntry.deltaMinor, 8500);
+  assert.equal(earningEntry, undefined);
   assert.equal(commissionEntry.entryType, 'cash_commission_assessed');
   assert.equal(commissionEntry.deltaMinor, -1500);
 
-  // 2. Helper completes an R100 card job (R85 helper payout) -> 7000 + 8500 = 15500 (R155)
+  // 2. Helper completes an R100 card job (R85 helper payout) -> -1500 + 8500 = +7000 (R70)
   const creditResult = await creditHelperWalletEarning({
     db,
     helperId: 'helper-1',
@@ -161,13 +161,13 @@ test('single wallet balance adds helper payout and deducts platform commission o
 
   walletDoc = (await db.collection('helperWallets').doc('helper-1').get()).data();
   userDoc = (await db.collection('users').doc('helper-1').get()).data();
-  assert.equal(walletDoc.balanceMinor, 15500);
-  assert.equal(walletDoc.balance, 155);
-  assert.equal(userDoc.wallet.balanceMinor, 15500);
-  assert.equal(userDoc.wallet.balance, 155);
+  assert.equal(walletDoc.balanceMinor, 7000);
+  assert.equal(walletDoc.balance, 70);
+  assert.equal(userDoc.wallet.balanceMinor, 7000);
+  assert.equal(userDoc.wallet.balance, 70);
 });
 
-test('cash settlement after prior wallet_debt_recorded earning credit does not double-credit payout and deducts only platform commission', async () => {
+test('cash settlement after prior wallet_debt_recorded earning credit reverses prior card credit and deducts platform commission', async () => {
   const db = new MemoryDb({
     'users/helper-1': { uid: 'helper-1', role: 'helper' },
   });
@@ -187,7 +187,7 @@ test('cash settlement after prior wallet_debt_recorded earning credit does not d
   }));
   assert.equal(credit.balanceAfterMinor, 8500);
 
-  // Customer switches to cash and hands helper R100 -> payout already credited, so only deducts -R15 commission -> net +R70 (7000)
+  // Customer switches to cash and hands helper R100 -> reverse +R85 credit and deduct -R15 commission -> net -R15 (-1500 minor)
   const cash = await db.runTransaction((transaction) => applyHelperPayoutInTransaction({
     transaction,
     db,
@@ -203,9 +203,30 @@ test('cash settlement after prior wallet_debt_recorded earning credit does not d
   }));
   assert.equal(cash.applied, true);
   assert.equal(cash.payoutCreditDeltaMinor, 0);
+  assert.equal(cash.reversalMinor, 8500);
   assert.equal(cash.commissionMinor, 1500);
-  assert.equal(cash.deltaMinor, -1500);
-  assert.equal(cash.balanceAfterMinor, 7000);
+  assert.equal(cash.deltaMinor, -10000);
+  assert.equal(cash.balanceAfterMinor, -1500);
+
+  const reversalEntry = (await db.collection('helperWallets').doc('helper-1').collection('transactions').doc(walletLedgerId('cash_reversal:req-debt-then-cash', 'cash_payout_credit_reversal')).get()).data();
+  assert.equal(reversalEntry.entryType, 'cash_payout_credit_reversal');
+  assert.equal(reversalEntry.deltaMinor, -8500);
+
+  // Idempotent replay does not reverse or deduct again
+  const replay = await db.runTransaction((transaction) => applyHelperPayoutInTransaction({
+    transaction,
+    db,
+    helperId: 'helper-1',
+    requestId: 'req-debt-then-cash',
+    helperAmountMinor: 8500,
+    platformAmountMinor: 1500,
+    customerChargeAmountMinor: 10000,
+    cashCollectedMinor: 10000,
+    isCash: true,
+    closureType: 'completed',
+    now: 3_000,
+  }));
+  assert.equal(replay.duplicate, true);
 });
 
 test('computeLegacyCompletedJobResolution resolves eligible legacy jobs once and excludes paid, cash, pending explicit, and wallet-credited requests', () => {

@@ -9,7 +9,9 @@ function buildWaitingGraceStartedWhatsAppText({
   freeGraceMinutes = DEFAULT_WAITING_FREE_GRACE_MINUTES,
   ratePerMinute = DEFAULT_WAITING_RATE_PER_MINUTE,
 } = {}) {
-  const serviceName = String(request.serviceSummary || request.subject || 'your Uncedo service').trim();
+  const serviceName = String(
+    request.reelTitle || request.requestPayload?.reelTitle || request.serviceSummary || request.subject || 'your Uncedo service',
+  ).trim();
   const helperName = String(request.helperAssignment?.helperName || 'Your helper').trim();
   const refCode = String(request.publicRequestReference || request.requestReference || '').trim();
   const refPrefix = refCode ? `[*${refCode}*] ` : '';
@@ -87,7 +89,9 @@ async function executeWaitingGraceNotice({
   }
 
   const customerId = String(request.customerId || '').trim();
-  const serviceName = String(request.serviceSummary || request.subject || 'your Uncedo service').trim();
+  const serviceName = String(
+    request.reelTitle || request.requestPayload?.reelTitle || request.serviceSummary || request.subject || 'your Uncedo service',
+  ).trim();
   const messageBody = buildWaitingGraceStartedWhatsAppText({
     request,
     requestId: safeRequestId,
@@ -166,6 +170,12 @@ async function executeWaitingGraceNotice({
           if (!inServiceWindow && !templateAvailable) {
             whatsappSkippedReason = 'no-approved-template-outside-window';
           } else {
+            const rawFormattedText = typeof formatWhatsAppText === 'function'
+              ? formatWhatsAppText(messageBody)
+              : messageBody;
+            const formattedText = /^from\s+uncedo\b/i.test(String(rawFormattedText || '').trim())
+              ? rawFormattedText
+              : `From Uncedo\n${rawFormattedText}`;
             const eventId = stableEventId(`waiting_grace:${safeRequestId}:${arrivedAtMs}:${identityId}`);
             const outboundRef = db.collection('whatsappMessages').doc(eventId);
             const sendMode = inServiceWindow ? 'text' : 'template';
@@ -188,7 +198,7 @@ async function executeWaitingGraceNotice({
                 direction: 'outbound',
                 type: sendMode,
                 status: 'sending',
-                ...(sendMode === 'template' ? { templateName } : { text: messageBody }),
+                ...(sendMode === 'template' ? { templateName } : { text: formattedText }),
                 updatedAtMs: now,
                 createdAtMs: outboundSnap.exists ? (outboundSnap.data()?.createdAtMs || now) : now,
                 createdAt: outboundSnap.exists ? (outboundSnap.data()?.createdAt || admin.firestore.FieldValue.serverTimestamp()) : admin.firestore.FieldValue.serverTimestamp(),
@@ -198,9 +208,6 @@ async function executeWaitingGraceNotice({
 
             if (claimed) {
               const client = createMetaWhatsAppClient(secrets);
-              const formattedText = typeof formatWhatsAppText === 'function'
-                ? formatWhatsAppText(messageBody)
-                : messageBody;
               try {
                 const delivery = sendMode === 'text'
                   ? await client.sendText({ to: identity.waId, text: formattedText, lastInboundAtMs, now })

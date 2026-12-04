@@ -358,3 +358,39 @@ test('document header template uploads sample PDF via Meta Resumable Upload API 
   assert.equal(payload.components[0].format, 'DOCUMENT');
   assert.deepEqual(payload.components[0].example, { header_handle: ['4::sample-pdf-handle'] });
 });
+
+test('explicit updateExistingTemplates updates existing approved template components by template ID', async () => {
+  const catalogue = buildUncedoTemplateCatalogue();
+  const requests = [];
+  const manager = createMetaTemplateManager({
+    ...credentials,
+    fetchImpl: async (url, options) => {
+      requests.push({ url: String(url), method: options.method, body: options.body });
+      return { ok: true, status: 200, json: async () => ({ success: true }) };
+    },
+  });
+  const parsed = parseArguments(['--update', '--approve-template', 'uncedo_helper_offer', '--confirm-waba', '123456789012345']);
+  assert.equal(parsed.mode, 'update');
+  assert.deepEqual(parsed.approvedNames, ['uncedo_helper_offer']);
+
+  const results = await manager.updateExistingTemplates({
+    catalogue,
+    approvedTemplateNames: ['uncedo_helper_offer'],
+    existingTemplates: [{
+      id: '1596311961549068',
+      name: 'uncedo_helper_offer',
+      language: 'en_US',
+      category: 'MARKETING',
+      status: 'APPROVED',
+      components: catalogue[1].components,
+    }],
+  });
+  assert.equal(results.length, 1);
+  assert.equal(results[0].outcome, 'updated');
+  assert.equal(results[0].id, '1596311961549068');
+  assert.equal(requests.length, 1);
+  assert.match(requests[0].url, /\/v99\.0\/1596311961549068$/);
+  const body = JSON.parse(requests[0].body);
+  assert.match(body.components[0].text, /120 seconds/);
+});
+
