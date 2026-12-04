@@ -5,6 +5,8 @@ const assert = require('node:assert/strict');
 const {
   getHelperPayoutVerificationStatus,
   hasVerifiedHelperPayout,
+  getApprovedActiveHelperServiceOfferings,
+  getPendingActiveHelperServiceOfferings,
   buildHelperDispatchServiceIds,
   buildRequestedOptionQueryKeys,
   helperServiceOfferingMatchesRequest,
@@ -265,4 +267,74 @@ test('unpublished catalog services are excluded from dispatch even when helper o
   assert.deepEqual(dispatch.serviceIds, ['barber']);
   assert.deepEqual(dispatch.approvedOptionKeys, ['barber::fade']);
 });
+
+test('per-option active toggle filters out disabled offerings for both verified and verification dispatch', () => {
+  const catalogIndex = {
+    activeEntries: [
+      {
+        id: 'hairstyles',
+        categoryId: 'grooming',
+        label: 'Hairstyles',
+        active: true,
+        approved: true,
+        optionApplicationMode: 'per_option',
+        options: [
+          { id: 'knotless_braids', title: 'Knotless Braids' },
+          { id: 'cornrows', title: 'Cornrows' },
+        ],
+      },
+    ],
+    activeCatalogIds: new Set(['hairstyles']),
+    byId: new Map([
+      ['hairstyles', {
+        id: 'hairstyles',
+        categoryId: 'grooming',
+        label: 'Hairstyles',
+        active: true,
+        approved: true,
+        optionApplicationMode: 'per_option',
+        options: [
+          { id: 'knotless_braids', title: 'Knotless Braids' },
+          { id: 'cornrows', title: 'Cornrows' },
+        ],
+      }],
+    ]),
+  };
+
+  const offerings = [
+    {
+      serviceId: 'hairstyles',
+      categoryId: 'grooming',
+      optionId: 'knotless_braids',
+      status: 'approved',
+      approved: true,
+      verified: true,
+      active: false, // Helper turned this option Off
+    },
+    {
+      serviceId: 'hairstyles',
+      categoryId: 'grooming',
+      optionId: 'cornrows',
+      status: 'pending',
+      approved: false,
+      verified: false,
+      active: true, // Eligible for unverified verification jobs
+    },
+  ];
+
+  assert.equal(getApprovedActiveHelperServiceOfferings(offerings).length, 0);
+  assert.equal(getPendingActiveHelperServiceOfferings(offerings).length, 1);
+
+  const dispatch = buildHelperDispatchServiceIds(offerings, catalogIndex);
+  assert.deepEqual(dispatch.approvedOptionKeys, []);
+  assert.deepEqual(dispatch.pendingOptionKeys, ['hairstyles::cornrows']);
+  assert.deepEqual(dispatch.pendingServiceIds, ['hairstyles']);
+
+  // Turning the pending offering off removes it from pendingOptionKeys as well
+  const disabledPending = [{ ...offerings[1], active: false }];
+  const disabledDispatch = buildHelperDispatchServiceIds(disabledPending, catalogIndex);
+  assert.deepEqual(disabledDispatch.pendingOptionKeys, []);
+  assert.deepEqual(disabledDispatch.pendingServiceIds, []);
+});
+
 

@@ -235,6 +235,84 @@
       ]
     },
     {
+      "collectionGroup": "helperDispatchIndex",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "activeRole",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "online",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "pendingVerificationAvailable",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "h3Cell",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "pendingOptionKeys",
+          "arrayConfig": "CONTAINS"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "helperDispatchIndex",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "activeRole",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "online",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "pendingVerificationAvailable",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "h3Cell",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "pendingExpandedServiceIds",
+          "arrayConfig": "CONTAINS"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "helperDispatchIndex",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "activeRole",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "online",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "pendingVerificationAvailable",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "h3Cell",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "pendingCategoryIds",
+          "arrayConfig": "CONTAINS"
+        }
+      ]
+    },
+    {
       "collectionGroup": "helperServices",
       "queryScope": "COLLECTION",
       "fields": [

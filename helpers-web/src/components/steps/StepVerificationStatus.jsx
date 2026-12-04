@@ -16,6 +16,7 @@ export function StepVerificationStatus({
     accountVerified,
     fullyVerified,
     allHelperStepsSubmitted,
+    verificationDispatchReady,
   } = evaluation;
 
   const missingWhatsappLinkOnly = Boolean(
@@ -140,12 +141,16 @@ export function StepVerificationStatus({
               <h3 className="font-display text-base font-bold text-ink-900">
                 {missingWhatsappLinkOnly
                   ? 'Almost done — link your WhatsApp chat'
-                  : 'All required items submitted — under admin review'}
+                  : verificationDispatchReady
+                    ? 'Submitted & eligible for free (R0) verification jobs'
+                    : 'All required items submitted — under admin review'}
               </h3>
               <p className="text-sm text-ink-700 leading-relaxed">
                 {missingWhatsappLinkOnly
                   ? 'All documents and approvals are complete. Send a quick message from your registered phone number in WhatsApp to finish linking your chat.'
-                  : 'Thank you for completing your helper profile. Our team reviews service photos, police clearance, and activates eligible accounts within 1–2 business days. You will be notified on WhatsApp as soon as you can go online.'}
+                  : verificationDispatchReady
+                    ? 'Your profile, clearance, and bank details are verified. While our team reviews your service photos, you can already Go Online for free (R0) verification jobs — a 4 or 5-star customer rating with photos automatically approves your service.'
+                    : 'Thank you for completing your helper profile. Our team reviews service photos, police clearance, and activates eligible accounts within 1–2 business days. You will be notified on WhatsApp as soon as you can go online.'}
               </p>
             </div>
           </div>

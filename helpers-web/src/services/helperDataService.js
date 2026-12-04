@@ -507,7 +507,7 @@ export function subscribeToHelperOfferings(helperId, onData, onError) {
           optionTitle: String(data.optionTitle || data.optionLabel || '').trim(),
           serviceName: String(data.serviceName || data.name || data.serviceId || '').trim(),
           status: String(data.status || 'pending').trim().toLowerCase(),
-          active: data.active === true,
+          active: data.active !== false,
           approved: data.approved === true,
           verified: data.verified === true,
           catalogPublished: data.catalogPublished !== undefined ? data.catalogPublished === true : null,
@@ -532,6 +532,7 @@ export async function saveHelperServiceOffering({
   optionTitle = '',
   photos = [],
   catalogPublished,
+  active = true,
 }) {
   const { db, firestoreModule } = getFirebaseClients();
   const normOpt = normalizeId(optionId);
@@ -561,7 +562,7 @@ export async function saveHelperServiceOffering({
       applicationMode: normOpt ? 'option' : 'service',
       serviceName: String(serviceName || serviceId).trim(),
       status: 'pending',
-      active: false,
+      active: active !== false,
       approved: false,
       verified: false,
       ...(typeof catalogPublished === 'boolean'
@@ -581,6 +582,29 @@ export async function saveHelperServiceOffering({
   );
 
   return offeringId;
+}
+
+export async function updateHelperServiceOfferingActive({
+  helperId = '',
+  serviceId = '',
+  optionId = '',
+  offeringId = '',
+  active,
+}) {
+  const { db, firestoreModule } = getFirebaseClients();
+  const resolvedOfferingId = String(
+    offeringId || buildHelperServiceOfferingId(helperId, serviceId, optionId),
+  ).trim();
+  if (!resolvedOfferingId) {
+    throw new Error('Service offering ID is required.');
+  }
+  await firestoreModule.updateDoc(
+    firestoreModule.doc(db, 'helperServices', resolvedOfferingId),
+    {
+      active: Boolean(active),
+      updatedAt: firestoreModule.serverTimestamp(),
+    },
+  );
 }
 
 export async function removeHelperServiceOffering(offeringId) {
@@ -1168,7 +1192,19 @@ export function normalizeTimestampMs(value) {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
+export function isVerificationServiceRequest(request = {}) {
+  const preSelectedType = String(
+    request?.preSelectedPaymentType
+      || request?.requestPayload?.preSelectedPaymentType
+      || '',
+  ).trim().toLowerCase();
+  return request?.isVerificationJob === true || preSelectedType === 'verification_free';
+}
+
 export function resolveHelperPayoutAmount(request = {}) {
+  if (isVerificationServiceRequest(request)) {
+    return 0;
+  }
   const stored = request?.helperPayoutBreakdown?.helperAmount;
   if (stored !== null && stored !== undefined && stored !== '') {
     const parsedStored = Number(stored);
@@ -1211,6 +1247,9 @@ export function resolveHelperPayoutAmount(request = {}) {
 }
 
 export function resolveRequestCustomerTotal(request = {}) {
+  if (isVerificationServiceRequest(request)) {
+    return 0;
+  }
   const snapshot = request?.pricingSnapshot || request?.requestPayload?.pricingSnapshot || {};
   return Number(
     request?.totalAmount
@@ -1229,11 +1268,13 @@ export function mapServiceRequestToOffer(request) {
   const scheduledForText = String(request?.requestPayload?.scheduledForText || '').trim();
   const payoutEstimate = resolveHelperPayoutAmount(request);
   const customerTotal = resolveRequestCustomerTotal(request);
+  const isVerificationJob = isVerificationServiceRequest(request);
 
   return {
     ...request,
     id: request.id,
     requestId: request.id,
+    isVerificationJob,
     reelTitle: String(request.reelTitle || request.requestPayload?.reelTitle || '').trim(),
     reelDescription: String(request.reelDescription || request.requestPayload?.reelDescription || '').trim(),
     requiredTools: Array.isArray(request.requiredTools)

@@ -108,14 +108,17 @@ function shouldDeferCompletionPayment(request = {}, existingOperation = null) {
     return existingOperation.deferredPaymentSelection === true
       || existingOperation.settlementData?.deferredPaymentSelection === true;
   }
-  if (String(request.paymentFlowVersion || '') !== 'explicit_v1') {
-    return false;
-  }
   const preSelectedType = String(
     request.preSelectedPaymentType
     || request.requestPayload?.preSelectedPaymentType
     || '',
   ).trim().toLowerCase();
+  if (request.isVerificationJob === true || preSelectedType === 'verification_free') {
+    return false;
+  }
+  if (String(request.paymentFlowVersion || '') !== 'explicit_v1') {
+    return false;
+  }
   if (preSelectedType === 'card') {
     return false;
   }

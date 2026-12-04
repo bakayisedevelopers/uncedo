@@ -898,6 +898,14 @@ export default function HelperDetailsPage() {
                             </div>
 
                             <div className="flex items-center gap-3 shrink-0 text-xs whitespace-nowrap">
+                              {row.approvalSource === 'verification_job' ? (
+                                <>
+                                  <span className="rounded-md border border-teal-400/30 bg-teal-500/10 px-2 py-0.5 text-[11px] font-medium text-teal-200">
+                                    Verified via job
+                                  </span>
+                                  <span aria-hidden="true" className="text-slate-600">·</span>
+                                </>
+                              ) : null}
                               <span className={`font-medium ${offeringStatusClass(row.offeringStatus)}`}>
                                 {offeringStatusLabel(row.offeringStatus)}
                               </span>

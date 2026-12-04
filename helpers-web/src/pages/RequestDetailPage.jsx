@@ -194,7 +194,11 @@ export function RequestDetailPage({ requestId, onNavigate }) {
         if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
       });
       setProofFiles([]);
-      setActionNotice('Job completed! The customer has been notified on WhatsApp to pay with Cash or Card.');
+      setActionNotice(
+        isVerificationJob
+          ? 'Verification job completed! The customer has been asked on WhatsApp to rate your work and upload verification photos.'
+          : 'Job completed! The customer has been notified on WhatsApp to pay with Cash or Card.',
+      );
     } catch (err) {
       setActionError(err?.message || 'Unable to complete service job right now.');
     } finally {
@@ -366,9 +370,11 @@ export function RequestDetailPage({ requestId, onNavigate }) {
       ? `https://www.google.com/maps/search/?api=1&query=${lat},${lon}`
       : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(address)}`;
 
-  const totalAmount = resolveRequestCustomerTotal(request);
-  const helperPayoutAmount = resolveHelperPayoutAmount(request);
-  const waitingCost = Number(request.waitingCost ?? request.pricingSnapshot?.waitingCost ?? 0);
+  const isVerificationJob = request?.isVerificationJob === true
+    || String(request?.preSelectedPaymentType || request?.requestPayload?.preSelectedPaymentType || '').toLowerCase() === 'verification_free';
+  const totalAmount = isVerificationJob ? 0 : resolveRequestCustomerTotal(request);
+  const helperPayoutAmount = isVerificationJob ? 0 : resolveHelperPayoutAmount(request);
+  const waitingCost = isVerificationJob ? 0 : Number(request.waitingCost ?? request.pricingSnapshot?.waitingCost ?? 0);
   const paymentStatus = String(
     paymentOperation?.status || request.paymentStatus || 'unpaid',
   ).toLowerCase();
@@ -514,19 +520,35 @@ export function RequestDetailPage({ requestId, onNavigate }) {
                 </p>
               </div>
               <div className="pt-4 border-t border-border space-y-1.5 text-sm">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-ink-500">Your Helper Payout</span>
-                  <span className="tabular-nums-mono font-bold text-lg text-tealbrand-700 shrink-0">
-                    R{helperPayoutAmount.toFixed(2)}
-                  </span>
-                </div>
-                {totalAmount > 0 && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <span className="text-ink-400">Customer Confirmed Total</span>
-                    <span className="tabular-nums-mono font-semibold text-ink-600 shrink-0">
-                      R{Math.round(totalAmount)}
-                    </span>
+                {isVerificationJob ? (
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-tealbrand-800">Verification Job</span>
+                      <span className="tabular-nums-mono font-bold text-base text-tealbrand-700 shrink-0">
+                        R0 (Unpaid verification)
+                      </span>
+                    </div>
+                    <p className="text-xs text-ink-600 leading-relaxed">
+                      Completing this free job allows the customer to verify you for this service option via their rating and work photos.
+                    </p>
                   </div>
+                ) : (
+                  <>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-ink-500">Your Helper Payout</span>
+                      <span className="tabular-nums-mono font-bold text-lg text-tealbrand-700 shrink-0">
+                        R{helperPayoutAmount.toFixed(2)}
+                      </span>
+                    </div>
+                    {totalAmount > 0 && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="text-ink-400">Customer Confirmed Total</span>
+                        <span className="tabular-nums-mono font-semibold text-ink-600 shrink-0">
+                          R{Math.round(totalAmount)}
+                        </span>
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
             </div>
@@ -766,7 +788,11 @@ export function RequestDetailPage({ requestId, onNavigate }) {
                         disabled={actionBusy || isAwaitingAdjustmentConfirmation}
                         className="w-full py-3 px-4 bg-tealbrand-700 hover:bg-tealbrand-800 text-white font-semibold rounded-lg text-xs min-h-[44px] disabled:opacity-50"
                       >
-                        {actionBusy ? 'Finalizing Billing…' : 'Complete Job & Request Payment'}
+                        {actionBusy
+                          ? 'Finalizing…'
+                          : isVerificationJob
+                            ? 'Complete Verification Job'
+                            : 'Complete Job & Request Payment'}
                       </button>
                     </div>
                   )}
@@ -791,7 +817,7 @@ export function RequestDetailPage({ requestId, onNavigate }) {
               </div>
             )}
 
-            {['arrived', 'work_started'].includes(status) && (
+            {!isVerificationJob && ['arrived', 'work_started'].includes(status) && (
               <OnSitePriceAdjustmentCard
                 request={request}
                 catalog={session?.allCatalog || session?.catalog || []}
@@ -803,11 +829,11 @@ export function RequestDetailPage({ requestId, onNavigate }) {
               <div className="min-w-0 w-full bg-surface rounded-xl border border-border p-5 sm:p-6 space-y-4 overflow-hidden">
                 <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
                   <h2 className="text-xs font-semibold uppercase tracking-[0.12em] text-ink-500">
-                    Payment &amp; Settlement
+                    {isVerificationJob ? 'Verification &amp; Payout' : 'Payment &amp; Settlement'}
                   </h2>
                   <span
                     className={`px-2.5 py-1 rounded-md text-[11px] font-bold max-w-full break-words ${
-                      paymentStatus === 'paid'
+                      isVerificationJob || paymentStatus === 'paid'
                         ? 'bg-emerald-50 text-emerald-700'
                         : isCashAwaitingConfirmation
                           ? 'bg-amber-50 text-amber-800'
@@ -816,7 +842,7 @@ export function RequestDetailPage({ requestId, onNavigate }) {
                             : 'bg-well text-ink-700'
                     }`}
                   >
-                    {formatPaymentStatusLabel(paymentStatus)}
+                    {isVerificationJob ? 'R0 (Unpaid verification)' : formatPaymentStatusLabel(paymentStatus)}
                   </span>
                 </div>
 
@@ -838,12 +864,34 @@ export function RequestDetailPage({ requestId, onNavigate }) {
                   <div className="flex items-center justify-between gap-2 pt-2 border-t border-border">
                     <span className="text-ink-600 font-semibold">Your Helper Payout</span>
                     <span className="tabular-nums-mono font-bold text-sm text-tealbrand-700 shrink-0">
-                      R{helperPayoutAmount.toFixed(2)}
+                      {isVerificationJob ? 'R0 (Unpaid verification)' : `R${helperPayoutAmount.toFixed(2)}`}
                     </span>
                   </div>
                 </div>
 
-                {paymentStatus === 'unpaid' && (
+                {isVerificationJob && (
+                  <div className="rounded-lg border border-tealbrand-200 bg-tealbrand-50 p-3.5 flex items-start gap-2.5 text-xs text-tealbrand-900 min-w-0">
+                    <CheckCircle2 className="h-4 w-4 text-tealbrand-700 mt-0.5 shrink-0" />
+                    <div className="space-y-0.5 min-w-0 flex-1">
+                      <div className="font-bold">
+                        {request.verificationApprovalStatus === 'approved'
+                          ? 'Verified via Customer Review!'
+                          : request.verificationApprovalStatus === 'needs_admin_review'
+                            ? 'Submitted for Admin Review'
+                            : 'Awaiting Customer Verification Review'}
+                      </div>
+                      <div className="text-xs text-tealbrand-800">
+                        {request.verificationApprovalStatus === 'approved'
+                          ? 'The customer rated 4–5 stars and uploaded work photos. Your eligible service option(s) are now verified.'
+                          : request.verificationApprovalStatus === 'needs_admin_review'
+                            ? 'Customer feedback and work photos have been saved for admin review.'
+                            : 'The customer has been prompted on WhatsApp to leave a 1–5 star rating and upload work photos.'}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {!isVerificationJob && paymentStatus === 'unpaid' && (
                   <div className="rounded-lg border border-border bg-tealbrand-50/40 p-3.5 flex items-start gap-2.5 text-xs text-ink-700 min-w-0">
                     <CreditCard className="h-4 w-4 text-tealbrand-700 mt-0.5 shrink-0" />
                     <span className="min-w-0 flex-1 break-words">
@@ -852,7 +900,7 @@ export function RequestDetailPage({ requestId, onNavigate }) {
                   </div>
                 )}
 
-                {paymentStatus === 'cash_selected' && (
+                {!isVerificationJob && paymentStatus === 'cash_selected' && (
                   <div className="rounded-lg border border-amber-200 bg-amber-50/60 p-3.5 flex items-start gap-2.5 text-xs text-amber-900 min-w-0">
                     <Banknote className="h-4 w-4 text-amber-700 mt-0.5 shrink-0" />
                     <span className="min-w-0 flex-1 break-words">
@@ -861,7 +909,7 @@ export function RequestDetailPage({ requestId, onNavigate }) {
                   </div>
                 )}
 
-                {isCashAwaitingConfirmation && (
+                {!isVerificationJob && isCashAwaitingConfirmation && (
                   <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 space-y-3 min-w-0">
                     <div className="flex items-start gap-2.5 min-w-0">
                       <Banknote className="h-4 w-4 text-amber-700 mt-0.5 shrink-0" />
@@ -901,7 +949,7 @@ export function RequestDetailPage({ requestId, onNavigate }) {
                   </div>
                 )}
 
-                {['payment_processing', 'awaiting_customer_confirmation'].includes(paymentStatus) && (
+                {!isVerificationJob && ['payment_processing', 'awaiting_customer_confirmation'].includes(paymentStatus) && (
                   <div className="rounded-lg border border-tealbrand-200 bg-tealbrand-50/50 p-3.5 flex items-start gap-2.5 text-xs text-tealbrand-900 min-w-0">
                     <CreditCard className="h-4 w-4 text-tealbrand-700 mt-0.5 shrink-0" />
                     <span className="min-w-0 flex-1 break-words">
@@ -910,7 +958,7 @@ export function RequestDetailPage({ requestId, onNavigate }) {
                   </div>
                 )}
 
-                {paymentStatus === 'paid' && (
+                {!isVerificationJob && paymentStatus === 'paid' && (
                   <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3.5 flex items-start gap-2.5 text-xs text-emerald-900 min-w-0">
                     <CheckCircle2 className="h-4 w-4 text-emerald-700 mt-0.5 shrink-0" />
                     <div className="space-y-0.5 min-w-0 flex-1">

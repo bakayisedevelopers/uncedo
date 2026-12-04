@@ -151,8 +151,10 @@ export function JobsPage({ onNavigate }) {
           <div className="space-y-3">
             {offers.map((offer) => {
               const busy = offerBusyId === offer.id;
-              const amount = getJobAmount(offer);
-              const isBusyFallback = String(offer.offerType || '').trim().toLowerCase() === 'busy_helper_fallback';
+              const isVerificationOffer = offer.isVerificationJob === true
+                || String(offer.preSelectedPaymentType || offer.requestPayload?.preSelectedPaymentType || '').toLowerCase() === 'verification_free';
+              const amount = isVerificationOffer ? 0 : getJobAmount(offer);
+              const isBusyFallback = !isVerificationOffer && String(offer.offerType || '').trim().toLowerCase() === 'busy_helper_fallback';
               return (
                 <div
                   key={offer.id}
@@ -163,8 +165,16 @@ export function JobsPage({ onNavigate }) {
                       <span>{offer.serviceSummary || 'Offer'}</span>
                       <span>·</span>
                       <span className="tabular-nums-mono font-semibold text-ink-900">
-                        {amount > 0 ? `R${amount.toFixed(2)}` : 'Priced'}
+                        {isVerificationOffer ? 'R0 (Unpaid verification)' : amount > 0 ? `R${amount.toFixed(2)}` : 'Priced'}
                       </span>
+                      {isVerificationOffer && (
+                        <>
+                          <span>·</span>
+                          <span className="font-semibold text-tealbrand-700">
+                            Verification Job
+                          </span>
+                        </>
+                      )}
                       {isBusyFallback && (
                         <>
                           <span>·</span>
@@ -177,6 +187,11 @@ export function JobsPage({ onNavigate }) {
                     <h3 className="text-base font-bold text-ink-900">
                       {offer.subject || offer.serviceSummary || 'Service Offer'}
                     </h3>
+                    {isVerificationOffer && (
+                      <p className="text-xs font-medium text-tealbrand-800">
+                        Completing this free job allows the customer to verify you for this service option.
+                      </p>
+                    )}
                     <p className="text-xs text-ink-500 flex items-center gap-1.5">
                       <MapPin className="h-3.5 w-3.5 text-tealbrand-700 shrink-0" />
                       <span>{offer.requestPayload?.address || 'Customer location specified'}</span>
@@ -248,8 +263,10 @@ export function JobsPage({ onNavigate }) {
           <div className="divide-y divide-border rounded-xl border border-border bg-surface">
             {filteredHistory.map((job) => {
               const status = String(job.status || 'pending').toLowerCase();
-              const amount = getJobAmount(job);
-              const customerTotal = resolveRequestCustomerTotal(job);
+              const isVerificationJob = job.isVerificationJob === true
+                || String(job.preSelectedPaymentType || job.requestPayload?.preSelectedPaymentType || '').toLowerCase() === 'verification_free';
+              const amount = isVerificationJob ? 0 : getJobAmount(job);
+              const customerTotal = isVerificationJob ? 0 : resolveRequestCustomerTotal(job);
               return (
                 <button
                   key={job.id}
@@ -270,6 +287,12 @@ export function JobsPage({ onNavigate }) {
                       >
                         {status.replace(/_/g, ' ')}
                       </span>
+                      {isVerificationJob && (
+                        <>
+                          <span>·</span>
+                          <span className="font-semibold text-tealbrand-700">Verification Job</span>
+                        </>
+                      )}
                       <span>·</span>
                       <span>{formatDate(job.createdAt)}</span>
                       {job.customerName && (
@@ -291,25 +314,29 @@ export function JobsPage({ onNavigate }) {
                     {status === 'completed' && (
                       <span
                         className={`text-[11px] font-bold px-2.5 py-0.5 rounded-md ${
-                          String(job.paymentStatus || '').toLowerCase() === 'paid'
-                            ? 'bg-emerald-50 text-emerald-700'
-                            : String(job.paymentStatus || '').toLowerCase() === 'awaiting_cash_confirmation'
-                              ? 'bg-amber-50 text-amber-800'
-                              : 'bg-well text-ink-600'
+                          isVerificationJob
+                            ? 'bg-tealbrand-50 text-tealbrand-800'
+                            : String(job.paymentStatus || '').toLowerCase() === 'paid'
+                              ? 'bg-emerald-50 text-emerald-700'
+                              : String(job.paymentStatus || '').toLowerCase() === 'awaiting_cash_confirmation'
+                                ? 'bg-amber-50 text-amber-800'
+                                : 'bg-well text-ink-600'
                         }`}
                       >
-                        {String(job.paymentStatus || '').toLowerCase() === 'paid'
-                          ? 'Paid'
-                          : String(job.paymentStatus || '').toLowerCase() === 'awaiting_cash_confirmation'
-                            ? 'Confirm Cash'
-                            : 'Payment Pending'}
+                        {isVerificationJob
+                          ? 'Free Verification'
+                          : String(job.paymentStatus || '').toLowerCase() === 'paid'
+                            ? 'Paid'
+                            : String(job.paymentStatus || '').toLowerCase() === 'awaiting_cash_confirmation'
+                              ? 'Confirm Cash'
+                              : 'Payment Pending'}
                       </span>
                     )}
                     <div className="text-right">
                       <span className="tabular-nums-mono text-sm font-bold text-ink-900 block">
-                        {amount > 0 ? `R${amount.toFixed(2)}` : '—'}
+                        {isVerificationJob ? 'R0 (Unpaid)' : amount > 0 ? `R${amount.toFixed(2)}` : '—'}
                       </span>
-                      {customerTotal > 0 && !status.includes('cancel') && (
+                      {!isVerificationJob && customerTotal > 0 && !status.includes('cancel') && (
                         <span className="tabular-nums-mono text-[11px] text-ink-500 block">
                           Customer: R{Math.round(customerTotal)}
                         </span>

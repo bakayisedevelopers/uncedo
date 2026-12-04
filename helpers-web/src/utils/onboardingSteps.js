@@ -128,6 +128,22 @@ export function evaluateHelperOnboarding({
   );
 
   const accountVerified = String(profile?.verificationStatus || '').trim().toLowerCase() === 'verified';
+  const accountRejectedOrSuspended =
+    String(profile?.verificationStatus || '').trim().toLowerCase() === 'rejected'
+    || profile?.suspended === true
+    || profile?.blocked === true;
+  const hasActivePendingOrApprovedOffering = offeringsWithPhotos.some(
+    (item) => item.active !== false && ['approved', 'pending'].includes(String(item.status || '').toLowerCase()),
+  );
+  const verificationDispatchReady = Boolean(
+    basicsComplete
+      && photoComplete
+      && hasActivePendingOrApprovedOffering
+      && agreementComplete
+      && clearanceApproved
+      && payoutComplete
+      && !accountRejectedOrSuspended,
+  );
   const fullyVerified =
     basicsComplete
     && photoComplete
@@ -211,6 +227,7 @@ export function evaluateHelperOnboarding({
     recommendedStepId,
     allHelperStepsSubmitted: completedHelperSteps === helperActionSteps.length,
     fullyVerified,
+    verificationDispatchReady,
     approvedOffering,
     clearanceRequired,
     clearanceStatus,

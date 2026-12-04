@@ -16,6 +16,7 @@ import {
   deleteStorageObject,
   removeHelperServiceOffering,
   saveHelperServiceOffering,
+  updateHelperServiceOfferingActive,
   uploadHelperFile,
 } from '../../services/helperDataService';
 import { DEFAULT_MASTERY_CONFIG, resolveOfferingMastery } from '../../utils/masteryModel';
@@ -59,6 +60,7 @@ export function StepServicesPortfolio({
   const [expandedOfferingIds, setExpandedOfferingIds] = useState([]);
   const [submitting, setSubmitting] = useState(false);
   const [deletingId, setDeletingId] = useState('');
+  const [togglingId, setTogglingId] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const hasAutoExpandedApprovedRef = useRef(false);
@@ -275,6 +277,7 @@ export function StepServicesPortfolio({
         optionId: offering.optionId,
         optionTitle: liveOptionTitle,
         photos: [...(offering.photos || []), ...uploaded].slice(0, 10),
+        active: offering.active !== false,
         catalogPublished: catalogEntry
           ? isCatalogEntryPublished(catalogEntry)
           : (typeof offering.catalogPublished === 'boolean' ? offering.catalogPublished : undefined),
@@ -284,6 +287,34 @@ export function StepServicesPortfolio({
       setError(err?.message || 'Failed to add portfolio photos.');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleToggleOfferingActive = async (offering) => {
+    if (!user?.uid || !offering?.id) return;
+    if (!['approved', 'pending'].includes(String(offering.status || '').toLowerCase())) return;
+    const nextActive = offering.active === false;
+    setTogglingId(offering.id);
+    setError('');
+    setNotice('');
+    try {
+      await updateHelperServiceOfferingActive({
+        helperId: user.uid,
+        serviceId: offering.serviceId,
+        optionId: offering.optionId || '',
+        offeringId: offering.id,
+        active: nextActive,
+      });
+      const label = offering.optionTitle || offering.serviceName || 'Service option';
+      setNotice(
+        nextActive
+          ? `${label} turned On — eligible for matching requests.`
+          : `${label} turned Off — kept on your profile but paused for new requests.`,
+      );
+    } catch (err) {
+      setError(err?.message || 'Unable to update service availability right now.');
+    } finally {
+      setTogglingId('');
     }
   };
 
@@ -428,52 +459,89 @@ export function StepServicesPortfolio({
                           })
                           : null;
 
+                        const canToggleActive = ['approved', 'pending'].includes(String(offering.status || '').toLowerCase());
+                        const isOfferingActive = offering.active !== false;
+                        const isToggling = togglingId === offering.id;
+
                         return (
                           <div key={offering.id}>
-                            <button
-                              type="button"
-                              onClick={() => toggleOfferingExpanded(offering.id)}
-                              aria-expanded={isOptionExpanded}
-                              className="w-full min-h-[52px] pl-5 pr-4 sm:pl-8 sm:pr-5 py-3 flex items-center justify-between gap-3 text-left hover:bg-well/70 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-tealbrand-600/40"
-                            >
-                              <div className="min-w-0 flex-1 flex flex-wrap items-center gap-x-2 gap-y-1">
-                                <span className="text-sm font-medium text-ink-900 truncate">
-                                  {optionDisplayName}
-                                </span>
-                                <span className="text-ink-400 text-xs" aria-hidden="true">·</span>
-                                <span className={`text-xs ${statusMeta.className}`}>
-                                  {statusMeta.label}
-                                </span>
-                                {approved && (
-                                  <span
-                                    className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[11px] font-semibold ${publishMeta.badgeClassName}`}
-                                  >
-                                    {publishMeta.label}
+                            <div className="w-full min-h-[52px] pl-5 pr-4 sm:pl-8 sm:pr-5 py-3 flex items-center justify-between gap-3 hover:bg-well/70 transition-colors">
+                              <button
+                                type="button"
+                                onClick={() => toggleOfferingExpanded(offering.id)}
+                                aria-expanded={isOptionExpanded}
+                                className="min-w-0 flex-1 flex items-center justify-between gap-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tealbrand-600/40 rounded-lg"
+                              >
+                                <div className="min-w-0 flex-1 flex flex-wrap items-center gap-x-2 gap-y-1">
+                                  <span className="text-sm font-medium text-ink-900 truncate">
+                                    {optionDisplayName}
                                   </span>
-                                )}
-                                {offeringMastery && (
-                                  <>
-                                    <span className="text-ink-400 text-xs" aria-hidden="true">·</span>
-                                    <MasteryBadge level={offeringMastery.level} size="sm" />
-                                    <span className="text-[11px] text-ink-500 tabular-nums-mono">
-                                      {offeringMastery.eligibleCompletedJobCount} job{offeringMastery.eligibleCompletedJobCount === 1 ? '' : 's'}
-                                      {offeringMastery.averageRating > 0
-                                        ? ` · ${offeringMastery.averageRating.toFixed(1)}★ (${offeringMastery.ratingCount})`
-                                        : ''}
+                                  <span className="text-ink-400 text-xs" aria-hidden="true">·</span>
+                                  <span className={`text-xs ${statusMeta.className}`}>
+                                    {statusMeta.label}
+                                  </span>
+                                  {canToggleActive && !isOfferingActive && (
+                                    <span className="inline-flex items-center rounded border border-slate-200 bg-slate-100 px-1.5 py-0.5 text-[11px] font-semibold text-slate-600">
+                                      Paused
                                     </span>
-                                  </>
-                                )}
-                              </div>
-                              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-tealbrand-700 shrink-0 whitespace-nowrap">
-                                <Pencil className="h-3.5 w-3.5" />
-                                <span>{isOptionExpanded ? 'Close' : 'Edit'}</span>
-                                {isOptionExpanded ? (
-                                  <ChevronDown className="h-4 w-4 text-ink-500" />
-                                ) : (
-                                  <ChevronRight className="h-4 w-4 text-ink-500" />
-                                )}
-                              </span>
-                            </button>
+                                  )}
+                                  {approved && (
+                                    <span
+                                      className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[11px] font-semibold ${publishMeta.badgeClassName}`}
+                                    >
+                                      {publishMeta.label}
+                                    </span>
+                                  )}
+                                  {offeringMastery && (
+                                    <>
+                                      <span className="text-ink-400 text-xs" aria-hidden="true">·</span>
+                                      <MasteryBadge level={offeringMastery.level} size="sm" />
+                                      <span className="text-[11px] text-ink-500 tabular-nums-mono">
+                                        {offeringMastery.eligibleCompletedJobCount} job{offeringMastery.eligibleCompletedJobCount === 1 ? '' : 's'}
+                                        {offeringMastery.averageRating > 0
+                                          ? ` · ${offeringMastery.averageRating.toFixed(1)}★ (${offeringMastery.ratingCount})`
+                                          : ''}
+                                      </span>
+                                    </>
+                                  )}
+                                </div>
+                                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-tealbrand-700 shrink-0 whitespace-nowrap">
+                                  <Pencil className="h-3.5 w-3.5" />
+                                  <span>{isOptionExpanded ? 'Close' : 'Edit'}</span>
+                                  {isOptionExpanded ? (
+                                    <ChevronDown className="h-4 w-4 text-ink-500" />
+                                  ) : (
+                                    <ChevronRight className="h-4 w-4 text-ink-500" />
+                                  )}
+                                </span>
+                              </button>
+
+                              {canToggleActive && (
+                                <div className="flex items-center gap-2 pl-2 border-l border-border/70 shrink-0">
+                                  <span className={`text-[11px] font-semibold whitespace-nowrap hidden sm:inline ${isOfferingActive ? 'text-tealbrand-700' : 'text-ink-500'}`}>
+                                    {isOfferingActive ? 'Available' : 'Off'}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    role="switch"
+                                    aria-checked={isOfferingActive}
+                                    aria-label={`Toggle ${optionDisplayName} availability`}
+                                    disabled={isToggling || submitting}
+                                    onClick={() => handleToggleOfferingActive(offering)}
+                                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tealbrand-600/50 disabled:opacity-50 ${
+                                      isOfferingActive ? 'bg-tealbrand-600' : 'bg-slate-300'
+                                    }`}
+                                  >
+                                    <span
+                                      aria-hidden="true"
+                                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition ${
+                                        isOfferingActive ? 'translate-x-5' : 'translate-x-0'
+                                      }`}
+                                    />
+                                  </button>
+                                </div>
+                              )}
+                            </div>
 
                             {isOptionExpanded && (
                               <div className="pl-5 pr-4 sm:pl-8 sm:pr-5 pb-4 pt-3 bg-surface border-t border-border/60 space-y-3">

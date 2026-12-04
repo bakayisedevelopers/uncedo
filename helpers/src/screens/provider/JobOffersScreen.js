@@ -37,14 +37,27 @@ export function JobOffersScreen({ goBack }) {
         ) : (
           jobOffers.map((offer) => {
             const secondsLeft = Math.max(0, Math.ceil((offer.offerExpiresAt - now) / 1000));
+            const isVerificationOffer = Boolean(offer.isVerificationJob);
             return (
               <View key={offer.id} style={styles.offerCard}>
+                {isVerificationOffer ? (
+                  <View style={styles.verificationTag}>
+                    <Text style={styles.verificationTagText}>Verification Job</Text>
+                  </View>
+                ) : null}
                 <Text style={styles.offerTitle}>{offer.title}</Text>
                 <Text style={styles.offerCopy}>{offer.description}</Text>
                 <Text style={styles.offerMeta}>Customer: {offer.customerName}</Text>
                 <Text style={styles.offerMeta}>Area: {offer.area}</Text>
                 <Text style={styles.offerMeta}>ServiceOfferings: {(offer.requestedServiceOfferings || []).join(', ')}</Text>
-                <Text style={styles.offerAmount}>{`${formatCurrency(offer.payoutEstimate)} | ${secondsLeft}s remaining`}</Text>
+                <Text style={styles.offerAmount}>
+                  {`${isVerificationOffer ? 'R0 (Unpaid verification)' : formatCurrency(offer.payoutEstimate)} | ${secondsLeft}s remaining`}
+                </Text>
+                {isVerificationOffer ? (
+                  <Text style={styles.verificationNote}>
+                    Completing this job allows the customer to verify you for this service option.
+                  </Text>
+                ) : null}
                 <View style={styles.buttonRow}>
                   <ActionButton label="Accept offer" onPress={() => actions.acceptOffer(offer.id)} />
                   <ActionButton label="Decline" tone="secondary" onPress={() => actions.declineOffer(offer.id)} />
@@ -118,5 +131,25 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 10,
+  },
+  verificationTag: {
+    alignSelf: 'flex-start',
+    backgroundColor: '#dcfce7',
+    borderColor: '#86efac',
+    borderRadius: 999,
+    borderWidth: 1,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+  },
+  verificationTagText: {
+    color: '#166534',
+    fontSize: 11,
+    fontWeight: '900',
+    textTransform: 'uppercase',
+  },
+  verificationNote: {
+    color: '#15803d',
+    fontSize: 12,
+    lineHeight: 17,
   },
 });

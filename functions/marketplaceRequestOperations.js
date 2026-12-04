@@ -26,6 +26,7 @@ const ACTIVE_REQUEST_STATUSES = [
   'collecting_details', 'scheduled_pending', 'matching', 'helper_found',
   'busy_helper_confirmation', 'helper_queued', 'accepted',
   'driving', 'en_route', 'buying_resources', 'arrived', 'work_started', 'no_helper_available',
+  'verification_exhausted',
 ];
 
 function serviceFinancialOperationId(requestId) {
@@ -982,7 +983,423 @@ function createMarketplaceRequestOperations({ db, admin }) {
     });
   }
 
-  return { createDraft, updateDraft, quoteDraft, confirmDraft };
+  async function confirmVerificationDraft({
+    requestId,
+    principalId,
+    callId = '',
+    source = 'whatsapp',
+    paymentFlowVersion = null,
+    walletAccountingVersion = null,
+    now = Date.now(),
+  } = {}) {
+    const cleanRequestId = String(requestId || '').trim();
+    const requestRef = db.collection('serviceRequests').doc(cleanRequestId);
+    const ownerId = String(principalId || '').trim();
+    return db.runTransaction(async (transaction) => {
+      const requestSnap = await transaction.get(requestRef);
+      if (!requestSnap.exists) return { code: 'request-not-found' };
+      const request = requestSnap.data() || {};
+      if (!(await isRequestOwnerInTransaction(transaction, db, request, ownerId))) return { code: 'not-owner' };
+      const status = String(request.status || '').trim().toLowerCase();
+      const submitted = ['scheduled_pending', 'matching', 'helper_found', 'no_helper_available'];
+      if (submitted.includes(status) && request.isVerificationJob === true) {
+        return { code: 'already-submitted', request: { id: requestSnap.id, ...request } };
+      }
+      if (status !== 'collecting_details' || request.helperAssignment?.helperId) {
+        return { code: 'invalid-request-state' };
+      }
+      const { categoryId, serviceIds, selectedPackageId, selectedOptionId, answers } = getRequestSelection(request);
+      if (!categoryId || !serviceIds.length || serviceIds.length > 30) {
+        return { code: 'invalid-service-selection' };
+      }
+      const ids = [...new Set([...serviceIds, ...(selectedPackageId ? [selectedPackageId] : [])])];
+      const snapshots = [];
+      for (const id of ids) snapshots.push(await transaction.get(db.collection('serviceCatalog').doc(id)));
+      const entries = snapshots.filter((item) => item.exists).map((item) => normalizeServiceCatalogEntry({ id: item.id, ...item.data() }));
+      const selectedServices = serviceIds.map((id) => entries.find((item) => item.id === id)).filter(Boolean);
+      const packageEntry = entries.find((item) => item.id === selectedPackageId) || null;
+
+      let resolvedOptionSelection = { selectedOption: null, selectedOptionId: '' };
+      try {
+        resolvedOptionSelection = validateAndResolveOptionSelection(entries, selectedOptionId);
+      } catch (error) {
+        return { code: error.code || 'invalid-service-option', message: error.message };
+      }
+      const questions = getQuestionnaireForSelection({
+        services: entries,
+        selectedPackageId,
+        selectedOptionId: resolvedOptionSelection.selectedOptionId,
+      });
+      let validatedAnswers;
+      try {
+        validatedAnswers = normalizeAndValidateAnswers({
+          answers,
+          questions,
+          strictUnknown: true,
+        }).answers;
+      } catch (error) {
+        return { code: 'invalid-service-answers', message: error.message };
+      }
+
+      const userSnap = await transaction.get(db.collection('users').doc(ownerId));
+      const user = userSnap.exists ? userSnap.data() || {} : {};
+      const originIdentityId = String(request.originIdentityId || '').trim();
+      const originIdentitySnap = originIdentityId
+        ? await transaction.get(db.collection('whatsappIdentities').doc(originIdentityId))
+        : null;
+      const originIdentityData = originIdentitySnap?.exists ? (originIdentitySnap.data() || {}) : {};
+      if (user.bookingFrozen === true || user.suspended === true || user.blocked === true || originIdentityData.bookingFrozen === true) {
+        return {
+          code: 'booking-frozen',
+          freezeCaseId: String(user.freezeCaseId || originIdentityData.freezeCaseId || '').trim(),
+          message: 'Your bookings are temporarily frozen while our safety team reviews a case. An Uncedo support specialist will follow up shortly.',
+        };
+      }
+      if (String(user.accountStatus || '').trim().toLowerCase() === 'pending_deletion') {
+        return {
+          code: 'account-pending-deletion',
+          message: 'Your account is scheduled for deletion. Reactivate your account before confirming a booking.',
+        };
+      }
+
+      const ownershipIds = await resolveCustomerOwnershipIdsWithReader(transaction, db, ownerId, userSnap);
+      const [activeSnapshots, unpaidCompleted] = await Promise.all([
+        Promise.all(ownershipIds.map((id) => transaction.get(db.collection('serviceRequests')
+          .where('customerId', '==', id)
+          .where('status', 'in', ACTIVE_REQUEST_STATUSES)))),
+        findUnpaidCompletedRequestWithReader(transaction, db, ownershipIds),
+      ]);
+      const active = activeSnapshots.flatMap((snapshot) => snapshot.docs || []).find((item) => item.id !== cleanRequestId);
+      if (active) return { code: 'active-request', activeRequestId: active.id };
+      if (unpaidCompleted) return { code: 'unpaid-completed-request', ...unpaidCompleted };
+
+      let confirmWalletDebtBlocker = getWalletDebtBlocker(user);
+      if (!confirmWalletDebtBlocker) {
+        const linkedUids = ownershipIds.filter((id) => id && id !== ownerId && !id.startsWith('guest_'));
+        if (linkedUids.length) {
+          const linkedSnaps = await Promise.all(linkedUids.map((id) => transaction.get(db.collection('users').doc(id))));
+          for (const linkedSnap of linkedSnaps) {
+            if (linkedSnap?.exists) {
+              confirmWalletDebtBlocker = getWalletDebtBlocker(linkedSnap.data() || {});
+              if (confirmWalletDebtBlocker) break;
+            }
+          }
+        }
+      }
+      if (confirmWalletDebtBlocker) return { code: 'unpaid-completed-request', ...confirmWalletDebtBlocker };
+
+      const timingPreference = String(request.timingPreference || request.requestPayload?.timingPreference || validatedAnswers.timing_preference || '').trim().toLowerCase() === 'later' ? 'later' : 'now';
+      const scheduledForText = String(request.scheduledForText || request.requestPayload?.scheduledForText || validatedAnswers.scheduled_for_text || '').trim();
+      const parsedConfirmSchedule = parseScheduledSastDate(scheduledForText, now);
+      const scheduledForAtMs = parsedConfirmSchedule ? parsedConfirmSchedule.getTime() : null;
+      const nextStatus = timingPreference === 'later' ? 'scheduled_pending' : 'matching';
+      const labels = serviceIds.map((id) => entries.find((item) => item.id === id)?.label || id);
+      const optionId = resolvedOptionSelection.selectedOptionId || selectedOptionId || '';
+      const optionTitle = resolvedOptionSelection.selectedOption?.title || currentOptionTitle(entries, serviceIds, optionId);
+      const baseSummary = packageEntry?.label || `${categoryId}: ${labels.join(', ')}`;
+      const summary = optionTitle ? `${baseSummary} — ${optionTitle}` : baseSummary;
+      const snapshotMeta = resolveRequestSnapshotMeta({
+        entries,
+        selectedServices,
+        packageEntry,
+        selectedOption: resolvedOptionSelection.selectedOption || null,
+        answers: validatedAnswers,
+        summary,
+      });
+      const { location, serviceAddress } = normalizeLocation(
+        request.location || request.requestPayload?.location,
+        validatedAnswers,
+        validatedAnswers.service_address || request.location?.address || request.serviceAddress || request.requestPayload?.serviceAddress,
+      );
+      const questionAnswers = buildSavedQuestionAnswersSnapshot({
+        services: entries,
+        selectedPackageId,
+        selectedOptionId: optionId,
+        structuredAnswers: validatedAnswers,
+      });
+      const zeroQuote = {
+        currency: 'ZAR',
+        subtotal: 0,
+        travelFee: 0,
+        bookingFee: 0,
+        waitingCost: 0,
+        total: 0,
+        finalAmount: 0,
+        cashChargeAmount: 0,
+        isVerificationJob: true,
+        selectedOptionId: optionId,
+        selectedOptionTitle: optionTitle,
+        questionAnswers,
+        questionnaireVersion: String(request.pricingSnapshot?.questionnaireVersion || ''),
+        serviceCatalogVersion: String(request.pricingSnapshot?.serviceCatalogVersion || ''),
+      };
+      const zeroHelperPayoutBreakdown = {
+        version: 'service_request_v1',
+        closureType: 'completed',
+        payoutRule: 'verification_job_free',
+        helperAmount: 0,
+        helperLaborAmount: 0,
+        helperTravelAmount: 0,
+        helperWaitingAmount: 0,
+        platformAmount: 0,
+        platformLaborAmount: 0,
+        platformBookingAmount: 0,
+        laborAmount: 0,
+        travelAmount: 0,
+        bookingFeeAmount: 0,
+        waitingCost: 0,
+        travelledKm: 0,
+        customerChargeAmount: 0,
+      };
+      const nextPayload = {
+        ...(request.requestPayload || {}),
+        categoryId,
+        serviceIds,
+        selectedPackageId,
+        selectedOptionId: optionId,
+        selectedOptionTitle: optionTitle,
+        summary,
+        reelTitle: snapshotMeta.reelTitle,
+        reelDescription: snapshotMeta.reelDescription,
+        requiredTools: snapshotMeta.requiredTools,
+        requiredConsumables: snapshotMeta.requiredConsumables,
+        structuredAnswers: validatedAnswers,
+        questionAnswers,
+        selectedPortfolioReferences: request.selectedPortfolioReferences || request.requestPayload?.selectedPortfolioReferences || [],
+        attachments: request.referenceAttachments || request.requestPayload?.attachments || [],
+        pricingSnapshot: zeroQuote,
+        totalAmount: 0,
+        isVerificationJob: true,
+        timingPreference,
+        scheduledForText,
+        scheduledForAtMs,
+        location,
+        serviceAddress,
+        preSelectedPaymentType: 'verification_free',
+        preSelectedCardMode: null,
+        preSelectedCardId: null,
+        preSelectedCardSummary: null,
+        selectedCardId: null,
+        quoteExpiresAtMs: null,
+      };
+      const submitEventRef = db.collection('customerServiceEvents').doc(`request_submitted_${cleanRequestId}`);
+      const [submitEventSnap, callSnap] = await Promise.all([
+        transaction.get(submitEventRef),
+        callId ? transaction.get(db.collection('serviceCalls').doc(callId)) : Promise.resolve(null),
+      ]);
+      const timestamp = admin.firestore.FieldValue.serverTimestamp();
+      transaction.update(requestRef, {
+        categoryId,
+        serviceIds,
+        selectedPackageId,
+        selectedOptionId: optionId,
+        selectedOptionTitle: optionTitle,
+        subject: packageEntry?.label || entries.find((item) => item.id === serviceIds[0])?.categoryName || 'Service request',
+        topic: optionTitle ? `${labels.join(', ')} (${optionTitle})` : labels.join(', '),
+        description: summary,
+        serviceSummary: summary,
+        reelTitle: snapshotMeta.reelTitle,
+        reelDescription: snapshotMeta.reelDescription,
+        requiredTools: snapshotMeta.requiredTools,
+        requiredConsumables: snapshotMeta.requiredConsumables,
+        structuredAnswers: validatedAnswers,
+        questionAnswers,
+        pricingSnapshot: zeroQuote,
+        totalAmount: 0,
+        helperPayoutBreakdown: zeroHelperPayoutBreakdown,
+        isVerificationJob: true,
+        verificationApprovalStatus: 'pending_completion',
+        awaitingVerificationFallbackChoice: false,
+        quoteExpiresAtMs: null,
+        status: nextStatus,
+        statusDetail: timingPreference === 'later'
+          ? `Verification job scheduled for ${scheduledForText || 'later'}. Matching unverified helpers closer to the requested time.`
+          : 'Searching for a nearby unverified helper for this free verification job.',
+        helperQueue: [],
+        currentOfferHelperId: null,
+        offerExpiresAt: null,
+        offerToken: null,
+        offerCycleExcludedHelperIds: [],
+        declinedHelperIds: [],
+        lastOfferAt: null,
+        offerRevision: 0,
+        helperAssignment: null,
+        matchingStartedAtMs: timingPreference === 'later' ? null : now,
+        ...(paymentFlowVersion === 'explicit_v1' ? { paymentFlowVersion: 'explicit_v1' } : {}),
+        ...(Number(walletAccountingVersion) === 1 ? { helperWalletAccountingVersion: 1 } : {}),
+        preSelectedPaymentType: 'verification_free',
+        preSelectedCardMode: null,
+        preSelectedCardId: null,
+        preSelectedCardSummary: null,
+        selectedCardId: null,
+        paymentStatus: 'paid',
+        noChargeReason: 'verification_job_free',
+        location,
+        serviceAddress,
+        requestPayload: nextPayload,
+        updatedAt: timestamp,
+      });
+      if (!submitEventSnap.exists) {
+        transaction.create(submitEventRef, {
+          customerId: ownerId,
+          eventType: 'request_submitted',
+          serviceId: serviceIds[0] || selectedPackageId || categoryId,
+          categoryId,
+          serviceIds,
+          selectedOptionId: optionId || null,
+          requestId: cleanRequestId,
+          source,
+          metadata: {
+            callId: callId || null,
+            timingPreference,
+            selectedOptionTitle: optionTitle || null,
+            isVerificationJob: true,
+          },
+          createdAt: timestamp,
+          createdAtMs: now,
+          dayBucket: new Date(now).toISOString().slice(0, 10),
+        });
+      }
+      if (callId && callSnap?.exists && String(callSnap.data()?.customerId || '') === ownerId) {
+        transaction.update(db.collection('serviceCalls').doc(callId), {
+          status: 'completed',
+          updatedAt: timestamp,
+          aiLive: {
+            agentType: 'customer_request',
+            status: 'ended',
+            wsConnected: false,
+            audioInActive: false,
+            audioOutActive: false,
+            transcriptStatus: 'finalized',
+            endedAt: timestamp,
+            updatedAt: timestamp,
+          },
+        });
+      }
+      return { code: 'submitted', quote: zeroQuote, status: nextStatus };
+    });
+  }
+
+  async function prepareVerificationFallbackQuote({
+    requestId,
+    principalId,
+    signalContext = null,
+    expiresInMs = 15 * 60 * 1000,
+    now = Date.now(),
+  } = {}) {
+    const cleanRequestId = String(requestId || '').trim();
+    const requestRef = db.collection('serviceRequests').doc(cleanRequestId);
+    const ownerId = String(principalId || '').trim();
+    const preReadSnap = await requestRef.get().catch(() => null);
+    const preReadCategoryId = preReadSnap?.exists
+      ? String(preReadSnap.data()?.categoryId || preReadSnap.data()?.requestPayload?.categoryId || '').trim().toLowerCase()
+      : '';
+    const resolvedDemandSupplySignals = await resolveMarketplaceSignalContext({
+      db,
+      categoryId: preReadCategoryId,
+      excludeRequestId: cleanRequestId,
+      signalContext: signalContext && typeof signalContext === 'object' ? signalContext : {},
+    });
+
+    return db.runTransaction(async (transaction) => {
+      const requestSnap = await transaction.get(requestRef);
+      if (!requestSnap.exists) return { code: 'request-not-found' };
+      const request = requestSnap.data() || {};
+      if (!(await isRequestOwnerInTransaction(transaction, db, request, ownerId))) return { code: 'not-owner' };
+      const status = String(request.status || '').trim().toLowerCase();
+      if (!['verification_exhausted', 'collecting_details'].includes(status) || request.helperAssignment?.helperId) {
+        return { code: 'invalid-request-state' };
+      }
+      const selection = getRequestSelection(request);
+      const { categoryId, serviceIds, selectedPackageId, selectedOptionId, answers } = selection;
+      if (!categoryId || !serviceIds.length) return { code: 'invalid-service-selection' };
+      const ids = [...new Set([...serviceIds, ...(selectedPackageId ? [selectedPackageId] : [])])];
+      const snapshots = [];
+      for (const id of ids) snapshots.push(await transaction.get(db.collection('serviceCatalog').doc(id)));
+      const entries = snapshots.filter((item) => item.exists).map((item) => normalizeServiceCatalogEntry({ id: item.id, ...item.data() }));
+      const scheduledForRaw = String(request.scheduledForText || request.requestPayload?.scheduledForText || answers?.scheduled_for_text || '').trim();
+      const parsedScheduledDate = parseScheduledSastDate(scheduledForRaw, now);
+      const scheduledAtMs = Number(request.scheduledForAtMs || request.requestPayload?.scheduledForAtMs || 0)
+        || (parsedScheduledDate ? parsedScheduledDate.getTime() : 0);
+      const timingPref = String(request.timingPreference || request.requestPayload?.timingPreference || answers?.timing_preference || '').trim().toLowerCase();
+      const baseSignalTime = timingPref === 'later' && scheduledAtMs > 0
+        ? { now: new Date(scheduledAtMs) }
+        : (now > 1_000_000_000_000 ? { now: new Date(now) } : {});
+      const effectiveSignalContext = signalContext && typeof signalContext === 'object'
+        ? { ...resolvedDemandSupplySignals, ...signalContext }
+        : { ...resolvedDemandSupplySignals, ...baseSignalTime };
+      let quote;
+      try {
+        quote = quoteFromCatalogEntries({
+          entries,
+          categoryId,
+          serviceIds,
+          selectedPackageId,
+          selectedOptionId,
+          structuredAnswers: answers,
+          strictUnknownAnswers: true,
+          signalContext: effectiveSignalContext,
+        });
+      } catch (error) {
+        return { code: error.code || 'quote-invalid', message: error.message, missingQuestionIds: error.missingQuestionIds || [] };
+      }
+      const quoteExpiresAtMs = now + Math.max(60_000, Math.min(Number(expiresInMs) || 15 * 60 * 1000, 60 * 60 * 1000));
+      const questionAnswers = Array.isArray(quote.questionAnswers) ? quote.questionAnswers : [];
+      const payload = {
+        ...(request.requestPayload || {}),
+        pricingSnapshot: quote,
+        questionAnswers,
+        quoteExpiresAtMs,
+        isVerificationJob: false,
+        preSelectedPaymentType: null,
+        preSelectedCardMode: null,
+        preSelectedCardId: null,
+        preSelectedCardSummary: null,
+        selectedCardId: null,
+      };
+      transaction.update(requestRef, {
+        status: 'collecting_details',
+        statusDetail: 'Switched to regular verified helper request. Quote ready for payment selection.',
+        isVerificationJob: false,
+        convertedFromVerificationJob: true,
+        awaitingVerificationFallbackChoice: false,
+        verificationApprovalStatus: null,
+        pricingSnapshot: quote,
+        totalAmount: toWholeRand(quote.total),
+        questionAnswers,
+        quoteExpiresAtMs,
+        preSelectedPaymentType: null,
+        preSelectedCardMode: null,
+        preSelectedCardId: null,
+        preSelectedCardSummary: null,
+        selectedCardId: null,
+        paymentStatus: 'unpaid',
+        noChargeReason: null,
+        helperQueue: [],
+        currentOfferHelperId: null,
+        offerExpiresAt: null,
+        offerToken: null,
+        offerCycleExcludedHelperIds: [],
+        declinedHelperIds: [],
+        offerRevision: 0,
+        lastOfferAt: null,
+        matchingStartedAtMs: null,
+        requestPayload: payload,
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      });
+      return {
+        code: 'quoted',
+        quote,
+        quoteExpiresAtMs,
+        selection,
+        location: request.location || request.requestPayload?.location || null,
+        answers,
+        request: { id: requestSnap.id, ...request },
+      };
+    });
+  }
+
+  return { createDraft, updateDraft, quoteDraft, confirmDraft, confirmVerificationDraft, prepareVerificationFallbackQuote };
 }
 
 function currentOptionTitle(entries = [], serviceIds = [], optionId = '') {

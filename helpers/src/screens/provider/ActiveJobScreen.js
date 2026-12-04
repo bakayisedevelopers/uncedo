@@ -864,9 +864,12 @@ export function ActiveJobScreen({ navigate, goBack, systemInsets = {} }) {
 
     return Math.round(waitingMinutes - 2) * 1.0;
   }, [activeJob?.raw?.arrivedAt, activeJob?.raw?.pricingSnapshot?.waitingCost, activeJob?.raw?.waitingCost, activeJob?.raw?.workStartedAt, normalizedJobStatus, nowTime]);
+  const isVerificationJob = Boolean(activeJob?.isVerificationJob || activeJob?.raw?.isVerificationJob);
   const finalPriceAmount = useMemo(
-    () => Number((Number(activeJob?.totalAmount || 0) + Number(effectiveWaitFee || 0)).toFixed(2)),
-    [activeJob?.totalAmount, effectiveWaitFee],
+    () => (isVerificationJob
+      ? 0
+      : Number((Number(activeJob?.totalAmount || 0) + Number(effectiveWaitFee || 0)).toFixed(2))),
+    [activeJob?.totalAmount, effectiveWaitFee, isVerificationJob],
   );
 
   const customerMarkers = activeJobDestination && activeJob
@@ -1312,12 +1315,12 @@ export function ActiveJobScreen({ navigate, goBack, systemInsets = {} }) {
       return (
         <View style={styles.actionGroup}>
           {renderWaitCard()}
-          {renderAdjustmentBanner()}
+          {!isVerificationJob ? renderAdjustmentBanner() : null}
           <Pressable style={styles.primaryAction} onPress={() => handleStatusChange('work_started')}>
             <Ionicons name="play-outline" size={18} color="#ffffff" />
             <Text style={styles.primaryActionText}>Job started</Text>
           </Pressable>
-          {typeof navigate === 'function' ? (
+          {!isVerificationJob && typeof navigate === 'function' ? (
             <Pressable style={styles.secondaryAction} onPress={openAdjustmentDetails}>
               <Ionicons name="swap-horizontal-outline" size={18} color={colors.brandDark} />
               <Text style={styles.secondaryActionText}>Adjust service / price</Text>
@@ -1330,15 +1333,21 @@ export function ActiveJobScreen({ navigate, goBack, systemInsets = {} }) {
     if (activeJob.status === 'work_started') {
       return (
         <View style={styles.actionGroup}>
-          {renderAdjustmentBanner()}
+          {!isVerificationJob ? renderAdjustmentBanner() : null}
           <View style={[styles.infoBanner, { backgroundColor: '#eff6ff', borderColor: '#bfdbfe' }]}>
             <Ionicons name="build-outline" size={18} color="#1d4ed8" />
             <View style={styles.infoBannerBody}>
-              <Text style={styles.infoBannerTitle}>Job in progress</Text>
-              <Text style={styles.infoBannerText}>Complete the work, then confirm the job is done.</Text>
+              <Text style={styles.infoBannerTitle}>
+                {isVerificationJob ? 'Verification job in progress' : 'Job in progress'}
+              </Text>
+              <Text style={styles.infoBannerText}>
+                {isVerificationJob
+                  ? 'Complete the work at R0 so the customer can verify you for this service option.'
+                  : 'Complete the work, then confirm the job is done.'}
+              </Text>
             </View>
           </View>
-          {typeof navigate === 'function' ? (
+          {!isVerificationJob && typeof navigate === 'function' ? (
             <Pressable style={styles.secondaryAction} onPress={openAdjustmentDetails}>
               <Ionicons name="swap-horizontal-outline" size={18} color={colors.brandDark} />
               <Text style={styles.secondaryActionText}>Adjust service / price</Text>
@@ -1456,7 +1465,9 @@ export function ActiveJobScreen({ navigate, goBack, systemInsets = {} }) {
             <View style={styles.metaCard}>
               <Text style={styles.metaLabel}>Price details</Text>
               <Text style={styles.metaValue}>
-                {`${serviceName}\nFinal total: ${formatCurrency(finalPriceAmount)}${effectiveWaitFee > 0 ? `\nIncludes waiting: ${formatCurrency(effectiveWaitFee)}` : ''}`}
+                {isVerificationJob
+                  ? `${serviceName}\nVerification Job\nR0 (Unpaid verification)\nCompleting this job allows the customer to verify you.`
+                  : `${serviceName}\nFinal total: ${formatCurrency(finalPriceAmount)}${effectiveWaitFee > 0 ? `\nIncludes waiting: ${formatCurrency(effectiveWaitFee)}` : ''}`}
               </Text>
             </View>
           </View>
@@ -1631,8 +1642,12 @@ export function ActiveJobScreen({ navigate, goBack, systemInsets = {} }) {
         <View style={[styles.ratingOverlay, { paddingTop: topInset + 28, paddingBottom: bottomInset + 28 }]}>
           <View style={styles.completionCard}>
             <View style={styles.completionHeader}>
-              <Text style={styles.ratingTitle}>Job completed</Text>
-              <Text style={styles.ratingCopy}>Add proof photos before billing is finalized.</Text>
+              <Text style={styles.ratingTitle}>{isVerificationJob ? 'Complete verification job' : 'Job completed'}</Text>
+              <Text style={styles.ratingCopy}>
+                {isVerificationJob
+                  ? 'Add proof photos before finishing this R0 verification job.'
+                  : 'Add proof photos before billing is finalized.'}
+              </Text>
             </View>
 
             <View style={styles.photoActions}>

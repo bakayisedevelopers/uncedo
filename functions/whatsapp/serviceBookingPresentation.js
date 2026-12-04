@@ -160,6 +160,7 @@ function formatWhatsAppSubmittedRequestConfirmation({
   answers = {},
   quote = {},
   location = null,
+  isVerificationJob = false,
 } = {}) {
   const serviceLabel = safeLabel(service.label || service.id || 'Uncedo service', 180);
   const optionTitle = safeLabel(selectedOption?.title || quote?.selectedOptionTitle || '', 140);
@@ -206,23 +207,31 @@ function formatWhatsAppSubmittedRequestConfirmation({
   const total = Number(quote?.total);
   const normalizedCurrency = String(quote?.currency || 'ZAR').trim().toUpperCase();
   const currency = /^[A-Z]{3}$/.test(normalizedCurrency) ? normalizedCurrency : 'ZAR';
-  const formattedAmount = Number.isFinite(total) && total > 0
-    ? (currency === 'ZAR' ? `R${total.toFixed(2)}` : `${currency} ${total.toFixed(2)}`)
-    : '';
+  const formattedAmount = isVerificationJob
+    ? 'FREE (R0.00 — Helper Verification Job)'
+    : (Number.isFinite(total) && total > 0
+      ? (currency === 'ZAR' ? `R${total.toFixed(2)}` : `${currency} ${total.toFixed(2)}`)
+      : '');
 
   const summaryLines = [
     `🛠️ *Service:* ${serviceLabel}`,
     optionTitle ? `✨ *Option:* ${optionTitle}` : '',
     locationLine,
-    formattedAmount ? `💰 *Quote:* ${formattedAmount}` : '',
+    formattedAmount ? `${isVerificationJob ? '💰 *Price:*' : '💰 *Quote:*'} ${formattedAmount}` : '',
   ].filter(Boolean);
 
   const sections = [
-    '🎉 *Awesome — your service request is confirmed!*',
+    isVerificationJob
+      ? '🎉 *Awesome — your free verification request is confirmed!*'
+      : '🎉 *Awesome — your service request is confirmed!*',
     `*Request summary*\n${summaryLines.join('\n')}`,
     detailLines.length ? `📋 *Your details:*\n${detailLines.join('\n')}` : '',
-    '*_PRICES CAN BE NEGOTIATED WITH THE HELPER ONCE THEY ARRIVE (you can adjust details or negotiate, subject to helper approval)._*',
-    '🔍 We’re now reaching out to nearby verified helpers for you. Hang tight — we’ll message you right here as soon as a helper accepts! 🙌',
+    isVerificationJob
+      ? ''
+      : '*_PRICES CAN BE NEGOTIATED WITH THE HELPER ONCE THEY ARRIVE (you can adjust details or negotiate, subject to helper approval)._*',
+    isVerificationJob
+      ? '🔍 We’re now reaching out to nearby unverified helpers for this free R0 verification job. Hang tight — we’ll message you right here as soon as a helper accepts, and you’ll be asked for a rating and photos afterwards! 🙌'
+      : '🔍 We’re now reaching out to nearby verified helpers for you. Hang tight — we’ll message you right here as soon as a helper accepts! 🙌',
   ].filter(Boolean);
 
   return formatWhatsAppText(sections.join('\n\n'));
@@ -670,6 +679,71 @@ function formatWhatsAppMissingHomeAddressPrompt({ service = {} } = {}) {
   };
 }
 
+function formatWhatsAppVerificationBookingChoicePrompt({
+  service = {},
+  selectedOption = null,
+  unverifiedCount = 0,
+  verifiedQuote = {},
+} = {}) {
+  const serviceLabel = safeLabel(service.label || service.id || 'Selected service', 100);
+  const optionTitle = safeLabel(selectedOption?.title || verifiedQuote?.selectedOptionTitle || '', 70);
+  const displayService = optionTitle && !serviceLabel.includes(optionTitle)
+    ? `${serviceLabel} — ${optionTitle}`
+    : serviceLabel;
+  const count = Math.max(1, Number(unverifiedCount || 0) || 1);
+  const formattedVerifiedAmount = formatQuoteMoney(verifiedQuote);
+  const helperWord = count === 1 ? 'unverified helper' : 'unverified helpers';
+  const verbWord = count === 1 ? 'is' : 'are';
+  const text = formatWhatsAppText(
+    `🛠️ *${displayService}*\n\n✨ *${count} ${helperWord}* ${verbWord} available nearby!\n\n• *Unverified helper (Free R0):* Verification jobs are *FREE (R0)* so a pending helper can complete the work and you can review & verify them afterward.\n• *Verified helper (${formattedVerifiedAmount}):* Standard paid booking with a verified helper.\n\nWhich option would you like to book?`,
+  ).slice(0, 1024);
+
+  return {
+    text,
+    interactive: {
+      type: 'button',
+      body: { text },
+      action: {
+        buttons: [
+          { type: 'reply', reply: { id: 'wa_book_verify_free', title: 'Unverified (Free R0)' } },
+          { type: 'reply', reply: { id: 'wa_book_verify_paid', title: 'Verified helper' } },
+        ],
+      },
+    },
+  };
+}
+
+function formatWhatsAppVerificationExhaustedPrompt({ request = {} } = {}) {
+  const requestId = String(request.id || '').trim();
+  const rawSummary = safeLabel(
+    request.reelTitle
+      || request.requestPayload?.reelTitle
+      || request.serviceSummary
+      || request.subject
+      || '',
+    140,
+  );
+  const cleanedSummary = rawSummary.replace(/^[a-z][a-z0-9 _-]{1,40}:\s*/i, '').trim() || rawSummary;
+  const servicePhrase = cleanedSummary ? `*${cleanedSummary}*` : 'your service';
+  const body = formatWhatsAppText(
+    `😔 *No unverified helpers accepted right now*\n\nNearby unverified helpers for ${servicePhrase} were unable to accept this free verification job.\n\nWould you like to proceed with a regular *verified helper* (standard pricing and payment options), or cancel this request?`,
+  ).slice(0, 1024);
+
+  return {
+    text: body,
+    interactive: {
+      type: 'button',
+      body: { text: body },
+      action: {
+        buttons: [
+          { type: 'reply', reply: { id: `wa_verify_fallback_paid_${requestId}`.slice(0, 250), title: 'Use verified helper' } },
+          { type: 'reply', reply: { id: `wa_verify_fallback_cancel_${requestId}`.slice(0, 250), title: 'Cancel request' } },
+        ],
+      },
+    },
+  };
+}
+
 module.exports = {
   formatVerifiedWhatsAppNextQuestion,
   formatWhatsAppBookingConfirmation,
@@ -683,6 +757,8 @@ module.exports = {
   formatWhatsAppSavedAddressConfirmationPrompt,
   formatWhatsAppServiceOptionPrompt,
   formatWhatsAppSubmittedRequestConfirmation,
+  formatWhatsAppVerificationBookingChoicePrompt,
+  formatWhatsAppVerificationExhaustedPrompt,
   renderMissingWhatsAppQuestions,
 };
 

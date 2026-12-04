@@ -57,7 +57,7 @@ export function normalizeHelperServiceOffering(id = '', data = {}) {
     applicationMode: optionId ? 'option' : String(data.applicationMode || 'service').trim().toLowerCase(),
     serviceName: String(data.serviceName || data.name || data.label || serviceId).trim(),
     status: String(data.status || 'pending').trim().toLowerCase(),
-    active: data.active === true,
+    active: data.active !== false,
     approved: data.approved === true,
     verified: data.verified === true,
     photos: (Array.isArray(data.photos) ? data.photos : []).map(normalizePhoto).filter(Boolean),
@@ -93,6 +93,7 @@ export async function submitHelperServiceOffering({
   optionTitle = '',
   offeringId = '',
   photos = [],
+  active = true,
 }) {
   const { db } = getFirebaseClients();
   const normalizedOptionId = normalizeId(optionId);
@@ -109,7 +110,7 @@ export async function submitHelperServiceOffering({
     applicationMode: normalizedOptionId ? 'option' : 'service',
     serviceName: String(serviceName || serviceId).trim(),
     status: 'pending',
-    active: false,
+    active: active !== false,
     approved: false,
     verified: false,
     photos: normalizedPhotos,

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Check, ChevronDown, ChevronRight, Copy, CornerDownRight, GitBranch, Image as ImageIcon, ListPlus, Loader2, Package, Pencil, Plus, RotateCcw, Sparkles, Trash2, Wrench, X, ZoomIn } from 'lucide-react';
+import { ArrowLeft, BadgeCheck, Check, ChevronDown, ChevronRight, Copy, CornerDownRight, GitBranch, Image as ImageIcon, ListPlus, Loader2, Package, Pencil, Plus, RotateCcw, Sparkles, Trash2, Wrench, X, ZoomIn } from 'lucide-react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { Badge, Card, ConfirmDialog, EmptyState, LoadingState, SectionTitle } from '../components/ui';
 import { getAdminCatalogCategories } from '../constants/serviceCatalog';
@@ -73,6 +73,11 @@ function createServiceOptionDraft(option = {}, index = 0) {
     price: Number(option.price ?? option.priceAdder ?? 0),
     selectedQuestionIds: Array.isArray(option.selectedQuestionIds) ? option.selectedQuestionIds : [],
     requiresNoOptionSpecificQuestions: Boolean(option.requiresNoOptionSpecificQuestions),
+    autoApproveOptionIds: [...new Set(
+      (Array.isArray(option.autoApproveOptionIds) ? option.autoApproveOptionIds : [])
+        .map((id) => String(id || '').trim().toLowerCase())
+        .filter(Boolean),
+    )],
   };
 }
 
@@ -106,10 +111,18 @@ function normalizeServiceOptions(options = [], questions = null) {
     ? new Set(questions.filter(isOptionSpecificQuestion).map((q) => String(q.id || '').trim()).filter(Boolean))
     : null;
 
-  const cleaned = (Array.isArray(options) ? options : [])
-    .filter((option) => String(option.title || '').trim() || String(option.description || '').trim())
-    .map((option, index) => ({
-      id: String(option.id || slugify(option.title) || `option_${index + 1}`).trim(),
+  const rawFiltered = (Array.isArray(options) ? options : [])
+    .filter((option) => String(option.title || '').trim() || String(option.description || '').trim());
+  const resolvedIds = rawFiltered.map((option, index) => (
+    String(option.id || slugify(option.title) || `option_${index + 1}`).trim()
+  ));
+  const validOptionIdSet = new Set(resolvedIds.map((id) => id.toLowerCase()).filter(Boolean));
+
+  const cleaned = rawFiltered.map((option, index) => {
+    const selfId = resolvedIds[index];
+    const selfLower = selfId.toLowerCase();
+    return {
+      id: selfId,
       title: String(option.title || '').trim(),
       description: String(option.description || '').trim(),
       feedTitle: String(option.feedTitle || '').trim(),
@@ -122,7 +135,13 @@ function normalizeServiceOptions(options = [], questions = null) {
         .map((id) => String(id || '').trim())
         .filter((id) => Boolean(id) && (!allowedOptionSpecificIds || allowedOptionSpecificIds.has(id))),
       requiresNoOptionSpecificQuestions: Boolean(option.requiresNoOptionSpecificQuestions),
-    }));
+      autoApproveOptionIds: [...new Set(
+        (Array.isArray(option.autoApproveOptionIds) ? option.autoApproveOptionIds : [])
+          .map((id) => String(id || '').trim().toLowerCase())
+          .filter((id) => Boolean(id) && id !== selfLower && validOptionIdSet.has(id)),
+      )],
+    };
+  });
 
   return enforceExclusiveServiceOptionQuestions(cleaned, allowedOptionSpecificIds);
 }
@@ -348,6 +367,9 @@ function getOptionHighlight(option = {}, baselineOptions = []) {
   }
   if (!sameSortedStrings(option?.selectedQuestionIds, baseline?.selectedQuestionIds)) {
     changedFields.add('selectedQuestionIds');
+  }
+  if (!sameSortedStrings(option?.autoApproveOptionIds, baseline?.autoApproveOptionIds)) {
+    changedFields.add('autoApproveOptionIds');
   }
 
   return changedFields.size > 0 ? { status: 'updated', changedFields } : null;
@@ -599,6 +621,30 @@ function ServiceOptionEditor({
     () => allQuestions.some((q) => hasQuestionDependency(q) || q.type === 'dependent'),
     [allQuestions],
   );
+  const selfOptionId = useMemo(
+    () => String(option?.id || slugify(option?.title || '') || '').trim().toLowerCase(),
+    [option?.id, option?.title],
+  );
+  const linkableSiblingOptions = useMemo(
+    () => (Array.isArray(siblingOptions) ? siblingOptions : [])
+      .map((candidate, index) => {
+        const candId = String(candidate?.id || slugify(candidate?.title || '') || `option_${index + 1}`).trim().toLowerCase();
+        const candTitle = String(candidate?.title || '').trim();
+        return {
+          draftKey: candidate?.draftKey || candId || `sibling_${index}`,
+          id: candId,
+          title: candTitle,
+          price: Number(candidate?.price ?? 0),
+        };
+      })
+      .filter((candidate) => (
+        Boolean(candidate.id)
+        && Boolean(candidate.title)
+        && candidate.draftKey !== option.draftKey
+        && candidate.id !== selfOptionId
+      )),
+    [option.draftKey, selfOptionId, siblingOptions],
+  );
 
   const handlePriceChange = (rawValue) => {
     onChange({ ...option, price: coerceSliderValue(rawValue, 0, 2000, 5) });
@@ -714,6 +760,19 @@ function ServiceOptionEditor({
     }
     const nextIds = exists ? currentIds.filter((id) => id !== cleanQid) : [...currentIds, cleanQid];
     onChange({ ...option, selectedQuestionIds: nextIds });
+  };
+
+  const toggleAutoApproveOptionId = (siblingId) => {
+    const cleanId = String(siblingId || '').trim().toLowerCase();
+    if (!cleanId || cleanId === selfOptionId) return;
+    const currentIds = (Array.isArray(option.autoApproveOptionIds) ? option.autoApproveOptionIds : [])
+      .map((id) => String(id || '').trim().toLowerCase())
+      .filter(Boolean);
+    const exists = currentIds.includes(cleanId);
+    const nextIds = exists
+      ? currentIds.filter((id) => id !== cleanId)
+      : [...currentIds, cleanId];
+    onChange({ ...option, autoApproveOptionIds: nextIds });
   };
 
   const hasUnsavedAiPreview = isDataUrlImage(option.imageUrl);
@@ -989,6 +1048,67 @@ function ServiceOptionEditor({
             Only non-dependent option-specific questions can be assigned here; dependent follow-up questions unlock automatically from their parent question.
           </p>
         ) : null}
+      </div>
+
+      <div className={`min-w-0 rounded-[20px] border p-3 space-y-3 ${
+        changed.has('autoApproveOptionIds')
+          ? AI_CARD_HIGHLIGHT_CLASS
+          : 'border-white/10 bg-ink-950/35'
+      }`}>
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <BadgeCheck className="h-4 w-4 shrink-0 text-teal-300" />
+              <p className="text-xs font-bold uppercase tracking-[0.18em] text-ink-200">
+                Verification · Auto-approve sibling options
+              </p>
+              {changed.has('autoApproveOptionIds') ? <AiChangeBadge status={highlight?.status || 'updated'} /> : null}
+            </div>
+            <p className="mt-1 text-xs text-ink-300">
+              Select sibling options in this service that automatically get approved (and added if needed) when a helper gets verified for this option. Leave empty to approve only this option.
+            </p>
+          </div>
+          {(Array.isArray(option.autoApproveOptionIds) ? option.autoApproveOptionIds : []).length > 0 ? (
+            <span className="rounded-lg border border-teal-400/35 bg-teal-500/15 px-2.5 py-1 text-[11px] font-bold text-teal-200">
+              {option.autoApproveOptionIds.length} linked
+            </span>
+          ) : null}
+        </div>
+
+        {linkableSiblingOptions.length > 0 ? (
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            {linkableSiblingOptions.map((sibling) => {
+              const selectedSet = new Set(
+                (Array.isArray(option.autoApproveOptionIds) ? option.autoApproveOptionIds : [])
+                  .map((id) => String(id || '').trim().toLowerCase()),
+              );
+              const isChecked = selectedSet.has(sibling.id);
+              return (
+                <label
+                  key={sibling.draftKey}
+                  className={`flex min-w-0 cursor-pointer items-center gap-2.5 rounded-xl border px-3 py-2 text-xs transition ${
+                    isChecked
+                      ? 'border-teal-400/45 bg-teal-500/15 text-white'
+                      : 'border-white/10 bg-ink-950/40 text-ink-200 hover:border-white/20'
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    className="shrink-0"
+                    checked={isChecked}
+                    onChange={() => toggleAutoApproveOptionId(sibling.id)}
+                  />
+                  <span className="min-w-0 flex-1 truncate font-medium">{sibling.title}</span>
+                  <span className="shrink-0 font-mono text-[11px] text-ink-300">R{sibling.price}</span>
+                </label>
+              );
+            })}
+          </div>
+        ) : (
+          <p className="text-[11px] text-ink-400">
+            Add another service option to link sibling auto-approvals here.
+          </p>
+        )}
       </div>
     </div>
   );
@@ -3115,12 +3235,17 @@ export default function ServiceDetailsPage() {
         const feedDescription = String(opt?.feedDescription || '').trim();
         const requiredTools = normalizeKitList(opt?.requiredTools);
         const requiredConsumables = normalizeKitList(opt?.requiredConsumables);
+        const autoApproveOptionIds = [...new Set(
+          (Array.isArray(opt?.autoApproveOptionIds) ? opt.autoApproveOptionIds : [])
+            .map((id) => String(id || '').trim().toLowerCase())
+            .filter(Boolean),
+        )];
         if (uri) {
           if (opt.id) existingServiceOptImages.set(String(opt.id).toLowerCase(), uri);
           if (opt.title) existingServiceOptImages.set(slugify(opt.title), uri);
         }
-        if (feedTitle || feedDescription || requiredTools.length || requiredConsumables.length) {
-          const copy = { feedTitle, feedDescription, requiredTools, requiredConsumables };
+        if (feedTitle || feedDescription || requiredTools.length || requiredConsumables.length || autoApproveOptionIds.length) {
+          const copy = { feedTitle, feedDescription, requiredTools, requiredConsumables, autoApproveOptionIds };
           if (opt.id) existingServiceOptCopy.set(String(opt.id).toLowerCase(), copy);
           if (opt.title) existingServiceOptCopy.set(slugify(opt.title), copy);
         }
@@ -3222,6 +3347,9 @@ export default function ServiceDetailsPage() {
               feedDescription: opt.feedDescription || matchedCopy?.feedDescription || '',
               requiredTools: normalizeKitList(opt?.requiredTools?.length ? opt.requiredTools : matchedCopy?.requiredTools),
               requiredConsumables: normalizeKitList(opt?.requiredConsumables?.length ? opt.requiredConsumables : matchedCopy?.requiredConsumables),
+              autoApproveOptionIds: Array.isArray(opt?.autoApproveOptionIds) && opt.autoApproveOptionIds.length
+                ? opt.autoApproveOptionIds
+                : (matchedCopy?.autoApproveOptionIds || []),
             }, idx);
           }),
           allowedAiOptionSpecificIds,

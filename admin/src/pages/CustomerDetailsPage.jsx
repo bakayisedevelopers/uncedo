@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, Check, Copy, MapPin, MessageSquare, RefreshCw, ShieldAlert } from 'lucide-react';
+import { ArrowLeft, BadgeCheck, Check, Copy, MapPin, MessageSquare, RefreshCw, ShieldAlert } from 'lucide-react';
 import { Link, useParams } from 'react-router-dom';
 import { ConfirmDialog } from '../components/ui';
 import {
@@ -8,6 +8,7 @@ import {
   listRecentServiceRequests,
   listRewardAccountSummaries,
   updateCustomerModeration,
+  updateCustomerVerifyingStatus,
 } from '../services/adminService';
 import { matchCustomerRequests } from '../utils/adminDirectory';
 import {
@@ -134,6 +135,30 @@ export default function CustomerDetailsPage() {
     }
   };
 
+  const handleToggleVerifyingCustomer = async () => {
+    if (!customer) return;
+    const nextValue = !Boolean(customer.verifyingCustomer);
+    setIsMutating(true);
+    setActionError('');
+    try {
+      const updated = await updateCustomerVerifyingStatus({
+        uid: customer.uid,
+        identityId: customer.identityId,
+        isGuest: Boolean(customer.isGuest),
+        verifyingCustomer: nextValue,
+      });
+      if (updated) {
+        setCustomer(updated);
+      } else {
+        await load();
+      }
+    } catch (error) {
+      setActionError(error?.message || 'Unable to update Verifying Customer status.');
+    } finally {
+      setIsMutating(false);
+    }
+  };
+
   if (isLoading && !customer) {
     return <CustomerDetailsSkeleton />;
   }
@@ -211,6 +236,15 @@ export default function CustomerDetailsPage() {
             ) : (
               <span className="text-slate-400">WhatsApp not linked</span>
             )}
+            {customer.verifyingCustomer ? (
+              <>
+                <span aria-hidden="true" className="text-slate-600">·</span>
+                <span className="inline-flex items-center gap-1 rounded-md border border-teal-400/35 bg-teal-500/15 px-2 py-0.5 text-[11px] font-semibold text-teal-200">
+                  <BadgeCheck className="h-3 w-3" />
+                  Verifying Customer
+                </span>
+              </>
+            ) : null}
           </div>
 
           <h1 className="truncate text-2xl font-semibold tracking-tight text-white sm:text-3xl">
@@ -242,6 +276,20 @@ export default function CustomerDetailsPage() {
             <MessageSquare className="h-3.5 w-3.5" />
             WhatsApp messages
           </Link>
+
+          <button
+            type="button"
+            disabled={isMutating}
+            onClick={handleToggleVerifyingCustomer}
+            className={`inline-flex min-h-[40px] shrink-0 items-center gap-2 whitespace-nowrap rounded-xl border px-3.5 py-2 text-xs font-semibold transition disabled:opacity-60 ${
+              customer.verifyingCustomer
+                ? 'border-teal-400/40 bg-teal-500/20 text-teal-100 hover:bg-teal-500/30'
+                : 'border-white/15 bg-white/5 text-slate-200 hover:bg-white/10'
+            }`}
+          >
+            <BadgeCheck className="h-3.5 w-3.5" />
+            {customer.verifyingCustomer ? 'Verifying Customer: On' : 'Mark Verifying Customer'}
+          </button>
 
           <button
             type="button"
@@ -460,6 +508,35 @@ export default function CustomerDetailsPage() {
                 <dd className="mt-1 font-mono text-sm text-white">{customer.referralCode || customer.referralSlug || 'None'}</dd>
               </div>
             </dl>
+          </div>
+
+          <div className="p-6">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-semibold text-white">Verifying Customer role</h2>
+                <p className="mt-1 text-xs text-slate-400">
+                  Allows this customer on WhatsApp to book nearby unverified helpers for free (R0) verification jobs and approve their service options via rating & work photos.
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={Boolean(customer.verifyingCustomer)}
+                disabled={isMutating}
+                onClick={handleToggleVerifyingCustomer}
+                className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer items-center rounded-full border transition disabled:opacity-50 ${
+                  customer.verifyingCustomer
+                    ? 'border-teal-400/50 bg-teal-500'
+                    : 'border-white/15 bg-white/10'
+                }`}
+              >
+                <span
+                  className={`inline-block h-5 w-5 transform rounded-full bg-white transition ${
+                    customer.verifyingCustomer ? 'translate-x-6' : 'translate-x-1'
+                  }`}
+                />
+              </button>
+            </div>
           </div>
 
           <div className="p-6">

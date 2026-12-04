@@ -8,6 +8,7 @@ const REQUEST_STATUS_LABELS = Object.freeze({
   busy_helper_confirmation: 'waiting for your confirmation on an available busy helper',
   helper_queued: 'queued with a helper finishing their current job',
   no_helper_available: 'waiting for another matching attempt',
+  verification_exhausted: 'awaiting your choice to use a verified helper or cancel',
   accepted: 'assigned to a helper',
   driving: 'with your helper travelling to the service location',
   en_route: 'with your helper on the way',

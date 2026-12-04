@@ -53,6 +53,9 @@ export function resolveOfferPaymentType(offer) {
     .trim()
     .toLowerCase();
 
+  if (offer?.isVerificationJob === true || rawType === 'verification_free') {
+    return 'verification_free';
+  }
   if (rawType === 'cash') return 'cash';
   if (
     rawType === 'card'
@@ -343,10 +346,15 @@ export function buildOfferNotificationPayload(
   const payoutAmount = payoutAmountOverride !== null && payoutAmountOverride !== undefined
     ? Number(payoutAmountOverride)
     : Number(offer?.payoutEstimate || 0);
-  const payoutText = payoutAmount > 0 ? formatRand(payoutAmount) : 'New job';
-  const isBusyFallback = String(offer?.offerType || '').trim().toLowerCase() === 'busy_helper_fallback';
   const paymentType = resolveOfferPaymentType(offer);
-  const paymentLabel = paymentType === 'card' ? 'Card' : paymentType === 'cash' ? 'Cash' : '';
+  const isVerificationJob = offer?.isVerificationJob === true || paymentType === 'verification_free';
+  const payoutText = isVerificationJob
+    ? 'R0 (Unpaid verification)'
+    : payoutAmount > 0 ? formatRand(payoutAmount) : 'New job';
+  const isBusyFallback = !isVerificationJob && String(offer?.offerType || '').trim().toLowerCase() === 'busy_helper_fallback';
+  const paymentLabel = isVerificationJob
+    ? 'Free Verification (R0)'
+    : paymentType === 'card' ? 'Card' : paymentType === 'cash' ? 'Cash' : '';
   const timingLabel = resolveOfferTimingLabel(offer, isBusyFallback);
   const expiresAt = Number(offer?.offerExpiresAt || 0);
   const secondsLeft = expiresAt > nowMs ? Math.max(1, Math.ceil((expiresAt - nowMs) / 1000)) : 0;
@@ -354,7 +362,9 @@ export function buildOfferNotificationPayload(
   const offerRevision = Math.max(0, Number(offer?.offerRevision || 0) || 0);
 
   const details = extractOfferDetails(offer, offerTitle, catalogEntries);
-  const titlePrefix = isBusyFallback ? 'Next Job Offer' : 'New Job Offer';
+  const titlePrefix = isVerificationJob
+    ? 'Verification Job Offer'
+    : isBusyFallback ? 'Next Job Offer' : 'New Job Offer';
   const title = `${titlePrefix} · ${offerTitle} (${payoutText})`;
 
   const lines = [`${customerName} | ${areaText}`];
@@ -364,6 +374,9 @@ export function buildOfferNotificationPayload(
   if (secondsLeft > 0) metaParts.push(`${secondsLeft}s window`);
   if (metaParts.length > 0) {
     lines.push(metaParts.join(' · '));
+  }
+  if (isVerificationJob) {
+    lines.push('Completing this free job allows the customer to verify you for this service option.');
   }
   if (details.summaryText) {
     lines.push(details.summaryText);

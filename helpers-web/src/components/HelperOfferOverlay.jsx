@@ -88,8 +88,14 @@ export function HelperOfferOverlay({ onNavigate }) {
   }
 
   const serverVerifiedHelper = String(profile?.verificationStatus || '').trim().toLowerCase() === 'verified';
-  const isBusyFallback = String(activeOffer.offerType || '').trim().toLowerCase() === 'busy_helper_fallback';
-  const canRespond = Boolean(user?.uid && (evaluation?.fullyVerified || serverVerifiedHelper) && (!activeRequest || isBusyFallback));
+  const paymentType = resolveOfferPaymentType(activeOffer);
+  const isVerificationOffer = activeOffer.isVerificationJob === true || paymentType === 'verification_free';
+  const isBusyFallback = !isVerificationOffer && String(activeOffer.offerType || '').trim().toLowerCase() === 'busy_helper_fallback';
+  const canRespond = Boolean(
+    user?.uid
+    && (evaluation?.fullyVerified || serverVerifiedHelper || (isVerificationOffer && evaluation?.verificationDispatchReady))
+    && (!activeRequest || isBusyFallback),
+  );
 
   const catalogEntries = Array.isArray(allCatalog) && allCatalog.length > 0 ? allCatalog : catalog;
   const displayMeta = resolveOfferDisplayMeta(activeOffer, catalogEntries);
@@ -101,11 +107,10 @@ export function HelperOfferOverlay({ onNavigate }) {
     || activeOffer.requestPayload?.address
     || activeOffer.serviceAddress
     || 'Location pending';
-  const payoutAmount =
-    activeOffer.payoutEstimate
-    ?? resolveHelperPayoutAmount(activeOffer);
+  const payoutAmount = isVerificationOffer
+    ? 0
+    : (activeOffer.payoutEstimate ?? resolveHelperPayoutAmount(activeOffer));
 
-  const paymentType = resolveOfferPaymentType(activeOffer);
   const offerDetails = extractOfferDetails(activeOffer, offerTitle, catalogEntries);
   const hasOfferDetails = Boolean(
     offerDetails.summaryText
@@ -157,7 +162,9 @@ export function HelperOfferOverlay({ onNavigate }) {
         <div className="relative z-10 p-5 sm:p-6 space-y-3.5">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] font-black uppercase tracking-[0.11em] text-tealbrand-800">
-              {isBusyFallback ? 'Next job offer · After current job' : 'Incoming helper offer'}
+              {isVerificationOffer
+                ? 'Verification Job Offer'
+                : isBusyFallback ? 'Next job offer · After current job' : 'Incoming helper offer'}
             </span>
             {activeOfferExpiresAt > 0 && (
               <span
@@ -181,10 +188,10 @@ export function HelperOfferOverlay({ onNavigate }) {
             </div>
             <div className="shrink-0 rounded-2xl bg-tealbrand-800 px-3.5 py-2 text-center">
               <div className="text-[10px] font-bold uppercase tracking-wider text-tealbrand-100 leading-none mb-0.5">
-                Your payout
+                {isVerificationOffer ? 'Verification' : 'Your payout'}
               </div>
               <span className="tabular-nums-mono text-base font-extrabold text-white">
-                {formatRand(payoutAmount)}
+                {isVerificationOffer ? 'R0' : formatRand(payoutAmount)}
               </span>
             </div>
           </div>
@@ -236,8 +243,12 @@ export function HelperOfferOverlay({ onNavigate }) {
             </div>
           )}
 
-          {/* Customer Payment Type (Borderless, Centered Row) */}
-          {paymentType && (
+          {/* Customer Payment Type or Verification Notice */}
+          {isVerificationOffer ? (
+            <div className="rounded-[14px] border border-tealbrand-200 bg-tealbrand-50 px-3.5 py-2.5 text-xs font-semibold text-tealbrand-900 leading-relaxed">
+              <strong className="font-extrabold">R0 (Unpaid verification):</strong> Completing this job allows the customer to verify you for this service option via their rating and work photos.
+            </div>
+          ) : paymentType && (
             <div className="px-3 py-1 flex items-center justify-center gap-2">
               {paymentType === 'card' ? (
                 <CreditCard className="h-4 w-4 text-tealbrand-700 shrink-0" aria-hidden="true" />
