@@ -212,70 +212,99 @@ function getHelperOnboardingStatus(profile, { serviceCatalog = [], serviceCatalo
       && Array.isArray(offering.photos)
       && offering.photos.length > 0;
   });
+  const hasVerificationServiceOfferings = helperServiceOfferings.some((offering) => {
+    const svcKey = String(offering.serviceId || '').trim().toLowerCase();
+    const catalogEntry = catalogById.get(svcKey) || null;
+    if (serviceCatalogResolved && !catalogEntry) return false;
+    const requiresPerOption = Array.isArray(catalogEntry?.options) && catalogEntry.options.length > 0 && catalogEntry.optionApplicationMode !== 'unified';
+    const hasOptionOrUnified = !requiresPerOption || Boolean(String(offering.optionId || '').trim());
+    const inherited = catalogEntry?.type === 'bundle' && catalogEntry?.inheritBundleImages !== false;
+    return ['approved', 'pending'].includes(String(offering.status || '').toLowerCase())
+      && offering.active !== false
+      && hasOptionOrUnified
+      && (inherited || (Array.isArray(offering.photos) && offering.photos.length > 0));
+  });
   const hasProfilePhoto = Boolean(String(profile?.profilePhoto || profile?.selfieUrl || '').trim());
   const hasName = Boolean(fullName || (firstName && lastName));
   const hasProviderType = providerType === 'individual' || providerType === 'business';
   const hasBusinessName = providerType !== 'business' || Boolean(businessName);
   const hasWhatsAppNumber = Boolean(String(profile?.phoneNumber || '').trim() || whatsappAuthenticated);
+  const clearanceStatusLower = String(profile?.policeClearanceStatus || '').trim().toLowerCase();
+  const clearanceApproved = profile?.policeClearanceRequired !== true || clearanceStatusLower === 'approved';
+  const accountRejected = String(profile?.verificationStatus || '').trim().toLowerCase() === 'rejected';
+  const verificationDispatchReady = Boolean(
+    hasName
+      && hasProviderType
+      && hasBusinessName
+      && hasWhatsAppNumber
+      && hasProfilePhoto
+      && hasAnyService
+      && serviceCatalogResolved
+      && hasVerificationServiceOfferings
+      && hasAgreement
+      && clearanceApproved
+      && hasPayout
+      && !accountRejected,
+  );
 
   if (!hasName) {
-    return { complete: false, step: 'profile', message: 'Add the helper name before going online.' };
+    return { complete: false, verificationDispatchReady, step: 'profile', message: 'Add the helper name before going online.' };
   }
 
   if (!hasProviderType) {
-    return { complete: false, step: 'profile', message: 'Choose whether the helper profile is an individual or a business.' };
+    return { complete: false, verificationDispatchReady, step: 'profile', message: 'Choose whether the helper profile is an individual or a business.' };
   }
 
   if (!hasBusinessName) {
-    return { complete: false, step: 'profile', message: 'Add the business name before going online.' };
+    return { complete: false, verificationDispatchReady, step: 'profile', message: 'Add the business name before going online.' };
   }
 
   if (!hasWhatsAppNumber) {
-    return { complete: false, step: 'profile', message: 'Add a WhatsApp number to complete your helper profile.' };
+    return { complete: false, verificationDispatchReady, step: 'profile', message: 'Add a WhatsApp number to complete your helper profile.' };
   }
 
   if (!hasProfilePhoto) {
-    return { complete: false, step: 'profile', message: 'Capture a helper profile selfie before going online.' };
+    return { complete: false, verificationDispatchReady, step: 'profile', message: 'Capture a helper profile selfie before going online.' };
   }
 
   if (!hasAnyService) {
-    return { complete: false, step: 'services', message: 'Add at least one helper offering before going online.' };
+    return { complete: false, verificationDispatchReady, step: 'services', message: 'Add at least one helper offering before going online.' };
   }
 
   if (!serviceCatalogResolved) {
-    return { complete: false, step: 'services', message: 'Loading the live service catalog...' };
+    return { complete: false, verificationDispatchReady, step: 'services', message: 'Loading the live service catalog...' };
   }
 
   if (!hasQualifiedServiceOfferings) {
-      return { complete: false, step: 'services', message: 'Add at least one approved offering with a portfolio or an approved inherited bundle before going online.' };
+    return { complete: false, verificationDispatchReady, step: 'services', message: 'Add at least one approved offering with a portfolio or an approved inherited bundle before going online.' };
   }
 
   if (!hasAgreement) {
-    return { complete: false, step: 'agreement', message: 'Accept the latest Helper Agreement before going online.' };
+    return { complete: false, verificationDispatchReady, step: 'agreement', message: 'Accept the latest Helper Agreement before going online.' };
   }
 
-  if (profile?.policeClearanceRequired === true
-    && String(profile?.policeClearanceStatus || '').trim().toLowerCase() !== 'approved') {
-    const clearanceStatus = String(profile?.policeClearanceStatus || '').trim().toLowerCase();
+  if (!clearanceApproved) {
     return {
       complete: false,
+      verificationDispatchReady,
       step: 'verification',
-      message: clearanceStatus === 'pending' || clearanceStatus === 'uploading'
+      message: clearanceStatusLower === 'pending' || clearanceStatusLower === 'uploading'
         ? 'Your police-clearance document is waiting for Uncedo review.'
         : 'Send your police-clearance document in your linked WhatsApp chat and wait for Uncedo review.',
     };
   }
 
   if (!hasPayout) {
-    return { complete: false, step: 'payout', message: 'Add verified payout details so Uncedo can pay your helper share.' };
+    return { complete: false, verificationDispatchReady, step: 'payout', message: 'Add verified payout details so Uncedo can pay your helper share.' };
   }
 
   if (!isVerified) {
-    return { complete: false, step: 'verification', message: 'Your account must be verified before you can accept helper jobs.' };
+    return { complete: false, verificationDispatchReady, step: 'verification', message: 'Your account must be verified before you can accept helper jobs.' };
   }
 
   return {
     complete: true,
+    verificationDispatchReady: true,
     step: null,
     message: 'Helper profile complete. You can go online, accept jobs, and receive payouts.',
   };
@@ -649,7 +678,7 @@ export function HelpersAppProvider({ children }) {
   }, [weeklyGroups]);
 
   const toggleOnlineStatus = async () => {
-    if (!onboardingStatus.complete) {
+    if (!onboardingStatus.complete && !onboardingStatus.verificationDispatchReady) {
       return { success: false, message: onboardingStatus.message };
     }
 

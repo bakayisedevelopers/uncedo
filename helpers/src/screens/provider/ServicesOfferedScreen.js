@@ -129,7 +129,7 @@ export function ServicesOfferedScreen({ navigate, goBack }) {
           <View style={styles.switchWrap}>
             <Text style={styles.switchLabel}>{offering.active ? 'On' : 'Off'}</Text>
             <Switch
-              disabled={saving || offering.status !== 'approved'}
+              disabled={saving || !['approved', 'pending'].includes(offering.status)}
               onValueChange={(value) => actions.toggleServiceOfferingActive({
                 serviceId: offering.serviceId,
                 serviceName: offering.serviceName,

@@ -925,4 +925,77 @@ test('persists reelTitle, reelDescription, and merged requiredTools/requiredCons
   assert.deepEqual(saved.requestPayload.requiredTools, ['Rat-tail comb', 'Sectioning clips', 'Curling tong']);
 });
 
+test('confirmVerificationDraft submits R0 verification booking and prepareVerificationFallbackQuote converts exhausted request to paid quote', async () => {
+  const operationsDb = createFirestoreMock({
+    ...catalog,
+    'users/verifying-cust-1': {
+      uid: 'verifying-cust-1',
+      role: 'customer',
+      verifyingCustomer: true,
+      whatsappGuestPrincipalIds: [],
+    },
+  });
+  const ops = createMarketplaceRequestOperations({
+    db: operationsDb,
+    admin: { firestore: { FieldValue: { serverTimestamp: () => 'server-time' } } },
+  });
+  const now = Date.parse('2026-04-14T10:00:00Z');
+
+  const created = await ops.createDraft({
+    requestId: 'ver-req-1',
+    principalId: 'verifying-cust-1',
+    categoryId: 'car_wash',
+    serviceIds: ['full_body_wash'],
+    structuredAnswers: answers,
+    channel: 'whatsapp',
+    identityId: 'wa_cust_1',
+    now,
+  });
+  assert.equal(created.code, 'created');
+
+  const confirmed = await ops.confirmVerificationDraft({
+    requestId: 'ver-req-1',
+    principalId: 'verifying-cust-1',
+    source: 'whatsapp',
+    paymentFlowVersion: 'explicit_v1',
+    walletAccountingVersion: 1,
+    now: now + 1000,
+  });
+  assert.equal(confirmed.code, 'submitted');
+  assert.equal(confirmed.status, 'matching');
+  assert.equal(confirmed.quote.total, 0);
+
+  let saved = operationsDb.documents.get('serviceRequests/ver-req-1');
+  assert.equal(saved.isVerificationJob, true);
+  assert.equal(saved.totalAmount, 0);
+  assert.equal(saved.preSelectedPaymentType, 'verification_free');
+  assert.equal(saved.paymentStatus, 'paid');
+  assert.equal(saved.noChargeReason, 'verification_job_free');
+  assert.equal(saved.helperPayoutBreakdown.helperAmount, 0);
+  assert.equal(saved.helperPayoutBreakdown.platformAmount, 0);
+
+  // Simulate verification exhaustion and customer opting to proceed with verified helper
+  saved.status = 'verification_exhausted';
+  saved.awaitingVerificationFallbackChoice = true;
+  operationsDb.documents.set('serviceRequests/ver-req-1', saved);
+
+  const fallbackQuoted = await ops.prepareVerificationFallbackQuote({
+    requestId: 'ver-req-1',
+    principalId: 'verifying-cust-1',
+    signalContext: { now: new Date('2026-04-14T10:05:00Z') },
+    now: now + 2000,
+  });
+  assert.equal(fallbackQuoted.code, 'quoted');
+  assert.ok(fallbackQuoted.quote.total > 0);
+
+  saved = operationsDb.documents.get('serviceRequests/ver-req-1');
+  assert.equal(saved.status, 'collecting_details');
+  assert.equal(saved.isVerificationJob, false);
+  assert.equal(saved.convertedFromVerificationJob, true);
+  assert.equal(saved.paymentStatus, 'unpaid');
+  assert.equal(saved.preSelectedPaymentType, null);
+  assert.ok(saved.totalAmount > 0);
+});
+
+
 

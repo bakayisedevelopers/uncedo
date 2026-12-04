@@ -736,9 +736,15 @@ export function HelperSessionProvider({ user, onNavigate, children }) {
       const currentProfile = latestProfileRef.current || {};
       const serverVerified = String(currentProfile?.verificationStatus || '').trim().toLowerCase() === 'verified';
       const isBusyFallback = String(offer.offerType || '').trim().toLowerCase() === 'busy_helper_fallback';
+      const isVerificationOffer = offer?.isVerificationJob === true;
+      const verifiedForOffer = Boolean(
+        latestEvaluationRef.current?.fullyVerified
+        || serverVerified
+        || (isVerificationOffer && latestEvaluationRef.current?.verificationDispatchReady),
+      );
       const canRespond = Boolean(
         user?.uid
-        && (latestEvaluationRef.current?.fullyVerified || serverVerified)
+        && verifiedForOffer
         && (!latestActiveRequestRef.current || isBusyFallback),
       );
 

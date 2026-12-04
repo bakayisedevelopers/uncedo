@@ -228,6 +228,7 @@ function buildHelperOfferPushPayload({
   const expiresAtMs = normalizeTimestampMs(request?.offerExpiresAt);
   const lastOfferAtMs = normalizeTimestampMs(request?.lastOfferAt) || nowMs;
   const isBusyFallback = String(request?.offerType || '').trim().toLowerCase() === 'busy_helper_fallback';
+  const isVerificationJob = request?.isVerificationJob === true;
 
   const offerTitle = String(
     request?.reelTitle
@@ -240,32 +241,43 @@ function buildHelperOfferPushPayload({
   const customerName = String(request?.customerName || 'Customer').trim() || 'Customer';
   const areaText = resolveOfferArea(request);
 
-  const numericPayout = payoutAmount !== null && payoutAmount !== undefined && Number.isFinite(Number(payoutAmount))
-    ? Number(payoutAmount)
-    : Number(
-        request?.helperPayoutBreakdown?.helperAmount
-        ?? request?.pricingSnapshot?.total
-        ?? request?.pricingSnapshot?.finalAmount
-        ?? 0,
-      );
-  const payoutText = numericPayout > 0 ? formatRand(numericPayout) : 'New job';
+  const numericPayout = isVerificationJob
+    ? 0
+    : (payoutAmount !== null && payoutAmount !== undefined && Number.isFinite(Number(payoutAmount))
+      ? Number(payoutAmount)
+      : Number(
+          request?.helperPayoutBreakdown?.helperAmount
+          ?? request?.pricingSnapshot?.total
+          ?? request?.pricingSnapshot?.finalAmount
+          ?? 0,
+        ));
+  const payoutText = isVerificationJob
+    ? 'R0 (Unpaid verification)'
+    : (numericPayout > 0 ? formatRand(numericPayout) : 'New job');
 
-  const paymentType = resolveOfferPaymentType(request);
-  const paymentLabel = paymentType === 'card' ? 'Card' : paymentType === 'cash' ? 'Cash' : '';
+  const paymentType = isVerificationJob ? '' : resolveOfferPaymentType(request);
+  const paymentLabel = isVerificationJob
+    ? 'Verification Job (Unpaid R0)'
+    : (paymentType === 'card' ? 'Card' : paymentType === 'cash' ? 'Cash' : '');
   const timingLabel = resolveOfferTimingLabel(request, isBusyFallback);
   const secondsLeft = expiresAtMs > nowMs ? Math.max(1, Math.ceil((expiresAtMs - nowMs) / 1000)) : 0;
 
   const details = extractOfferDetails(request, offerTitle);
-  const titlePrefix = isBusyFallback ? 'Next Job Offer' : 'New Job Offer';
+  const titlePrefix = isVerificationJob
+    ? 'Verification Job Offer'
+    : (isBusyFallback ? 'Next Job Offer' : 'New Job Offer');
   const title = `${titlePrefix} · ${offerTitle} (${payoutText})`;
 
   const lines = [`${customerName} | ${areaText}`];
   const metaParts = [];
-  if (paymentLabel) metaParts.push(`Payment: ${paymentLabel}`);
+  if (paymentLabel) metaParts.push(isVerificationJob ? paymentLabel : `Payment: ${paymentLabel}`);
   if (timingLabel) metaParts.push(`Timing: ${timingLabel}`);
   if (secondsLeft > 0) metaParts.push(`${secondsLeft}s window`);
   if (metaParts.length > 0) {
     lines.push(metaParts.join(' · '));
+  }
+  if (isVerificationJob) {
+    lines.push('Unpaid verification job: completing it lets the customer review and verify you for this service option.');
   }
   if (details.summaryText) {
     lines.push(details.summaryText);
@@ -321,6 +333,7 @@ function buildHelperOfferPushPayload({
       offerExpiresAt: String(expiresAtMs),
       lastOfferAt: String(lastOfferAtMs),
       isBusyFallback: isBusyFallback ? 'true' : 'false',
+      isVerificationJob: isVerificationJob ? 'true' : 'false',
       canRespond: 'true',
       title,
       body,

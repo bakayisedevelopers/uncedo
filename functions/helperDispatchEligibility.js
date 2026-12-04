@@ -66,6 +66,68 @@ function getApprovedActiveHelperServiceOfferings(offerings = []) {
   ));
 }
 
+function getPendingActiveHelperServiceOfferings(offerings = []) {
+  return (Array.isArray(offerings) ? offerings : []).filter((offering) => {
+    const status = String(offering?.status || '').trim().toLowerCase();
+    return offering?.active !== false
+      && status === 'pending'
+      && offering?.approved !== true;
+  });
+}
+
+function hasCompletedHelperVerificationPrerequisites(helper = {}, { policeClearanceRequired = false } = {}) {
+  const activeRole = String(helper?.activeRole || helper?.role || '').trim().toLowerCase();
+  if (activeRole && activeRole !== 'helper') return false;
+
+  const verificationStatus = String(helper?.verificationStatus || '').trim().toLowerCase();
+  if (verificationStatus === 'rejected') return false;
+
+  const isDispatchPaused = helper?.dispatchPaused === true || helper?.isDispatchPaused === true;
+  const isMatchingFrozen = helper?.matchingFrozen === true || helper?.isMatchingFrozen === true;
+  const isSuspendedOrBlocked = helper?.suspended === true
+    || helper?.isSuspended === true
+    || helper?.blocked === true
+    || helper?.isBlocked === true
+    || String(helper?.accountStatus || '').trim().toLowerCase() === 'pending_deletion';
+  if (isDispatchPaused || isMatchingFrozen || isSuspendedOrBlocked) return false;
+
+  const firstName = String(helper?.firstName || '').trim();
+  const lastName = String(helper?.lastName || '').trim();
+  const fullName = String(helper?.fullName || helper?.displayName || '').trim() || [firstName, lastName].filter(Boolean).join(' ');
+  const hasName = Boolean(fullName && (firstName || fullName.split(/\s+/).length >= 1));
+
+  const providerType = String(helper?.providerType || '').trim().toLowerCase();
+  const hasProviderType = providerType === 'individual' || providerType === 'business';
+  const businessName = String(helper?.businessName || '').trim();
+  const hasBusinessName = providerType !== 'business' || Boolean(businessName);
+
+  const addressText = String(helper?.homeAddress || helper?.address?.line1 || helper?.address?.fullAddress || helper?.city || '').trim();
+  const hasAddress = addressText.length >= 2;
+
+  const hasProfilePhoto = Boolean(String(helper?.profilePhoto || helper?.selfieUrl || '').trim());
+  const payoutVerified = hasVerifiedHelperPayout(helper);
+
+  const agreementAccepted = Boolean(
+    helper?.agreement?.currentVersionAccepted === true
+    || helper?.agreement?.acceptedCurrentVersion === true
+    || String(helper?.agreement?.acceptedVersion || '').trim(),
+  );
+
+  const clearanceStatus = String(helper?.policeClearanceStatus || '').trim().toLowerCase();
+  const clearanceOk = !policeClearanceRequired || clearanceStatus === 'approved';
+
+  return Boolean(
+    hasName
+    && hasProviderType
+    && hasBusinessName
+    && hasAddress
+    && hasProfilePhoto
+    && payoutVerified
+    && agreementAccepted
+    && clearanceOk,
+  );
+}
+
 function resolveRequestedServiceEntries(requestServiceIds = [], catalogIndex = null) {
   const entries = [];
   (Array.isArray(requestServiceIds) ? requestServiceIds : []).forEach((serviceId) => {
@@ -79,15 +141,15 @@ function resolveRequestedServiceEntries(requestServiceIds = [], catalogIndex = n
   return entries;
 }
 
-function buildHelperDispatchServiceIds(helperOfferings = [], catalogIndex = null) {
+function collectDispatchKeysForOfferings(offerings = [], catalogIndex = null) {
   const categoryIds = new Set();
   const serviceIds = new Set();
   const expandedServiceIds = new Set();
-  const approvedOptionKeys = new Set();
+  const optionKeys = new Set();
 
   const hasStrictCatalog = catalogIndex?.byId instanceof Map;
 
-  getApprovedActiveHelperServiceOfferings(helperOfferings).forEach((offering) => {
+  (Array.isArray(offerings) ? offerings : []).forEach((offering) => {
     const serviceToken = normalizeDispatchToken(offering.serviceId);
     const categoryToken = normalizeDispatchToken(offering.categoryId);
     const optionToken = normalizeDispatchToken(offering.optionId || '');
@@ -112,15 +174,15 @@ function buildHelperDispatchServiceIds(helperOfferings = [], catalogIndex = null
 
     if (serviceToken) {
       if (optionToken) {
-        approvedOptionKeys.add(`${serviceToken}::${optionToken}`);
+        optionKeys.add(`${serviceToken}::${optionToken}`);
       } else if (hasConfiguredOptions && isUnifiedService) {
-        approvedOptionKeys.add(`${serviceToken}::__unified__`);
+        optionKeys.add(`${serviceToken}::__unified__`);
         catalogOptions.forEach((opt) => {
           const optToken = normalizeDispatchToken(opt?.id || '');
-          if (optToken) approvedOptionKeys.add(`${serviceToken}::${optToken}`);
+          if (optToken) optionKeys.add(`${serviceToken}::${optToken}`);
         });
       } else if (!hasConfiguredOptions) {
-        approvedOptionKeys.add(`${serviceToken}::__legacy__`);
+        optionKeys.add(`${serviceToken}::__legacy__`);
       }
       // Note: When hasConfiguredOptions && !isUnifiedService && !optionToken,
       // legacy service-wide approval does not grant option keys by default.
@@ -131,7 +193,23 @@ function buildHelperDispatchServiceIds(helperOfferings = [], catalogIndex = null
     categoryIds: [...categoryIds],
     serviceIds: [...serviceIds],
     expandedServiceIds: [...expandedServiceIds],
-    approvedOptionKeys: [...approvedOptionKeys],
+    optionKeys: [...optionKeys],
+  };
+}
+
+function buildHelperDispatchServiceIds(helperOfferings = [], catalogIndex = null) {
+  const approved = collectDispatchKeysForOfferings(getApprovedActiveHelperServiceOfferings(helperOfferings), catalogIndex);
+  const pending = collectDispatchKeysForOfferings(getPendingActiveHelperServiceOfferings(helperOfferings), catalogIndex);
+
+  return {
+    categoryIds: approved.categoryIds,
+    serviceIds: approved.serviceIds,
+    expandedServiceIds: approved.expandedServiceIds,
+    approvedOptionKeys: approved.optionKeys,
+    pendingCategoryIds: pending.categoryIds,
+    pendingServiceIds: pending.serviceIds,
+    pendingExpandedServiceIds: pending.expandedServiceIds,
+    pendingOptionKeys: pending.optionKeys,
   };
 }
 
@@ -232,6 +310,9 @@ module.exports = {
   hasVerifiedHelperPayout,
   normalizeHelperServiceOfferingDocument,
   getApprovedActiveHelperServiceOfferings,
+  getPendingActiveHelperServiceOfferings,
+  hasCompletedHelperVerificationPrerequisites,
+  collectDispatchKeysForOfferings,
   buildHelperDispatchServiceIds,
   buildRequestedOptionQueryKeys,
   helperServiceOfferingMatchesRequest,

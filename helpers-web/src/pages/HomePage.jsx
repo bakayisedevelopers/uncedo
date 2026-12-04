@@ -63,14 +63,18 @@ export function HomePage({ onNavigate }) {
               Onboarding Progress · {evaluation.completedTotalSteps} of {evaluation.totalSteps} Stages ({evaluation.progressPercent}%)
             </div>
             <h2 className="font-display text-lg font-bold text-ink-900">
-              {evaluation.allHelperStepsSubmitted
-                ? 'Your verification items are submitted and under review'
-                : 'Finish your helper onboarding to go online and receive jobs'}
+              {evaluation.verificationDispatchReady
+                ? 'Ready for free (R0) verification jobs while your services are in review'
+                : evaluation.allHelperStepsSubmitted
+                  ? 'Your verification items are submitted and under review'
+                  : 'Finish your helper onboarding to go online and receive jobs'}
             </h2>
             <p className="text-sm text-ink-700 max-w-2xl">
-              {evaluation.allHelperStepsSubmitted
-                ? 'You can update services, upload additional work photos, or check activation status at any time.'
-                : 'Complete your profile basics, selfie, service portfolio, agreement, police clearance, and Paystack bank details directly here on web.'}
+              {evaluation.verificationDispatchReady
+                ? 'Your clearance and payout checks are complete. Hold Go Online below to receive free verification jobs — a 4 or 5-star review with photos automatically approves that service.'
+                : evaluation.allHelperStepsSubmitted
+                  ? 'You can update services, upload additional work photos, or check activation status at any time.'
+                  : 'Complete your profile basics, selfie, service portfolio, agreement, police clearance, and Paystack bank details directly here on web.'}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">

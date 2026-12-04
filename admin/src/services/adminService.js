@@ -282,6 +282,85 @@ export async function updateCustomerModeration(uid, updates = {}) {
   }, 'admin:updateCustomerModeration');
 }
 
+export async function updateCustomerVerifyingStatus({
+  uid = '',
+  identityId = '',
+  isGuest = false,
+  verifyingCustomer = false,
+} = {}) {
+  const safeUid = String(uid || '').trim();
+  const safeIdentityId = String(identityId || (safeUid.startsWith('guest_') ? safeUid.replace(/^guest_/, '') : '')).trim();
+  if (!safeUid && !safeIdentityId) {
+    throw new Error('Customer ID or WhatsApp identity ID is required.');
+  }
+
+  const clients = await getFirebaseClients();
+  if (!clients) {
+    throw new Error('Firebase is not configured for the admin app.');
+  }
+
+  const { db, firestoreModule } = clients;
+  const { collection, doc, getDocs, query, serverTimestamp, setDoc, where } = firestoreModule;
+  const nextFlag = Boolean(verifyingCustomer);
+  const writes = [];
+
+  if (safeUid && !safeUid.startsWith('guest_') && !isGuest) {
+    writes.push(
+      setDoc(
+        doc(db, 'users', safeUid),
+        { verifyingCustomer: nextFlag, updatedAt: serverTimestamp() },
+        { merge: true },
+      ),
+    );
+    const linkedIds = new Set(safeIdentityId ? [safeIdentityId] : []);
+    const linkedSnap = await getDocs(
+      query(collection(db, 'whatsappIdentities'), where('linkedFirebaseUid', '==', safeUid)),
+    ).catch(() => null);
+    linkedSnap?.docs?.forEach((item) => {
+      if (item.id) linkedIds.add(item.id);
+    });
+    linkedIds.forEach((id) => {
+      writes.push(
+        setDoc(
+          doc(db, 'whatsappIdentities', id),
+          { verifyingCustomer: nextFlag, updatedAt: serverTimestamp() },
+          { merge: true },
+        ),
+      );
+    });
+  } else {
+    const guestDocId = safeUid.startsWith('guest_')
+      ? safeUid
+      : (safeIdentityId ? `guest_${safeIdentityId}` : safeUid);
+    if (safeIdentityId) {
+      writes.push(
+        setDoc(
+          doc(db, 'whatsappIdentities', safeIdentityId),
+          { verifyingCustomer: nextFlag, updatedAt: serverTimestamp() },
+          { merge: true },
+        ),
+      );
+    }
+    if (guestDocId) {
+      writes.push(
+        setDoc(
+          doc(db, 'users', guestDocId),
+          {
+            verifyingCustomer: nextFlag,
+            ...(safeIdentityId ? { identityId: safeIdentityId } : {}),
+            isGuest: true,
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true },
+        ),
+      );
+    }
+  }
+
+  await Promise.all(writes);
+  return getCustomerProfileDetails(safeUid || (safeIdentityId ? `guest_${safeIdentityId}` : ''));
+}
+
 export async function updateHelperModeration(uid, updates = {}) {
   const safeUid = String(uid || '').trim();
   if (!safeUid) {
@@ -371,6 +450,8 @@ function normalizeHelperServiceOfferingRow(docId = '', data = {}, helperProfiles
     offeringActive: data.active !== false,
     offeringVerified: data.verified === true,
     approved: data.approved === true,
+    approvalSource: String(data.approvalSource || '').trim(),
+    verifiedByVerificationJobId: String(data.verifiedByVerificationJobId || '').trim(),
     photos: Array.isArray(data.photos) ? data.photos : [],
     pictures: Array.isArray(data.photos) ? data.photos : [],
     createdAt: data.createdAt || null,

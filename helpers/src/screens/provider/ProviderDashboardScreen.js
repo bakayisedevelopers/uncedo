@@ -29,7 +29,8 @@ export function ProviderDashboardScreen({
   const ctaGap = 14;
 
   const isOnline = profile.onlineStatus === 'online';
-  const needsProfileCompletion = !onboardingStatus.complete;
+  const canGoOnline = Boolean(onboardingStatus.complete || onboardingStatus.verificationDispatchReady);
+  const needsProfileCompletion = !canGoOnline;
   const androidStatusBarInset = Platform.OS === 'android' ? (StatusBar.currentHeight || 0) : 0;
   const effectiveBottomInset = bottomNavVisible ? bottomInset : 0;
   const composerOffset = Math.max(0, effectiveBottomInset + ctaGap);
@@ -118,7 +119,7 @@ export function ProviderDashboardScreen({
   ]);
 
   const handlePrimaryAction = async () => {
-    if (!onboardingStatus.complete) {
+    if (!canGoOnline) {
       navigate('ProfileCompletion');
       return;
     }

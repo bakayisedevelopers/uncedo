@@ -135,6 +135,7 @@ export function normalizeAdminProfile(profile = {}) {
     isTester: Boolean(profile.isTester ?? helperProfile.isTester ?? false),
     verificationStatus: String(profile.verificationStatus || helperProfile.verificationStatus || '').trim().toLowerCase(),
     adminStatus: String(profile.adminStatus || helperProfile.adminStatus || '').trim().toLowerCase(),
+    verifyingCustomer: Boolean(profile.verifyingCustomer === true),
     isGuest: Boolean(profile.isGuest),
     customerProfile: {
       ...(profile.customerProfile || {}),
@@ -203,6 +204,7 @@ export function attachWhatsAppAccountMeta(profile = {}, {
   return {
     ...profile,
     isGuest: Boolean(profile.isGuest),
+    verifyingCustomer: Boolean(profile.verifyingCustomer === true || identity?.verifyingCustomer === true),
     accountOrigin: profile.isGuest ? 'whatsapp_guest' : 'firebase',
     identityId,
     whatsappIdentityExists: hasIdentityRecord,
@@ -314,6 +316,7 @@ export function buildGuestCustomerProfile({
     id: guestPrincipalId,
     identityId,
     isGuest: true,
+    verifyingCustomer: Boolean(guestUserDoc?.verifyingCustomer === true || identity.verifyingCustomer === true),
     accountOrigin: 'whatsapp_guest',
     fullName: displayName,
     displayName,

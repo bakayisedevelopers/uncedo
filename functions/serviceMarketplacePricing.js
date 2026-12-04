@@ -135,6 +135,11 @@ function normalizeServiceOption(option = {}, index = 0) {
         .filter(Boolean),
     )],
     requiresNoOptionSpecificQuestions: normalizeBoolean(option.requiresNoOptionSpecificQuestions, false),
+    autoApproveOptionIds: [...new Set(
+      (Array.isArray(option.autoApproveOptionIds) ? option.autoApproveOptionIds : [])
+        .map((item) => String(item || '').trim().toLowerCase())
+        .filter((item) => Boolean(item) && item !== id),
+    )],
   };
 }
 

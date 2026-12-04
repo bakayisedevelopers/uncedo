@@ -68,6 +68,20 @@ function mapPricingTotal(pricingSnapshot = null) {
   ) || 0;
 }
 
+export function isVerificationServiceRequest(request = null) {
+  if (!request || typeof request !== 'object') return false;
+  if (request.isVerificationJob === true || request.requestPayload?.isVerificationJob === true || request.pricingSnapshot?.isVerificationJob === true) {
+    return true;
+  }
+  const paymentType = String(
+    request.preSelectedPaymentType
+    || request.requestPayload?.preSelectedPaymentType
+    || request.paymentMethod?.type
+    || '',
+  ).trim().toLowerCase();
+  return paymentType === 'verification_free';
+}
+
 function buildEmptyRouteSnapshot(origin = null, destination = null) {
   return {
     routeCoordinates: [],
@@ -165,6 +179,13 @@ export function mapServiceRequestToOffer(request) {
     ? request.requiredConsumables
     : (Array.isArray(request?.requestPayload?.requiredConsumables) ? request.requestPayload.requiredConsumables : []);
 
+  const isVerificationJob = isVerificationServiceRequest(request);
+  const preSelectedPaymentType = String(
+    request.preSelectedPaymentType
+    || request.requestPayload?.preSelectedPaymentType
+    || '',
+  ).trim();
+
   return {
     id: request.id,
     requestId: request.id,
@@ -183,7 +204,9 @@ export function mapServiceRequestToOffer(request) {
     selectedOptionId,
     selectedOptionTitle,
     requestedServiceOfferings: getRequestedServiceLabels(request.categoryId, request.serviceIds, selectedOptionTitle),
-    payoutEstimate: mapPricingTotal(request.pricingSnapshot),
+    isVerificationJob,
+    preSelectedPaymentType,
+    payoutEstimate: isVerificationJob ? 0 : mapPricingTotal(request.pricingSnapshot),
     offerExpiresAt: Number(request.offerExpiresAt || 0),
     lastOfferAt: Number(request.lastOfferAt || 0),
     offerToken: String(request.offerToken || ''),
@@ -204,6 +227,12 @@ export function mapServiceRequestToActiveJob(request) {
   if (!request?.id) return null;
   const selectedOptionId = String(request?.selectedOptionId || request?.requestPayload?.selectedOptionId || '').trim();
   const selectedOptionTitle = String(request?.selectedOptionTitle || request?.requestPayload?.selectedOptionTitle || '').trim();
+  const isVerificationJob = isVerificationServiceRequest(request);
+  const preSelectedPaymentType = String(
+    request.preSelectedPaymentType
+    || request.requestPayload?.preSelectedPaymentType
+    || '',
+  ).trim();
 
   return {
     id: request.id,
@@ -231,13 +260,15 @@ export function mapServiceRequestToActiveJob(request) {
       ? request.questionAnswers
       : (Array.isArray(request.requestPayload?.questionAnswers) ? request.requestPayload.questionAnswers : []),
     requestedServiceOfferings: getRequestedServiceLabels(request.categoryId, request.serviceIds, selectedOptionTitle),
+    isVerificationJob,
+    preSelectedPaymentType,
     status: request.status || 'accepted',
     statusDetail: request.statusDetail || '',
     pricingSnapshot: request.pricingSnapshot || null,
     helperPayoutBreakdown: request.helperPayoutBreakdown || null,
     pendingPriceAdjustment: request.pendingPriceAdjustment || null,
     adjustmentHistory: Array.isArray(request.adjustmentHistory) ? request.adjustmentHistory : [],
-    totalAmount: mapPricingTotal(request.pricingSnapshot),
+    totalAmount: isVerificationJob ? 0 : mapPricingTotal(request.pricingSnapshot),
     startedAt: request.helperAssignment?.acceptedAt || request.updatedAt || request.createdAt || null,
     address: request.requestPayload?.serviceAddress || request.serviceAddress || 'Location pending',
     location: request.location || request.requestPayload?.location || null,
@@ -249,6 +280,12 @@ export function mapServiceRequestToHistoryItem(request) {
   if (!request?.id) return null;
   const selectedOptionId = String(request?.selectedOptionId || request?.requestPayload?.selectedOptionId || '').trim();
   const selectedOptionTitle = String(request?.selectedOptionTitle || request?.requestPayload?.selectedOptionTitle || '').trim();
+  const isVerificationJob = isVerificationServiceRequest(request);
+  const preSelectedPaymentType = String(
+    request.preSelectedPaymentType
+    || request.requestPayload?.preSelectedPaymentType
+    || '',
+  ).trim();
 
   return {
     id: request.id,
@@ -269,9 +306,13 @@ export function mapServiceRequestToHistoryItem(request) {
       ? request.questionAnswers
       : (Array.isArray(request.requestPayload?.questionAnswers) ? request.requestPayload.questionAnswers : []),
     requestedServiceOfferings: getRequestedServiceLabels(request.categoryId, request.serviceIds, selectedOptionTitle),
+    isVerificationJob,
+    preSelectedPaymentType,
+    verificationApprovalStatus: String(request.verificationApprovalStatus || '').trim(),
+    verificationReview: request.verificationReview || null,
     status: request.status || 'matching',
     statusDetail: request.statusDetail || '',
-    totalAmount: mapPricingTotal(request.pricingSnapshot),
+    totalAmount: isVerificationJob ? 0 : mapPricingTotal(request.pricingSnapshot),
     startedAt: request.helperAssignment?.acceptedAt || request.updatedAt || request.createdAt || null,
     completedAt: request.completedAt || request.canceledAt || request.endedAt || request.updatedAt || request.createdAt || null,
     createdAt: request.createdAt || null,

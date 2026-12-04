@@ -21,6 +21,7 @@ const FILTER_TABS = [
   { id: 'guests', label: 'WhatsApp guests' },
   { id: 'wa_linked', label: 'WhatsApp linked' },
   { id: 'wa_unlinked', label: 'WhatsApp not linked' },
+  { id: 'verifying', label: 'Verifying' },
   { id: 'business', label: 'Business' },
   { id: 'suspended', label: 'Suspended' },
 ];
@@ -124,6 +125,7 @@ export default function CustomersPage() {
         if (filterTab === 'guests' && !isGuest) return false;
         if (filterTab === 'wa_linked' && (isGuest || !customer.whatsappLinked || !customer.whatsappPhoneNumber)) return false;
         if (filterTab === 'wa_unlinked' && (isGuest || (customer.whatsappLinked && customer.whatsappPhoneNumber))) return false;
+        if (filterTab === 'verifying' && !customer.verifyingCustomer) return false;
         if (filterTab === 'business' && !isBusiness) return false;
         if (filterTab === 'suspended' && !isSuspended) return false;
 
@@ -296,6 +298,14 @@ export default function CustomersPage() {
                           <td className="px-5 py-4 align-top">
                             <div className="flex flex-wrap items-center gap-x-2">
                               <p className="text-sm font-semibold text-white">{item.displayName}</p>
+                              {customer.verifyingCustomer ? (
+                                <>
+                                  <span aria-hidden="true" className="text-slate-600">·</span>
+                                  <span className="rounded-md border border-teal-400/35 bg-teal-500/15 px-1.5 py-0.5 text-[11px] font-semibold text-teal-200">
+                                    Verifying
+                                  </span>
+                                </>
+                              ) : null}
                               {isSuspended ? (
                                 <>
                                   <span aria-hidden="true" className="text-slate-600">·</span>

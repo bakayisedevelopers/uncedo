@@ -206,12 +206,18 @@ export function JobDetailsScreen({ route, goBack }) {
     () => getServiceRequestProgress(request?.status),
     [request?.status],
   );
+  const isVerificationJob = Boolean(
+    request?.isVerificationJob
+    || request?.raw?.isVerificationJob
+    || request?.pricingSnapshot?.isVerificationJob,
+  );
   const pricingLines = Array.isArray(request?.pricingSnapshot?.lines)
     ? request.pricingSnapshot.lines
     : [];
 
   const detailRows = request
     ? [
+        ...(isVerificationJob ? [{ label: 'Job type', value: 'Verification Job' }] : []),
         { label: 'Category', value: request.categoryId || 'Not selected yet' },
         { label: 'Services', value: request.title || 'Not selected yet' },
         ...(request.selectedOptionTitle ? [{ label: 'Selected option', value: request.selectedOptionTitle }] : []),
@@ -222,7 +228,9 @@ export function JobDetailsScreen({ route, goBack }) {
         },
         {
           label: 'Estimate',
-          value: formatCurrency(request.pricingSnapshot?.total || request.totalAmount),
+          value: isVerificationJob
+            ? 'R0 (Unpaid verification)'
+            : formatCurrency(request.pricingSnapshot?.total || request.totalAmount),
         },
         { label: 'Customer', value: formatCustomerLabel(request) },
       ]
@@ -267,11 +275,13 @@ export function JobDetailsScreen({ route, goBack }) {
         <HeroBanner statusMeta={statusMeta} toneStyle={toneStyle} request={request} />
 
         {/* ── On-site service & price adjustment ── */}
-        <OnSitePriceAdjustmentCard
-          autoExpand={Boolean(route?.params?.openAdjustment)}
-          request={request}
-          serviceCatalog={serviceCatalog}
-        />
+        {!isVerificationJob ? (
+          <OnSitePriceAdjustmentCard
+            autoExpand={Boolean(route?.params?.openAdjustment)}
+            request={request}
+            serviceCatalog={serviceCatalog}
+          />
+        ) : null}
 
         {/* ── Progress stepper ── */}
         <View style={styles.sectionCard}>
@@ -297,7 +307,19 @@ export function JobDetailsScreen({ route, goBack }) {
         </View>
 
         {/* ── Pricing breakdown ── */}
-        {pricingLines.length ? (
+        {isVerificationJob ? (
+          <View style={styles.sectionCard}>
+            <View style={styles.sectionHeader}>
+              <View style={styles.sectionIconWrap}>
+                <Ionicons color={colors.brandDark} name="shield-checkmark-outline" size={18} />
+              </View>
+              <Text style={styles.sectionTitle}>Verification job settlement</Text>
+            </View>
+            <Text style={styles.nextUpdateText}>
+              R0 (Unpaid verification). Completing this job allows the customer to submit a 1–5 star rating and work photos to verify you for this service option.
+            </Text>
+          </View>
+        ) : pricingLines.length ? (
           <View style={styles.sectionCard}>
             <View style={styles.sectionHeader}>
               <View style={styles.sectionIconWrap}>

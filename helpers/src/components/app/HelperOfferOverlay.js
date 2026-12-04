@@ -25,7 +25,12 @@ export function HelperOfferOverlay({ bottomSafeInset = 0 }) {
     ))
   ), [jobOffers, now]);
   const activeOffer = visibleOffers[0] || null;
-  const canRespond = Boolean(user?.uid && onboardingStatus.complete && !activeJob);
+  const isVerificationOffer = Boolean(activeOffer?.isVerificationJob);
+  const canRespond = Boolean(
+    user?.uid
+    && !activeJob
+    && (onboardingStatus.complete || (isVerificationOffer && onboardingStatus.verificationDispatchReady)),
+  );
   const isProcessingOffer = activeOffer?.id && offerResponseState.offerId === activeOffer.id;
   const isAccepting = isProcessingOffer && offerResponseState.action === 'accept';
   const isDeclining = isProcessingOffer && offerResponseState.action === 'decline';
@@ -80,7 +85,7 @@ export function HelperOfferOverlay({ bottomSafeInset = 0 }) {
   const countdownColor = getCountdownColor(secondsLeft);
   const isExpired = Boolean(activeOffer?.offerExpiresAt) && secondsLeft <= 0;
   const offerTimingLabel = activeOffer?.timingPreference === 'later' ? 'Later' : 'Now';
-  const offerPrice = formatCurrency(activeOffer?.payoutEstimate);
+  const offerPrice = isVerificationOffer ? 'R0' : formatCurrency(activeOffer?.payoutEstimate);
   const shimmerTranslate = shimmer.interpolate({
     inputRange: [0, 1],
     outputRange: [-280, 280],
@@ -137,7 +142,7 @@ export function HelperOfferOverlay({ bottomSafeInset = 0 }) {
           />
 
           <View style={styles.content}>
-            <Text style={styles.eyebrow}>Incoming helper offer</Text>
+            <Text style={styles.eyebrow}>{isVerificationOffer ? 'Verification Job Offer' : 'Incoming helper offer'}</Text>
             <View style={styles.headerRow}>
               <View style={styles.headerCopy}>
                 <Text style={styles.title}>{activeOffer.title}</Text>
@@ -153,6 +158,15 @@ export function HelperOfferOverlay({ bottomSafeInset = 0 }) {
                 <Text style={styles.statusPillText}>{offerTimingLabel} · {secondsLeft}s</Text>
               </View>
             </View>
+
+            {isVerificationOffer ? (
+              <View style={styles.verificationBanner}>
+                <Text style={styles.verificationBannerTitle}>R0 (Unpaid verification)</Text>
+                <Text style={styles.verificationBannerCopy}>
+                  Completing this verification job lets the customer verify you for this service option.
+                </Text>
+              </View>
+            ) : null}
 
             {(activeOffer.reelDescription || activeOffer.description || activeOffer.requiredTools?.length > 0 || activeOffer.requiredConsumables?.length > 0) ? (
               <View style={styles.kitCard}>
@@ -366,5 +380,24 @@ const styles = StyleSheet.create({
   kitLabel: {
     color: colors.text,
     fontWeight: '800',
+  },
+  verificationBanner: {
+    backgroundColor: '#f0fdf4',
+    borderColor: '#86efac',
+    borderRadius: 14,
+    borderWidth: 1,
+    gap: 3,
+    padding: 12,
+  },
+  verificationBannerTitle: {
+    color: '#166534',
+    fontSize: 12,
+    fontWeight: '900',
+    textTransform: 'uppercase',
+  },
+  verificationBannerCopy: {
+    color: '#15803d',
+    fontSize: 12,
+    lineHeight: 17,
   },
 });

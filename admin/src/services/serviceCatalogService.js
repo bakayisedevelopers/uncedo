@@ -138,6 +138,11 @@ export function normalizeServiceCatalogEntry(entry = {}, fallback = null) {
       price: Number(opt.price ?? opt.priceAdder ?? 0),
       selectedQuestionIds: (Array.isArray(opt.selectedQuestionIds) ? opt.selectedQuestionIds : []).map(id => String(id).trim()).filter(Boolean),
       requiresNoOptionSpecificQuestions: Boolean(opt.requiresNoOptionSpecificQuestions),
+      autoApproveOptionIds: [...new Set(
+        (Array.isArray(opt.autoApproveOptionIds) ? opt.autoApproveOptionIds : [])
+          .map((id) => String(id || '').trim().toLowerCase())
+          .filter(Boolean),
+      )],
     })),
     requiredTools: normalizeKitList(entry.requiredTools ?? fallbackItem?.requiredTools),
     requiredConsumables: normalizeKitList(entry.requiredConsumables ?? fallbackItem?.requiredConsumables),

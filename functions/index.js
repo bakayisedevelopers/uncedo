@@ -183,6 +183,8 @@ const {
   hasVerifiedHelperPayout,
   normalizeHelperServiceOfferingDocument,
   getApprovedActiveHelperServiceOfferings,
+  getPendingActiveHelperServiceOfferings,
+  hasCompletedHelperVerificationPrerequisites,
   buildHelperDispatchServiceIds,
   buildRequestedOptionQueryKeys,
   helperServiceOfferingMatchesRequest: matchHelperServiceOfferingForRequest,
@@ -227,8 +229,19 @@ const {
   formatWhatsAppSavedAddressConfirmationPrompt,
   formatWhatsAppServiceOptionPrompt,
   formatWhatsAppSubmittedRequestConfirmation,
+  formatWhatsAppVerificationBookingChoicePrompt,
+  formatWhatsAppVerificationExhaustedPrompt,
   renderMissingWhatsAppQuestions,
 } = require('./whatsapp/serviceBookingPresentation');
+const {
+  VERIFICATION_REVIEW_TTL_MS,
+  buildVerificationCommentPrompt,
+  buildVerificationPhotoPrompt,
+  buildVerificationRatingPrompt,
+  finalizeVerificationJobReview,
+  parseVerificationReviewStarReply,
+  uploadVerificationReviewWorkPhoto,
+} = require('./verificationReviewService');
 const { createWhatsAppSupportMediaUrl } = require('./whatsapp/supportMedia');
 const {
   WHATSAPP_POLICY_ACCEPTANCE_VERSION,
@@ -731,6 +744,7 @@ const SERVICE_REQUEST_STATUS = {
   CANCELED: 'canceled',
   EXPIRED: 'expired',
   NO_HELPER_AVAILABLE: 'no_helper_available',
+  VERIFICATION_EXHAUSTED: 'verification_exhausted',
 };
 const ACTIVE_SERVICE_REQUEST_STATUSES = new Set([
   SERVICE_REQUEST_STATUS.MATCHING,
@@ -748,6 +762,7 @@ const PRE_ASSIGNMENT_SERVICE_REQUEST_STATUSES = new Set([
   SERVICE_REQUEST_STATUS.BUSY_HELPER_CONFIRMATION,
   SERVICE_REQUEST_STATUS.HELPER_QUEUED,
   SERVICE_REQUEST_STATUS.NO_HELPER_AVAILABLE,
+  SERVICE_REQUEST_STATUS.VERIFICATION_EXHAUSTED,
 ]);
 const serviceRequestOfferOperations = createServiceRequestOfferOperations({
   db,
@@ -1247,6 +1262,17 @@ function helperSupportsCategory(helper = {}, categoryId = '', requestServiceIds 
     .some((offering) => helperServiceOfferingMatchesRequest(offering, categoryId, requestServiceIds, catalogIndex, requestOptionId));
 }
 
+function helperSupportsPendingCategory(helper = {}, categoryId = '', requestServiceIds = [], serviceCatalogIndex = null, helperOfferings = [], requestOptionId = '') {
+  const catalogIndex = serviceCatalogIndex || buildActiveServiceCatalogIndex([]);
+  const categoryToken = normalizeServiceToken(categoryId);
+  if (!catalogIndex.byCategoryId.has(categoryToken)) {
+    return false;
+  }
+
+  return getPendingActiveHelperServiceOfferings(helperOfferings)
+    .some((offering) => helperServiceOfferingMatchesRequest(offering, categoryId, requestServiceIds, catalogIndex, requestOptionId));
+}
+
 const CUSTOMER_RECOMMENDATION_EVENT_WEIGHTS = {
   feed_impression: {
     serviceScore: 0.02,
@@ -1492,6 +1518,8 @@ function buildHelperDispatchIndexDocument(helperId = '', helper = {}, catalogInd
   const online = activeRole === 'helper' && onlineStatus === 'online' && !pendingDeletion;
   const activeServiceRequestId = String(helper.activeServiceRequestId || '').trim() || null;
   const hasApprovedServices = (dispatchServices.approvedOptionKeys?.length || 0) > 0;
+  const hasPendingServices = (dispatchServices.pendingOptionKeys?.length || 0) > 0;
+  const verificationPrerequisitesMet = hasCompletedHelperVerificationPrerequisites(helper, { policeClearanceRequired });
   const available = online
     && !pendingDeletion
     && !activeServiceRequestId
@@ -1507,6 +1535,22 @@ function buildHelperDispatchIndexDocument(helperId = '', helper = {}, catalogInd
     && Boolean(liveLocation)
     && isHelperLocationFresh(liveLocation);
 
+  const pendingVerificationAvailable = online
+    && !pendingDeletion
+    && !activeServiceRequestId
+    && !dispatchPaused
+    && !matchingFrozen
+    && !suspended
+    && !blocked
+    && verificationStatus !== 'rejected'
+    && verificationPrerequisitesMet
+    && meetsHelperPoliceClearanceRequirement(policeClearanceRequired, policeClearanceStatus)
+    && payoutVerificationStatus === 'verified'
+    && agreementCurrent
+    && hasPendingServices
+    && Boolean(liveLocation)
+    && isHelperLocationFresh(liveLocation);
+
   const location = liveLocation || null;
   const geohash = location ? encodeGeohash(location.latitude, location.longitude) : null;
   const h3Cell = location ? getH3CellForLocation(location) : null;
@@ -1517,11 +1561,16 @@ function buildHelperDispatchIndexDocument(helperId = '', helper = {}, catalogInd
     isTester,
     online,
     available,
+    pendingVerificationAvailable,
     onlineStatus,
     categoryIds: dispatchServices.categoryIds,
     serviceIds: dispatchServices.serviceIds,
     expandedServiceIds: dispatchServices.expandedServiceIds,
     approvedOptionKeys: dispatchServices.approvedOptionKeys || [],
+    pendingCategoryIds: dispatchServices.pendingCategoryIds || [],
+    pendingServiceIds: dispatchServices.pendingServiceIds || [],
+    pendingExpandedServiceIds: dispatchServices.pendingExpandedServiceIds || [],
+    pendingOptionKeys: dispatchServices.pendingOptionKeys || [],
     location,
     liveLocation: location,
     geohash,
@@ -1671,6 +1720,141 @@ function helperServiceOfferingMatchesRequest(offering = {}, categoryId = '', req
     requestOptionId,
     expandRequestedServiceTokens,
   );
+}
+
+async function queryUnverifiedDispatchCandidates(categoryId = '', requestServiceIds = [], catalogIndex = buildActiveServiceCatalogIndex([]), requestLocation = null, requestOptionId = '') {
+  const { requiresOptionMatch, optionQueryKeys } = buildRequestedOptionQueryKeys(requestServiceIds, catalogIndex, requestOptionId);
+  const requestedTokens = uniqueTokens(expandRequestedServiceTokens(requestServiceIds, catalogIndex));
+  const byId = new Map();
+  const base = db.collection('helperDispatchIndex')
+    .where('activeRole', '==', 'helper')
+    .where('online', '==', true)
+    .where('pendingVerificationAvailable', '==', true);
+  const h3Cells = getH3QueryCellsForLocation(requestLocation);
+  const h3CellChunks = h3Cells.length ? chunkList(h3Cells, 10) : [null];
+
+  const runCandidateQuery = async (field, values, useH3 = true) => {
+    const cells = useH3 ? h3CellChunks : [null];
+    const snaps = await Promise.all(values.slice(0, 10).flatMap((val) => (
+      cells.map((cellChunk) => {
+        let q = base.where(field, 'array-contains', val);
+        if (cellChunk) q = q.where('h3Cell', 'in', cellChunk);
+        return q.get();
+      })
+    )));
+    const docs = [];
+    snaps.forEach((snap) => snap.docs.forEach((docSnap) => docs.push(docSnap)));
+    return docs;
+  };
+
+  if (requiresOptionMatch && optionQueryKeys.length) {
+    try {
+      const docs = await runCandidateQuery('pendingOptionKeys', optionQueryKeys, true);
+      docs.forEach((docSnap) => byId.set(docSnap.id, { uid: docSnap.id, ...docSnap.data() }));
+    } catch (error) {
+      logger.warn('unverified_dispatch_option_key_query_fallback', { error: error?.message || 'index_unavailable' });
+    }
+  }
+
+  if (!byId.size && requestedTokens.length) {
+    const docs = await runCandidateQuery('pendingExpandedServiceIds', requestedTokens, true).catch(() => []);
+    docs.forEach((docSnap) => byId.set(docSnap.id, { uid: docSnap.id, ...docSnap.data() }));
+  }
+
+  if (!byId.size) {
+    const categoryToken = normalizeServiceToken(categoryId);
+    if (categoryToken) {
+      const docs = await runCandidateQuery('pendingCategoryIds', [categoryToken], true).catch(() => []);
+      docs.forEach((docSnap) => byId.set(docSnap.id, { uid: docSnap.id, ...docSnap.data() }));
+    }
+  }
+
+  return helperPoliceClearanceRequired()
+    ? [...byId.values()].filter((helper) => isHelperPoliceClearanceApproved(helper.policeClearanceStatus))
+    : [...byId.values()];
+}
+
+function isUnverifiedDispatchEligible(helper = {}, categoryId = '', requestServiceIds = [], catalogIndex = null, helperOfferings = [], requestOptionId = '') {
+  const policeClearanceRequired = helperPoliceClearanceRequired();
+  return hasCompletedHelperVerificationPrerequisites(helper, { policeClearanceRequired })
+    && isHelperLocationFresh(getLiveLocationSnapshot(helper))
+    && meetsHelperPoliceClearanceRequirement(policeClearanceRequired, helper?.policeClearanceStatus)
+    && hasVerifiedHelperPayout(helper)
+    && isHelperAgreementCurrent(helper)
+    && helperSupportsPendingCategory(helper, categoryId, requestServiceIds, catalogIndex, helperOfferings, requestOptionId);
+}
+
+async function countNearbyUnverifiedHelpersForBooking({
+  categoryId = '',
+  serviceIds = [],
+  requestOptionId = '',
+  requestLocation = null,
+  serviceAddress = '',
+  customerId = '',
+} = {}) {
+  const cleanCategoryId = String(categoryId || '').trim().toLowerCase();
+  const requestServiceIds = Array.isArray(serviceIds) ? serviceIds : [];
+  if (!cleanCategoryId) return { count: 0, helperIds: [] };
+
+  const [activeRequestsSnap, catalogEntries] = await Promise.all([
+    db.collection('serviceRequests')
+      .where('status', 'in', [...HELPER_BUSY_REQUEST_STATUSES])
+      .get(),
+    getLiveServiceCatalogEntries(),
+  ]);
+
+  const catalogIndex = buildActiveServiceCatalogIndex(catalogEntries);
+  const categoryToken = normalizeServiceToken(cleanCategoryId);
+  if (!catalogIndex.byCategoryId.has(categoryToken)) {
+    return { count: 0, helperIds: [] };
+  }
+
+  let resolvedLocation = normalizeGeoCoordinates(requestLocation);
+  if (!resolvedLocation && serviceAddress) {
+    const geocoded = await geocodeServiceAddressWithFallback(String(serviceAddress).trim(), { logger }).catch(() => null);
+    if (geocoded) {
+      resolvedLocation = { latitude: geocoded.latitude, longitude: geocoded.longitude };
+    }
+  }
+
+  const busyHelperIds = new Set();
+  activeRequestsSnap.docs.forEach((item) => {
+    const helperId = String(item.data()?.helperAssignment?.helperId || '').trim();
+    if (helperId) busyHelperIds.add(helperId);
+  });
+
+  const candidates = await queryUnverifiedDispatchCandidates(cleanCategoryId, requestServiceIds, catalogIndex, resolvedLocation, requestOptionId);
+  const cleanCustomerId = String(customerId || '').trim();
+  const candidateIds = candidates
+    .map((helper) => String(helper.helperId || helper.uid || '').trim())
+    .filter((helperId) => helperId && !busyHelperIds.has(helperId) && helperId !== cleanCustomerId);
+
+  if (!candidateIds.length) {
+    return { count: 0, helperIds: [] };
+  }
+
+  const helperDocsWithOfferings = await Promise.all(candidateIds.map(async (helperId) => {
+    const [userSnap, helperOfferings] = await Promise.all([
+      db.collection('users').doc(helperId).get(),
+      getHelperServiceOfferings(helperId),
+    ]);
+    return { userSnap, helperOfferings };
+  }));
+
+  const eligibleHelpers = helperDocsWithOfferings
+    .filter(({ userSnap }) => userSnap.exists)
+    .map(({ userSnap, helperOfferings }) => ({ helper: { uid: userSnap.id, ...userSnap.data() }, helperOfferings }))
+    .filter(({ helper, helperOfferings }) => (
+      String(helper?.onlineStatus || '').trim().toLowerCase() === 'online'
+      && isUnverifiedDispatchEligible(helper, cleanCategoryId, requestServiceIds, catalogIndex, helperOfferings, requestOptionId)
+    ))
+    .map(({ helper }) => helper);
+
+  const rankedHelperIds = rankEligibleHelpersForRequest(eligibleHelpers, resolvedLocation);
+  return {
+    count: rankedHelperIds.length,
+    helperIds: rankedHelperIds,
+  };
 }
 
 function isHelperDispatchEligible(helper = {}, categoryId = '', requestServiceIds = [], catalogIndex = null, helperOfferings = [], requestOptionId = '') {
@@ -2008,7 +2192,11 @@ async function getHelperDispatchPlanForServiceRequest(request = {}, { includeBus
       }
     }
   }
-  const dispatchCandidates = await queryHelperDispatchCandidates(categoryId, requestServiceIds, catalogIndex, requestLocation, requestOptionId);
+  const isVerificationJob = request.isVerificationJob === true;
+  const effectiveIncludeBusyFallback = isVerificationJob ? false : includeBusyFallback;
+  const dispatchCandidates = isVerificationJob
+    ? await queryUnverifiedDispatchCandidates(categoryId, requestServiceIds, catalogIndex, requestLocation, requestOptionId)
+    : await queryHelperDispatchCandidates(categoryId, requestServiceIds, catalogIndex, requestLocation, requestOptionId);
 
   const busyActiveRequestIdsByHelper = {};
   activeRequestsSnap.docs.forEach((item) => {
@@ -2019,9 +2207,10 @@ async function getHelperDispatchPlanForServiceRequest(request = {}, { includeBus
   });
   const busyHelperIds = new Set(Object.keys(busyActiveRequestIdsByHelper));
 
+  const customerId = String(request.customerId || '').trim();
   const candidateIds = dispatchCandidates
     .map((helper) => String(helper.helperId || helper.uid || '').trim())
-    .filter((helperId) => helperId && !busyHelperIds.has(helperId));
+    .filter((helperId) => helperId && !busyHelperIds.has(helperId) && helperId !== customerId);
 
   const helperDocsWithOfferings = await Promise.all(candidateIds.map(async (helperId) => {
     const [userSnap, helperOfferings] = await Promise.all([
@@ -2033,12 +2222,16 @@ async function getHelperDispatchPlanForServiceRequest(request = {}, { includeBus
   const eligibleHelpers = helperDocsWithOfferings
     .filter(({ userSnap }) => userSnap.exists)
     .map(({ userSnap, helperOfferings }) => ({ helper: { uid: userSnap.id, ...userSnap.data() }, helperOfferings }))
-    .filter(({ helper, helperOfferings }) => isHelperDispatchEligible(helper, categoryId, requestServiceIds, catalogIndex, helperOfferings, requestOptionId))
+    .filter(({ helper, helperOfferings }) => (
+      isVerificationJob
+        ? isUnverifiedDispatchEligible(helper, categoryId, requestServiceIds, catalogIndex, helperOfferings, requestOptionId)
+        : isHelperDispatchEligible(helper, categoryId, requestServiceIds, catalogIndex, helperOfferings, requestOptionId)
+    ))
     .map(({ helper }) => helper);
   const freeQueue = rankEligibleHelpersForRequest(eligibleHelpers, requestLocation);
 
   let busyQueue = [];
-  if (includeBusyFallback && busyHelperIds.size > 0) {
+  if (effectiveIncludeBusyFallback && busyHelperIds.size > 0) {
     const declinedSet = new Set(getServiceRequestDeclinedHelperIds(request));
     const excludedSet = new Set(getServiceRequestExcludedHelperIds(request));
     const rejectedBusySet = new Set(normalizeHelperIdList(request.customerRejectedBusyHelperIds));
@@ -4859,6 +5052,124 @@ async function confirmWhatsAppServiceDraft({ identityId, identity, conversationR
   return outcome;
 }
 
+async function isVerifyingCustomerForBooking({ identity = {}, identityId = '' } = {}) {
+  const linkedUid = String(identity?.linkedFirebaseUid || '').trim();
+  const guestPrincipalId = String(identity?.guestPrincipalId || (identityId ? `guest_${identityId}` : '')).trim();
+  if (linkedUid) {
+    const userSnap = await db.collection('users').doc(linkedUid).get().catch(() => null);
+    if (userSnap?.exists && typeof userSnap.data()?.verifyingCustomer === 'boolean') {
+      return userSnap.data().verifyingCustomer === true;
+    }
+  }
+  if (identity?.verifyingCustomer === true) {
+    return true;
+  }
+  if (guestPrincipalId) {
+    const guestSnap = await db.collection('users').doc(guestPrincipalId).get().catch(() => null);
+    if (guestSnap?.exists && typeof guestSnap.data()?.verifyingCustomer === 'boolean') {
+      return guestSnap.data().verifyingCustomer === true;
+    }
+  }
+  return false;
+}
+
+async function sendWhatsAppHelperVerificationApprovedNotification({
+  helperId = '',
+  requestId = '',
+  approvedOptionLabels = [],
+  rating = 5,
+  profilePromoted = false,
+} = {}) {
+  const cleanHelperId = String(helperId || '').trim();
+  if (!cleanHelperId) return;
+  const labels = Array.isArray(approvedOptionLabels) ? approvedOptionLabels.filter(Boolean) : [];
+  const optionsText = labels.length ? labels.join(', ') : 'your service offering';
+  const promotionSuffix = profilePromoted ? ' Your overall Uncedo helper account is now verified too!' : '';
+
+  await createUserNotificationOnce({
+    notificationId: `verification_approved_${requestId}_${cleanHelperId}`,
+    userId: cleanHelperId,
+    title: 'Service option verified!',
+    message: `A customer rated your verification job ${rating}/5 stars and verified: ${optionsText}.${promotionSuffix}`,
+    type: 'service_verified',
+    requestId,
+    targetPath: '/services',
+  }).catch(() => null);
+
+  if (!whatsappMessagingEnabled() || !whatsappNotificationsEnabled()) return;
+  const linkSnap = await db.collection('whatsappUserLinks').doc(cleanHelperId).get().catch(() => null);
+  const helperIdentityId = String(linkSnap?.data()?.identityId || '').trim();
+  if (!helperIdentityId) return;
+  const [helperIdentitySnap, helperConvSnap] = await Promise.all([
+    db.collection('whatsappIdentities').doc(helperIdentityId).get().catch(() => null),
+    db.collection('whatsappConversations').doc(helperIdentityId).get().catch(() => null),
+  ]);
+  const helperIdentity = helperIdentitySnap?.exists ? (helperIdentitySnap.data() || {}) : null;
+  if (!helperIdentity?.waId || !isWhatsAppRecipientAllowed(helperIdentity.waId, process.env)) return;
+  const secrets = getWhatsAppSecrets();
+  if (!secrets.accessToken || !secrets.phoneNumberId || String(helperIdentity.phoneNumberId || '') !== secrets.phoneNumberId) return;
+  const lastInboundAtMs = Number(helperConvSnap?.data()?.lastInboundMessageAtMs || 0);
+  if (!isWithinCustomerServiceWindow(lastInboundAtMs)) return;
+
+  const client = createMetaWhatsAppClient({
+    accessToken: secrets.accessToken,
+    phoneNumberId: secrets.phoneNumberId,
+    graphApiVersion: secrets.graphApiVersion,
+    approvedTemplateNames: secrets.approvedTemplateNames,
+    requestTimeoutMs: process.env.WHATSAPP_META_SEND_TIMEOUT_MS,
+    isRecipientAllowed: (to) => isWhatsAppRecipientAllowed(to, process.env),
+  });
+  const optionBullets = labels.map((label) => `• *${label}*`).join('\n');
+  const message = formatWhatsAppText(
+    `🎉 *Congratulations — Service Verified!*\n\nA customer rated your verification job *${rating}/5 stars* and approved the following service options:\n${optionBullets || '• Your service offering'}${promotionSuffix ? `\n\n🌟 ${promotionSuffix.trim()}` : ''}\n\nYou can now receive paid bookings for these verified options whenever they are toggled On.`,
+  );
+  await client.sendText({
+    to: helperIdentity.waId,
+    text: message,
+    lastInboundAtMs,
+  }).catch((err) => logger.warn('whatsapp_helper_verification_approved_send_failed', {
+    helperId: cleanHelperId,
+    requestId,
+    error: String(err?.message || 'unknown').slice(0, 120),
+  }));
+}
+
+async function completeWhatsAppVerificationReviewWithSideEffects({
+  requestId = '',
+  rating,
+  comment = '',
+  uploadedPhotos = [],
+} = {}) {
+  const result = await finalizeVerificationJobReview({
+    db,
+    admin,
+    requestId,
+    rating,
+    comment,
+    uploadedPhotos,
+    nowMs: Date.now(),
+  });
+  if (result.code === 'approved' && result.helperId) {
+    await syncHelperDispatchIndexById(result.helperId).catch((err) => logger.warn('verification_review_dispatch_sync_failed', {
+      helperId: result.helperId,
+      requestId,
+      error: err?.message,
+    }));
+    const promotionResult = await maybeAutoVerifyHelperProfile(result.helperId, { source: 'customer_verification' }).catch(() => ({ promoted: false }));
+    if (promotionResult?.promoted) {
+      await syncHelperDispatchIndexById(result.helperId).catch(() => null);
+    }
+    await sendWhatsAppHelperVerificationApprovedNotification({
+      helperId: result.helperId,
+      requestId,
+      approvedOptionLabels: result.approvedOptionLabels || [],
+      rating,
+      profilePromoted: Boolean(promotionResult?.promoted),
+    }).catch(() => null);
+  }
+  return result;
+}
+
 async function buildWhatsAppUnpaidCompletedRequestReply({ unpaid = {} } = {}) {
   const requestId = String(unpaid.unpaidRequestId || '').trim();
   const refLabel = String(unpaid.requestReference || requestId || 'your completed request').trim();
@@ -5521,7 +5832,7 @@ async function submitWhatsAppHelperServices({
         optionTitle: option ? String(option.title) : '',
         applicationMode,
         status: 'pending',
-        active: false,
+        active: true,
         approved: false,
         verified: false,
         catalogPublished: true,
@@ -5644,7 +5955,7 @@ async function applyForHelperServicesInFirestore({
         optionTitle: target.option ? String(target.option.title || target.option.id) : '',
         applicationMode: target.applicationMode,
         status: 'pending',
-        active: false,
+        active: true,
         approved: false,
         verified: false,
         catalogPublished: true,
@@ -11729,13 +12040,14 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
     if (hasLegacyPendingRatingComment || pendingRatingPrompt) {
       const quickRatingMatch = inbound.type === 'text'
         && pendingRatingPrompt
+        && !conversation.pendingVerificationReview
         && pendingRatingPrompt.identityId === identityId
         && Number(pendingRatingPrompt.expiresAtMs || 0) > Date.now()
         && !conversation.activeDraftId
         && !conversation.pendingCashPayment
         && !conversation.pendingPaymentSelection
         && !conversation.pendingSavedCardPayment
-        && !['active_booking', 'provider_relay', 'booking_intake', 'booking_payment_selection', 'quote_pending'].includes(String(conversation.currentMode || '').toLowerCase())
+        && !['active_booking', 'provider_relay', 'booking_intake', 'booking_payment_selection', 'booking_verification_choice', 'verification_review', 'quote_pending'].includes(String(conversation.currentMode || '').toLowerCase())
         ? commandText.match(/^([1-5])(?:\s*(?:stars?|\/\s*5))?$/i)
         : null;
       if (quickRatingMatch) {
@@ -12226,6 +12538,495 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
       }
       await jobRef.set({ status: 'completed', updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
       return;
+    }
+
+    const fallbackPaidMatch = buttonId.match(/^wa_verify_fallback_paid_([A-Za-z0-9_-]{4,128})$/);
+    const fallbackCancelMatch = buttonId.match(/^wa_verify_fallback_cancel_([A-Za-z0-9_-]{4,128})$/);
+    if (fallbackPaidMatch || fallbackCancelMatch) {
+      const targetRequestId = String((fallbackPaidMatch || fallbackCancelMatch)[1] || '').trim();
+      const principalId = String(identity.linkedFirebaseUid || identity.guestPrincipalId || `guest_${identityId}`).trim();
+      const reqAccess = await getWhatsAppRequestForIdentity({ db, identity, requestId: targetRequestId });
+      if (reqAccess.code !== 'found') {
+        await reply('We could not find that service request anymore. Tell me which service you want to book anytime.');
+        await jobRef.set({ status: 'completed', intent: 'verification_fallback_missing', updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
+        return;
+      }
+      if (fallbackCancelMatch) {
+        const cancelResult = await db.runTransaction(async (transaction) => {
+          const reqRef = db.collection('serviceRequests').doc(targetRequestId);
+          const snap = await transaction.get(reqRef);
+          if (!snap.exists) return { code: 'not-found' };
+          const current = snap.data() || {};
+          const st = String(current.status || '').toLowerCase();
+          if (st === 'canceled' || st === 'cancelled') return { code: 'already-canceled' };
+          if (st !== SERVICE_REQUEST_STATUS.VERIFICATION_EXHAUSTED || current.helperAssignment?.helperId) {
+            return { code: 'invalid-state' };
+          }
+          transaction.update(reqRef, {
+            status: SERVICE_REQUEST_STATUS.CANCELED,
+            statusDetail: 'Verification job canceled by customer after no unverified helpers were available.',
+            canceledBy: 'customer',
+            canceledReason: 'Customer declined paid verified helper fallback',
+            canceledAt: admin.firestore.FieldValue.serverTimestamp(),
+            awaitingVerificationFallbackChoice: false,
+            paymentStatus: 'paid',
+            noChargeReason: 'verification_job_free',
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          });
+          return { code: 'canceled' };
+        });
+        await conversationRef.set({
+          currentMode: 'assistant',
+          currentIntent: null,
+          ...(String(conversation.activeServiceRequestId || '') === targetRequestId ? { activeServiceRequestId: null } : {}),
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        }, { merge: true });
+        await reply(
+          cancelResult.code === 'canceled' || cancelResult.code === 'already-canceled'
+            ? `Your verification request (${targetRequestId}) has been canceled at R0. Let me know whenever you'd like to book again!`
+            : 'That request is no longer waiting on verification fallback. Send "status" to check your latest requests.',
+        );
+        await jobRef.set({ status: 'completed', intent: 'verification_fallback_canceled', requestId: targetRequestId, updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
+        return;
+      }
+
+      const fallbackQuote = await marketplaceRequestOperations.prepareVerificationFallbackQuote({
+        requestId: targetRequestId,
+        principalId,
+      });
+      if (fallbackQuote.code !== 'quoted') {
+        await reply(
+          fallbackQuote.code === 'invalid-request-state'
+            ? 'This request has already moved forward or been closed. Send "status" to check its latest state.'
+            : 'I could not prepare a regular verified helper quote for this request right now. Please start a fresh booking.',
+        );
+        await jobRef.set({ status: 'completed', intent: 'verification_fallback_quote_error', requestId: targetRequestId, errorCode: fallbackQuote.code, updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
+        return;
+      }
+
+      const sel = fallbackQuote.selection || {};
+      const fallbackServiceId = String(sel.selectedPackageId || sel.serviceIds?.[0] || '').trim();
+      const draftDocId = `wa_${identityId}`;
+      const fallbackDraftRef = db.collection('serviceRequestDrafts').doc(draftDocId);
+      const fallbackDraftData = {
+        identityId,
+        principalId,
+        status: 'quoted',
+        intent: 'service_booking',
+        serviceId: fallbackServiceId,
+        categoryId: sel.categoryId || '',
+        serviceIds: Array.isArray(sel.serviceIds) ? sel.serviceIds : [],
+        selectedPackageId: sel.selectedPackageId || '',
+        selectedOptionId: fallbackQuote.quote?.selectedOptionId || sel.selectedOptionId || '',
+        selectedOptionTitle: fallbackQuote.quote?.selectedOptionTitle || '',
+        awaitingServiceOption: false,
+        requestId: targetRequestId,
+        structuredAnswers: fallbackQuote.answers || {},
+        verificationChoice: 'paid',
+        paymentSelectionStatus: 'pending',
+        preSelectedPaymentType: null,
+        preSelectedCardMode: null,
+        preSelectedCardId: null,
+        preSelectedCardSummary: null,
+        questionnaireVersion: fallbackQuote.quote?.questionnaireVersion || '',
+        serviceCatalogVersion: fallbackQuote.quote?.serviceCatalogVersion || '',
+        quoteSnapshot: fallbackQuote.quote,
+        quoteExpiresAtMs: fallbackQuote.quoteExpiresAtMs,
+        location: fallbackQuote.location || null,
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      };
+      await Promise.all([
+        fallbackDraftRef.set(fallbackDraftData, { merge: true }),
+        conversationRef.set({
+          currentMode: 'booking_payment_selection',
+          currentIntent: 'service_booking',
+          activeDraftId: draftDocId,
+          activeServiceRequestId: null,
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        }, { merge: true }),
+      ]);
+      const cardCtx = await resolveWhatsAppPreBookingCardContext({
+        identityId,
+        identity,
+        draft: fallbackDraftData,
+      }).catch(() => ({ cards: [] }));
+      const { draftService, draftOption } = await buildWhatsAppDraftConfirmationPromptData({ draft: fallbackDraftData });
+      const paymentPrompt = formatWhatsAppPreBookingPaymentPrompt({
+        service: draftService,
+        selectedOption: draftOption,
+        quote: fallbackQuote.quote,
+        cards: cardCtx.cards || [],
+      });
+      await reply(paymentPrompt.text, paymentPrompt.interactive);
+      await jobRef.set({ status: 'completed', intent: 'verification_fallback_paid_selected', requestId: targetRequestId, updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
+      return;
+    }
+
+    const typedVerificationChoiceId = inbound.type === 'text'
+      && activeDraft?.status === 'awaiting_verification_choice'
+      ? (() => {
+          const t = String(inbound.text || '').trim().toLowerCase();
+          if (/^(?:unverified|free|r0|unverified helper|verify|free job)$/i.test(t)) return 'wa_book_verify_free';
+          if (/^(?:verified|paid|regular|verified helper|normal price)$/i.test(t)) return 'wa_book_verify_paid';
+          return '';
+        })()
+      : '';
+    const effectiveVerificationChoiceId = ['wa_book_verify_free', 'wa_book_verify_paid'].includes(buttonId)
+      ? buttonId
+      : typedVerificationChoiceId;
+    if (effectiveVerificationChoiceId) {
+      if (!activeDraft || !activeDraftRef || !activeDraft.requestId) {
+        await reply('There is no active booking waiting on helper type selection. Tell me which service you want to book.');
+        await jobRef.set({ status: 'completed', intent: 'verification_choice_no_draft', updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
+        return;
+      }
+      const principalId = String(activeDraft.principalId || identity.linkedFirebaseUid || identity.guestPrincipalId || '').trim();
+      const catalogEntries = await getLiveServiceCatalogEntries().catch(() => []);
+      const draftService = catalogEntries.find((item) => item.id === activeDraft.serviceId)
+        || { id: activeDraft.serviceId, label: activeDraft.serviceId || 'Uncedo service' };
+      const draftOption = resolveSelectedServiceOption(draftService, activeDraft.selectedOptionId)
+        || (activeDraft.selectedOptionTitle ? { id: activeDraft.selectedOptionId || '', title: activeDraft.selectedOptionTitle } : null);
+
+      if (effectiveVerificationChoiceId === 'wa_book_verify_free') {
+        const outcome = await marketplaceRequestOperations.confirmVerificationDraft({
+          requestId: activeDraft.requestId,
+          principalId,
+          source: 'whatsapp',
+          paymentFlowVersion: explicitPaymentSelectionEnabled() ? 'explicit_v1' : null,
+          walletAccountingVersion: helperWalletEnabled() ? 1 : null,
+        });
+        if (outcome.code === 'submitted' || outcome.code === 'already-submitted') {
+          await db.runTransaction(async (transaction) => {
+            const [convSnap, curDraftSnap] = await Promise.all([
+              transaction.get(conversationRef),
+              transaction.get(activeDraftRef),
+            ]);
+            if (curDraftSnap.exists && String(curDraftSnap.data()?.identityId || '') === identityId) {
+              transaction.set(activeDraftRef, {
+                status: 'confirmed',
+                verificationChoice: 'free',
+                requestId: activeDraft.requestId,
+                confirmedAt: admin.firestore.FieldValue.serverTimestamp(),
+                updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+              }, { merge: true });
+            }
+            if (convSnap.exists) {
+              transaction.set(conversationRef, {
+                currentMode: 'active_booking',
+                currentIntent: 'service_booking',
+                activeServiceRequestId: activeDraft.requestId,
+                activeDraftId: null,
+                updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+              }, { merge: true });
+            }
+          });
+          const allQuestions = catalogEntries.length
+            ? getQuestionnaireForSelection({
+                services: getWhatsAppQuestionnaireServices(draftService, catalogEntries),
+                selectedPackageId: draftService.id,
+                selectedOptionId: draftOption?.id || '',
+              })
+            : [];
+          const draftQuestions = allQuestions.filter((question) => isQuestionApplicable(
+            question,
+            activeDraft.structuredAnswers || {},
+            allQuestions,
+          ));
+          const summaryMsg = formatWhatsAppSubmittedRequestConfirmation({
+            service: draftService,
+            selectedOption: draftOption,
+            questions: draftQuestions,
+            answers: activeDraft.structuredAnswers || {},
+            quote: outcome.quote || { currency: 'ZAR', total: 0 },
+            location: activeDraft.location || null,
+            isVerificationJob: true,
+          });
+          await reply(summaryMsg);
+        } else if (outcome.code === 'active-request') {
+          await reply(`You already have an active Uncedo request (${outcome.activeRequestId}). I have not created another request.`);
+        } else if (outcome.code === 'unpaid-completed-request') {
+          await reply(await buildWhatsAppUnpaidCompletedRequestReply({ unpaid: outcome }));
+        } else if (outcome.code === 'booking-frozen') {
+          await reply(outcome.message || `New bookings on your account are temporarily paused pending safety review${outcome.freezeCaseId ? ` (Ref: ${outcome.freezeCaseId})` : ''}.`);
+        } else {
+          await reply('I could not confirm this free verification request right now. Please try booking the service again.');
+        }
+        await jobRef.set({ status: 'completed', intent: 'booking_verification_free_selected', updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
+        return;
+      }
+
+      // wa_book_verify_paid -> quote normally and show payment options
+      const quotedPaid = await marketplaceRequestOperations.quoteDraft({
+        requestId: activeDraft.requestId,
+        principalId,
+      });
+      if (quotedPaid.code !== 'quoted') {
+        await reply('I could not prepare your regular booking quote right now. Please reply with your service request details to try again.');
+        await jobRef.set({ status: 'completed', intent: 'booking_verification_paid_error', errorCode: quotedPaid.code, updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
+        return;
+      }
+      const nextDraftState = {
+        ...activeDraft,
+        status: 'quoted',
+        verificationChoice: 'paid',
+        paymentSelectionStatus: 'pending',
+        preSelectedPaymentType: null,
+        preSelectedCardMode: null,
+        preSelectedCardId: null,
+        preSelectedCardSummary: null,
+        quoteSnapshot: quotedPaid.quote,
+        quoteExpiresAtMs: quotedPaid.quoteExpiresAtMs,
+        questionnaireVersion: quotedPaid.quote?.questionnaireVersion || '',
+        serviceCatalogVersion: quotedPaid.quote?.serviceCatalogVersion || '',
+      };
+      await Promise.all([
+        activeDraftRef.set({
+          status: 'quoted',
+          verificationChoice: 'paid',
+          paymentSelectionStatus: 'pending',
+          preSelectedPaymentType: null,
+          preSelectedCardMode: null,
+          preSelectedCardId: null,
+          preSelectedCardSummary: null,
+          quoteSnapshot: quotedPaid.quote,
+          quoteExpiresAtMs: quotedPaid.quoteExpiresAtMs,
+          questionnaireVersion: quotedPaid.quote?.questionnaireVersion || '',
+          serviceCatalogVersion: quotedPaid.quote?.serviceCatalogVersion || '',
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        }, { merge: true }),
+        conversationRef.set({
+          currentMode: 'booking_payment_selection',
+          currentIntent: 'service_booking',
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        }, { merge: true }),
+      ]);
+      const cardCtx = await resolveWhatsAppPreBookingCardContext({
+        identityId,
+        identity,
+        draft: nextDraftState,
+      }).catch(() => ({ cards: [] }));
+      const paymentPrompt = formatWhatsAppPreBookingPaymentPrompt({
+        service: draftService,
+        selectedOption: draftOption,
+        quote: quotedPaid.quote,
+        cards: cardCtx.cards || [],
+      });
+      await reply(paymentPrompt.text, paymentPrompt.interactive);
+      await jobRef.set({ status: 'completed', intent: 'booking_verification_paid_selected', updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
+      return;
+    }
+
+    const activeVerificationReview = conversation.pendingVerificationReview
+      && String(conversation.pendingVerificationReview.identityId || '') === identityId
+      && Number(conversation.pendingVerificationReview.expiresAtMs || 0) > Date.now()
+      ? conversation.pendingVerificationReview
+      : null;
+    const isVerificationReviewButton = buttonId.startsWith('wa_vrev_');
+    if (activeVerificationReview || isVerificationReviewButton) {
+      const reviewState = activeVerificationReview || null;
+      const starParsed = parseVerificationReviewStarReply({ buttonId, text: inbound.type === 'text' ? commandText : '' });
+      const photosDoneMatch = buttonId.match(/^wa_vrev_photos_done_([A-Za-z0-9_-]{4,128})$/);
+      const skipCommentMatch = buttonId.match(/^wa_vrev_skip_comment_([A-Za-z0-9_-]{4,128})$/);
+
+      if (!reviewState && starParsed?.requestId) {
+        const reqAccess = await getWhatsAppRequestForIdentity({ db, identity, requestId: starParsed.requestId });
+        if (reqAccess.code === 'found' && reqAccess.request?.isVerificationJob === true && !reqAccess.request?.verificationReview?.completedAtMs) {
+          const reqData = reqAccess.request || {};
+          const nextReview = {
+            identityId,
+            requestId: starParsed.requestId,
+            helperId: String(reqData.helperAssignment?.helperId || '').trim(),
+            helperName: String(reqData.helperAssignment?.helperName || 'your helper').trim(),
+            serviceId: String((Array.isArray(reqData.serviceIds) && reqData.serviceIds[0]) || reqData.selectedPackageId || reqData.serviceId || '').trim(),
+            serviceTitle: resolveWhatsAppRequestTitle(reqData, 'Uncedo service'),
+            optionId: String(reqData.selectedOptionId || reqData.requestPayload?.selectedOptionId || '').trim(),
+            optionTitle: String(reqData.selectedOptionTitle || reqData.requestPayload?.selectedOptionTitle || '').trim(),
+            step: 'awaiting_photos',
+            rating: starParsed.rating,
+            photos: [],
+            comment: '',
+            expiresAtMs: Date.now() + VERIFICATION_REVIEW_TTL_MS,
+          };
+          await conversationRef.set({
+            pendingVerificationReview: nextReview,
+            currentMode: 'verification_review',
+            currentIntent: 'verification_review',
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          }, { merge: true });
+          const photoPrompt = buildVerificationPhotoPrompt({
+            requestId: starParsed.requestId,
+            serviceTitle: nextReview.serviceTitle,
+            helperName: nextReview.helperName,
+            photoCount: 0,
+          });
+          await reply(photoPrompt.text, photoPrompt.interactive);
+          await jobRef.set({ status: 'completed', intent: 'verification_review_rating', requestId: starParsed.requestId, updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
+          return;
+        }
+        await reply('This verification review has already been completed or is no longer active.');
+        await jobRef.set({ status: 'completed', intent: 'verification_review_stale', updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
+        return;
+      }
+
+      if (reviewState) {
+        const currentStep = String(reviewState.step || 'awaiting_rating').toLowerCase();
+        if (currentStep === 'awaiting_rating') {
+          if (starParsed && (!starParsed.requestId || starParsed.requestId === reviewState.requestId)) {
+            await conversationRef.set({
+              pendingVerificationReview: {
+                ...reviewState,
+                step: 'awaiting_photos',
+                rating: starParsed.rating,
+                expiresAtMs: Date.now() + VERIFICATION_REVIEW_TTL_MS,
+              },
+              currentMode: 'verification_review',
+              updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+            }, { merge: true });
+            const photoPrompt = buildVerificationPhotoPrompt({
+              requestId: reviewState.requestId,
+              serviceTitle: reviewState.serviceTitle,
+              helperName: reviewState.helperName,
+              photoCount: Array.isArray(reviewState.photos) ? reviewState.photos.length : 0,
+            });
+            await reply(photoPrompt.text, photoPrompt.interactive);
+          } else {
+            const ratingPrompt = buildVerificationRatingPrompt({
+              requestId: reviewState.requestId,
+              serviceTitle: reviewState.serviceTitle,
+              helperName: reviewState.helperName,
+            });
+            await reply(`Please select or reply with a rating from *1 to 5 stars* for *${reviewState.helperName || 'your helper'}*.\n\n${ratingPrompt.text}`, ratingPrompt.interactive);
+          }
+          await jobRef.set({ status: 'completed', intent: 'verification_review_step1', requestId: reviewState.requestId, updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
+          return;
+        }
+
+        if (currentStep === 'awaiting_photos') {
+          if (inbound.type === 'image') {
+            const { secrets: mediaSecrets } = getWhatsAppMetaClient();
+            const uploadRes = await uploadVerificationReviewWorkPhoto({
+              inbound,
+              mediaSecrets,
+              bucket: admin.storage().bucket(),
+              helperId: reviewState.helperId,
+              serviceId: reviewState.serviceId,
+              optionId: reviewState.optionId,
+              requestId: reviewState.requestId,
+              identityId,
+              customerId: String(identity.linkedFirebaseUid || identity.guestPrincipalId || `guest_${identityId}`).trim(),
+            }).catch((err) => {
+              logger.warn('verification_review_photo_upload_failed', {
+                requestId: reviewState.requestId,
+                error: String(err?.message || 'upload_failed').slice(0, 140),
+              });
+              return { code: 'failed' };
+            });
+            if (uploadRes.code === 'saved' && uploadRes.photo) {
+              const nextPhotos = await db.runTransaction(async (transaction) => {
+                const convSnap = await transaction.get(conversationRef);
+                const convData = convSnap.exists ? (convSnap.data() || {}) : {};
+                const curRev = convData.pendingVerificationReview || reviewState;
+                const updatedPhotos = [...(Array.isArray(curRev.photos) ? curRev.photos : []), uploadRes.photo].slice(0, 10);
+                transaction.set(conversationRef, {
+                  pendingVerificationReview: {
+                    ...curRev,
+                    photos: updatedPhotos,
+                    expiresAtMs: Date.now() + VERIFICATION_REVIEW_TTL_MS,
+                  },
+                  updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+                }, { merge: true });
+                return updatedPhotos;
+              });
+              const photoPrompt = buildVerificationPhotoPrompt({
+                requestId: reviewState.requestId,
+                serviceTitle: reviewState.serviceTitle,
+                helperName: reviewState.helperName,
+                photoCount: nextPhotos.length,
+              });
+              await reply(photoPrompt.text, photoPrompt.interactive);
+            } else if (uploadRes.code === 'unsupported') {
+              await reply('Please send work photos as a JPG, PNG, or WEBP image.');
+            } else {
+              await reply('I could not upload that work photo right now. Please try sending the photo again.');
+            }
+            await jobRef.set({ status: 'completed', intent: 'verification_review_photo', requestId: reviewState.requestId, updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
+            return;
+          }
+
+          const existingPhotos = Array.isArray(reviewState.photos) ? reviewState.photos.filter(Boolean) : [];
+          const typedDone = inbound.type === 'text' && /^(?:done|next|finish|finished|continue|done adding photos)$/i.test(commandText);
+          if (photosDoneMatch || typedDone) {
+            if (!existingPhotos.length) {
+              await reply('Please send at least *1 photo* of the completed work before continuing.');
+            } else {
+              await conversationRef.set({
+                pendingVerificationReview: {
+                  ...reviewState,
+                  step: 'awaiting_comment',
+                  expiresAtMs: Date.now() + VERIFICATION_REVIEW_TTL_MS,
+                },
+                updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+              }, { merge: true });
+              const commentPrompt = buildVerificationCommentPrompt({
+                requestId: reviewState.requestId,
+                rating: reviewState.rating,
+                photoCount: existingPhotos.length,
+              });
+              await reply(commentPrompt.text, commentPrompt.interactive);
+            }
+            await jobRef.set({ status: 'completed', intent: 'verification_review_photos_done', requestId: reviewState.requestId, updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
+            return;
+          }
+
+          await reply(
+            existingPhotos.length > 0
+              ? `Please send another photo of the completed work, or tap *Done adding photos* (${existingPhotos.length} uploaded so far).`
+              : 'Please send *1 or more photos* of the completed work (as an image) so we can complete this verification review.',
+          );
+          await jobRef.set({ status: 'completed', intent: 'verification_review_awaiting_photos', requestId: reviewState.requestId, updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
+          return;
+        }
+
+        if (currentStep === 'awaiting_comment') {
+          const skipComment = Boolean(skipCommentMatch)
+            || (inbound.type === 'text' && /^(?:skip|skip comment|none|no comment|no comments)$/i.test(commandText));
+          if (!skipComment && inbound.type !== 'text') {
+            const commentPrompt = buildVerificationCommentPrompt({
+              requestId: reviewState.requestId,
+              rating: reviewState.rating,
+              photoCount: Array.isArray(reviewState.photos) ? reviewState.photos.length : 1,
+            });
+            await reply('Please type a short comment in text or tap *Skip comment*.', commentPrompt.interactive);
+            await jobRef.set({ status: 'completed', intent: 'verification_review_awaiting_comment', requestId: reviewState.requestId, updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
+            return;
+          }
+          const finalComment = skipComment ? '' : String(inbound.text || '').trim().slice(0, 1000);
+          const finalResult = await completeWhatsAppVerificationReviewWithSideEffects({
+            requestId: reviewState.requestId,
+            rating: reviewState.rating,
+            comment: finalComment,
+            uploadedPhotos: reviewState.photos || [],
+          });
+          await conversationRef.set({
+            pendingVerificationReview: admin.firestore.FieldValue.delete(),
+            currentMode: 'assistant',
+            currentIntent: null,
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          }, { merge: true });
+          if (finalResult.code === 'approved') {
+            const approvedList = Array.isArray(finalResult.approvedOptionLabels) && finalResult.approvedOptionLabels.length
+              ? finalResult.approvedOptionLabels.join(', ')
+              : (reviewState.serviceTitle || 'this service option');
+            await reply(`🙏 Thank you! Your *${reviewState.rating}/5* verification review and work photos have been saved.\n\n✅ *${reviewState.helperName || 'Your helper'}* has now been verified for: *${approvedList}*!`);
+          } else if (finalResult.code === 'needs_admin_review') {
+            await reply(`🙏 Thank you! Your *${reviewState.rating}/5* feedback and work photos have been saved for our team to review.`);
+          } else {
+            await reply('Thank you — your verification feedback has been recorded.');
+          }
+          await jobRef.set({ status: 'completed', intent: 'verification_review_completed', requestId: reviewState.requestId, outcome: finalResult.code, updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
+          return;
+        }
+      }
     }
 
     if (!hasCurrentWhatsAppPolicyAcceptance(conversation)) {
@@ -14578,6 +15379,91 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
       quoteExpiresAtMs = canonicalQuote.quoteExpiresAtMs;
       bookingConfirmation = formatWhatsAppBookingConfirmation({ service, selectedOption, questions: applicableQuestions, answers: validation.answers, quote });
       replyText = bookingConfirmation.text;
+
+      const isVerifyingCust = await isVerifyingCustomerForBooking({ identity, identityId }).catch(() => false);
+      if (isVerifyingCust && activeDraft?.verificationChoice !== 'paid') {
+        const bookingCustomerId = String(activeDraft?.principalId || identity.linkedFirebaseUid || identity.guestPrincipalId || '').trim();
+        const unverifiedCheck = await countNearbyUnverifiedHelpersForBooking({
+          categoryId: service.categoryId,
+          serviceIds,
+          requestOptionId: selectedOption?.id || '',
+          requestLocation: effectiveLocation || serviceLocation || null,
+          serviceAddress: validation.answers?.service_address || effectiveLocation?.address || '',
+          customerId: bookingCustomerId,
+        }).catch((err) => {
+          logger.warn('verifying_customer_unverified_count_failed', {
+            identityId,
+            error: String(err?.message || 'unknown').slice(0, 140),
+          });
+          return { count: 0, helperIds: [] };
+        });
+
+        if (unverifiedCheck.count > 0) {
+          const choicePrompt = formatWhatsAppVerificationBookingChoicePrompt({
+            service,
+            selectedOption,
+            unverifiedCount: unverifiedCheck.count,
+            verifiedQuote: quote,
+          });
+          await db.runTransaction(async (transaction) => {
+            transaction.set(draftRef, {
+              identityId,
+              principalId: bookingCustomerId,
+              status: 'awaiting_verification_choice',
+              intent: intentResult.intent,
+              serviceId: service.id,
+              categoryId: service.categoryId,
+              serviceIds,
+              selectedPackageId,
+              selectedOptionId: selectedOption?.id || '',
+              selectedOptionTitle: selectedOption?.title || '',
+              awaitingServiceOption: false,
+              requestId: canonicalRequestId || null,
+              structuredAnswers: structuredAnswersUpdate,
+              unverifiedHelperCount: unverifiedCheck.count,
+              verificationChoice: null,
+              webFeedQuoteLock: webFeedLockCheck.matched
+                ? candidateWebFeedLock
+                : admin.firestore.FieldValue.delete(),
+              missingQuestionIds: [],
+              locationPinRequired: false,
+              awaitingAnotherAddress: false,
+              awaitingSavedAddressInput: false,
+              awaitingSavedAddressConfirmation: false,
+              savedAddressConfirmed: savedAddressWorkflow.savedAddressConfirmed === true,
+              confirmedSavedAddress: savedAddressWorkflow.confirmedSavedAddress || '',
+              pendingSavedAddress: '',
+              questionnaireVersion: quote.questionnaireVersion,
+              serviceCatalogVersion: quote.serviceCatalogVersion,
+              quoteSnapshot: quote,
+              quoteExpiresAtMs,
+              location: effectiveLocation || serviceLocation || null,
+              updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+              createdAt: activeDraft?.createdAt || admin.firestore.FieldValue.serverTimestamp(),
+            }, { merge: true });
+            if (currentMediaAssetRef) transaction.set(currentMediaAssetRef, {
+              draftId,
+              requestId: canonicalRequestId || null,
+              associatedAt: admin.firestore.FieldValue.serverTimestamp(),
+            }, { merge: true });
+            transaction.set(conversationRef, {
+              currentMode: 'booking_verification_choice',
+              currentIntent: 'service_booking',
+              activeDraftId: draftId,
+              pendingServiceLocation: admin.firestore.FieldValue.delete(),
+              updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+            }, { merge: true });
+          });
+          await reply(choicePrompt.text, choicePrompt.interactive);
+          await jobRef.set({
+            status: 'completed',
+            intent: 'booking_verification_choice',
+            unverifiedCount: unverifiedCheck.count,
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          }, { merge: true });
+          return;
+        }
+      }
     }
     let preBookingPaymentPrompt = null;
     if (isBooking) {
@@ -14793,6 +15679,7 @@ exports.syncServiceRequestLifecycle = onDocumentWritten({
   const candidateQueue = dispatchPlan.freeQueue;
 
   let expiredDuringSyncData = null;
+  let verificationExhaustedDuringSyncData = null;
   let expiredOfferStatToRecord = null;
 
   await db.runTransaction(async (transaction) => {
@@ -14875,6 +15762,31 @@ exports.syncServiceRequestLifecycle = onDocumentWritten({
     });
 
     if (!selectedHelperId) {
+      if (effectiveRequest.isVerificationJob === true) {
+        transaction.update(requestRef, {
+          status: SERVICE_REQUEST_STATUS.VERIFICATION_EXHAUSTED,
+          statusDetail: 'No nearby unverified helpers accepted. Waiting on customer choice to use a verified helper or cancel.',
+          awaitingVerificationFallbackChoice: true,
+          verificationExhaustedAtMs: now,
+          helperQueue: [],
+          busyHelperQueue: [],
+          currentOfferHelperId: null,
+          offerExpiresAt: null,
+          offerToken: null,
+          offerType: null,
+          offerBusyActiveRequestId: null,
+          offerCycleExcludedHelperIds: selection.excludedHelperIds,
+          declinedHelperIds: getServiceRequestDeclinedHelperIds(effectiveRequest),
+          ...(expiredOfferCleanup.expired ? { lastOfferResponse: expiredOfferCleanup.lastOfferResponse } : {}),
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        });
+        verificationExhaustedDuringSyncData = {
+          ...effectiveRequest,
+          status: SERVICE_REQUEST_STATUS.VERIFICATION_EXHAUSTED,
+          awaitingVerificationFallbackChoice: true,
+        };
+        return;
+      }
       if (hasNoHelperWindowExpired(effectiveRequest, now)) {
         transaction.update(requestRef, {
           status: SERVICE_REQUEST_STATUS.EXPIRED,
@@ -14997,6 +15909,21 @@ exports.syncServiceRequestLifecycle = onDocumentWritten({
       helperId: expiredOfferStatToRecord.helperId,
       error: error?.message,
     }));
+  }
+
+  if (verificationExhaustedDuringSyncData) {
+    await sendWhatsAppCustomerVerificationExhaustedNotification({
+      requestId,
+      request: verificationExhaustedDuringSyncData,
+    }).catch((err) => logger.warn('whatsapp_verification_exhausted_notify_error', { requestId, error: err?.message }));
+    await createUserNotification({
+      userId: verificationExhaustedDuringSyncData.customerId || null,
+      title: 'No unverified helpers available',
+      message: 'No nearby unverified helpers accepted this verification job. Reply on WhatsApp to book a verified helper or cancel.',
+      type: 'matching_update',
+      requestId,
+      targetPath: `/customer/requests/${requestId}`,
+    }).catch(() => null);
   }
 
   if (expiredDuringSyncData) {
@@ -15677,6 +16604,70 @@ async function sendWhatsAppCustomerRequestExpiredNotification({ requestId, reque
   }
 }
 
+async function sendWhatsAppCustomerVerificationExhaustedNotification({ requestId, request }) {
+  if (!whatsappMessagingEnabled()) {
+    logger.info('whatsapp_verification_exhausted_skipped_disabled', { requestId });
+    return;
+  }
+  const secrets = getWhatsAppSecrets();
+  if (!secrets.accessToken || !secrets.phoneNumberId) {
+    logger.warn('whatsapp_verification_exhausted_missing_secrets', { requestId });
+    return;
+  }
+
+  const target = await resolveCustomerWhatsAppTarget(request);
+  const cleanRecipient = target.cleanRecipient;
+  const lastInboundAtMs = target.lastInboundAtMs;
+  if (!cleanRecipient || cleanRecipient.length < 8 || cleanRecipient.length > 15) {
+    logger.warn('whatsapp_verification_exhausted_no_recipient', { requestId, customerId: request.customerId });
+    return;
+  }
+
+  if (!isWhatsAppRecipientAllowed(cleanRecipient, process.env)) {
+    logger.info('whatsapp_verification_exhausted_cohort_filtered', { requestId, recipient: cleanRecipient });
+    return;
+  }
+
+  try {
+    const client = createMetaWhatsAppClient({
+      accessToken: secrets.accessToken,
+      phoneNumberId: secrets.phoneNumberId,
+      graphApiVersion: secrets.graphApiVersion,
+      approvedTemplateNames: secrets.approvedTemplateNames,
+      requestTimeoutMs: process.env.WHATSAPP_META_SEND_TIMEOUT_MS,
+      isRecipientAllowed: (to) => isWhatsAppRecipientAllowed(to, process.env),
+    });
+
+    const prompt = formatWhatsAppVerificationExhaustedPrompt({ request: { ...request, id: requestId } });
+    const inServiceWindow = isWithinCustomerServiceWindow(lastInboundAtMs, Date.now());
+    const delivery = inServiceWindow
+      ? await client.sendInteractive({
+          to: cleanRecipient,
+          interactive: prompt.interactive,
+          lastInboundAtMs,
+          now: Date.now(),
+        })
+      : await client.sendText({
+          to: cleanRecipient,
+          text: prompt.text,
+          lastInboundAtMs,
+          now: Date.now(),
+        });
+
+    logger.info('whatsapp_verification_exhausted_notification_sent', {
+      requestId,
+      recipient: cleanRecipient,
+      messageId: delivery?.messageId || null,
+    });
+  } catch (error) {
+    logger.warn('whatsapp_verification_exhausted_notification_failed', {
+      requestId,
+      recipient: cleanRecipient,
+      error: error?.message || 'unknown_error',
+    });
+  }
+}
+
 exports.scheduleServiceRequestExpiryOnNoHelperWrite = onDocumentWritten({
   document: 'serviceRequests/{requestId}',
   maxInstances: 2,
@@ -15925,6 +16916,8 @@ exports.notifyWhatsAppHelperOfferOnServiceRequestWrite = onDocumentWritten({
     || String(identity.role || '').toLowerCase() !== 'helper'
     || !(Number(identity.whatsappNotificationsConsentAtMs || 0) > 0 || identity.whatsappNotificationsEnabled === true)) return;
 
+  const isVerificationJobOffer = after.isVerificationJob === true;
+  const isBusyFallbackOffer = !isVerificationJobOffer && String(after.offerType || '').trim().toLowerCase() === 'busy_helper_fallback';
   const secrets = getWhatsAppSecrets();
   const templateName = String(process.env.WHATSAPP_HELPER_OFFER_TEMPLATE_NAME || '').trim();
   const languageCode = String(process.env.WHATSAPP_HELPER_OFFER_TEMPLATE_LANGUAGE || '').trim();
@@ -15933,10 +16926,11 @@ exports.notifyWhatsAppHelperOfferOnServiceRequestWrite = onDocumentWritten({
     && languageCode
     && secrets.approvedTemplateNames.includes(templateName),
   );
+  const canUseApprovedTemplate = hasApprovedTemplate && !isBusyFallbackOffer && !isVerificationJobOffer;
   const lastInboundMs = Number(conversationSnap.data()?.lastInboundMessageAtMs || 0);
   const canSendFreeform = isWithinCustomerServiceWindow(lastInboundMs, Date.now());
   if (!secrets.accessToken || !secrets.phoneNumberId || !secrets.graphApiVersion
-    || (!hasApprovedTemplate && !canSendFreeform)) {
+    || (!canUseApprovedTemplate && !canSendFreeform)) {
     logger.info('whatsapp_helper_offer_notification_not_configured', { requestId, offerRevision });
     return;
   }
@@ -15972,8 +16966,8 @@ exports.notifyWhatsAppHelperOfferOnServiceRequestWrite = onDocumentWritten({
     if (!declineSnap.exists) transaction.create(declineRef, { ...actionData, action: 'decline' });
     transaction.create(outboundRef, {
       eventId: outboundId, identityId, phoneNumberId: secrets.phoneNumberId, to: recipient,
-      requestId, direction: 'outbound', type: hasApprovedTemplate ? 'template' : 'interactive', status: 'sending',
-      templateName: hasApprovedTemplate ? templateName : null, offerRevision, createdAtMs: Date.now(),
+      requestId, direction: 'outbound', type: canUseApprovedTemplate ? 'template' : 'interactive', status: 'sending',
+      templateName: canUseApprovedTemplate ? templateName : null, offerRevision, createdAtMs: Date.now(),
       retentionExpiresAtMs: Date.now() + whatsappRetentionDays('WHATSAPP_MESSAGE_RETENTION_DAYS', 180) * 24 * 60 * 60 * 1000,
       createdAt: now,
     });
@@ -15982,20 +16976,25 @@ exports.notifyWhatsAppHelperOfferOnServiceRequestWrite = onDocumentWritten({
   if (!claimed) return;
 
   const bodySummary = resolveWhatsAppRequestTitle(after, 'Uncedo service request').slice(0, 500);
-  const offerPayoutBreakdown = after.helperPayoutBreakdown && typeof after.helperPayoutBreakdown === 'object'
-    ? after.helperPayoutBreakdown
-    : getServiceHelperPayoutBreakdown(after, { closureType: 'completed', waitingCost: 0 });
-  const indicativeTotal = toRand(
-    offerPayoutBreakdown?.helperAmount
-      ?? after.pricingSnapshot?.total
-      ?? after.pricingSnapshot?.finalAmount
-      ?? 0,
-  );
+  const offerPayoutBreakdown = isVerificationJobOffer
+    ? { helperAmount: 0, platformAmount: 0, customerChargeAmount: 0 }
+    : (after.helperPayoutBreakdown && typeof after.helperPayoutBreakdown === 'object'
+      ? after.helperPayoutBreakdown
+      : getServiceHelperPayoutBreakdown(after, { closureType: 'completed', waitingCost: 0 }));
+  const indicativeTotal = isVerificationJobOffer
+    ? 0
+    : toRand(
+      offerPayoutBreakdown?.helperAmount
+        ?? after.pricingSnapshot?.total
+        ?? after.pricingSnapshot?.finalAmount
+        ?? 0,
+    );
   const requestWebUrl = `${getWhatsAppHelperWebBaseUrl()}/requests/${requestId}`;
-  const isBusyFallbackOffer = String(after.offerType || '').trim().toLowerCase() === 'busy_helper_fallback';
-  const interactiveOfferText = isBusyFallbackOffer
-    ? `🔔 Next Uncedo Job Offer (After Your Current Job)\n\n• Service: ${bodySummary}\n• Your payout: ${formatMoney(indicativeTotal)}\n\nAccept to queue this job after you finish your current request, or open Helpers Web:\n${requestWebUrl}`
-    : `🔔 New Uncedo Service Offer\n\n• Service: ${bodySummary}\n• Your payout: ${formatMoney(indicativeTotal)}\n\nRespond here or open in Helpers Web:\n${requestWebUrl}`;
+  const interactiveOfferText = isVerificationJobOffer
+    ? `🛡️ Verification Job Offer (Free Trial)\n\n• Service: ${bodySummary}\n• Payout: R0 (Unpaid verification)\n\nCompleting this free verification job allows the customer to verify you for this service option.\n\nRespond here or open in Helpers Web:\n${requestWebUrl}`
+    : isBusyFallbackOffer
+      ? `🔔 Next Uncedo Job Offer (After Your Current Job)\n\n• Service: ${bodySummary}\n• Your payout: ${formatMoney(indicativeTotal)}\n\nAccept to queue this job after you finish your current request, or open Helpers Web:\n${requestWebUrl}`
+      : `🔔 New Uncedo Service Offer\n\n• Service: ${bodySummary}\n• Your payout: ${formatMoney(indicativeTotal)}\n\nRespond here or open in Helpers Web:\n${requestWebUrl}`;
   try {
     const client = createMetaWhatsAppClient({
       accessToken: secrets.accessToken,
@@ -16005,7 +17004,7 @@ exports.notifyWhatsAppHelperOfferOnServiceRequestWrite = onDocumentWritten({
       requestTimeoutMs: process.env.WHATSAPP_META_SEND_TIMEOUT_MS,
       isRecipientAllowed: (recipient) => isWhatsAppRecipientAllowed(recipient, process.env),
     });
-    const delivery = hasApprovedTemplate && !isBusyFallbackOffer
+    const delivery = canUseApprovedTemplate
       ? await client.sendTemplate({
           to: recipient,
           name: templateName,
@@ -18188,6 +19187,7 @@ async function triggerPendingRequestsForAvailableHelper(helperId, helperData = n
       continue;
     }
 
+    const isVerificationRequest = request.isVerificationJob === true;
     const categoryId = String(request.categoryId || '').trim();
     const requestServiceIds = Array.isArray(request.serviceIds) ? request.serviceIds : [];
     const requestOptionId = String(
@@ -18196,7 +19196,10 @@ async function triggerPendingRequestsForAvailableHelper(helperId, helperData = n
         || request.pricingSnapshot?.selectedOptionId
         || '',
     ).trim();
-    if (!isHelperDispatchEligible(helper, categoryId, requestServiceIds, catalogIndex, helperOfferings, requestOptionId)) {
+    const isEligibleForRequest = isVerificationRequest
+      ? isUnverifiedDispatchEligible(helper, categoryId, requestServiceIds, catalogIndex, helperOfferings, requestOptionId)
+      : isHelperDispatchEligible(helper, categoryId, requestServiceIds, catalogIndex, helperOfferings, requestOptionId);
+    if (!isEligibleForRequest) {
       continue;
     }
 
@@ -21018,7 +22021,7 @@ async function buildRequestPaymentLink({ requestId, request = {}, expiresInMs = 
 }
 
 async function syncWhatsAppRelayModeForRequestTransition({ before = null, after, status, beforeStatus, requestId }) {
-  if (!['matching', 'accepted', 'completed', 'canceled', 'expired', 'no_helper_available'].includes(status) || status === beforeStatus) return;
+  if (!['matching', 'accepted', 'completed', 'canceled', 'expired', 'no_helper_available', 'verification_exhausted'].includes(status) || status === beforeStatus) return;
   const identities = [];
   const customerIdentityId = await resolveCustomerWhatsAppIdentityId({
     customerId: String(after.customerId || '').trim(),
@@ -21077,6 +22080,8 @@ function buildWhatsAppLifecycleText({
   const paymentStatus = String(after.paymentStatus || '').toLowerCase();
   const isCanceled = status === 'canceled' || status === 'cancelled';
 
+  const isVerificationJob = after.isVerificationJob === true;
+
   if (eventRole === 'helper') {
     if (status === 'arrived' && beforeStatus !== 'arrived' && arrivalPin) {
       return buildTesterArrivalPinWhatsAppText({
@@ -21089,6 +22094,9 @@ function buildWhatsAppLifecycleText({
       return `${refPrefix}❌ The customer canceled the *${serviceName}* request.`;
     }
     if (paymentChanged && paymentStatus === 'paid') {
+      if (isVerificationJob) {
+        return `${refPrefix}🛡️ Verification job *${serviceName}* completed (R0 unpaid verification). Once the customer submits their rating and work photos, your offering review will be processed.`;
+      }
       const helperSettledAmount = isCanceled ? wholeCancelDisplay : wholeTotalDisplay;
       return `${refPrefix}✅ Payment of *R${helperSettledAmount} ZAR* for *${serviceName}* has been confirmed.`;
     }
@@ -21112,6 +22120,9 @@ function buildWhatsAppLifecycleText({
           ? `\nReason: ${String(after.lastCanceledHelperReason).slice(0, 140)}`
           : '';
         return `${refPrefix}⚠️ *${prevHelperName}* canceled your *${serviceName}* request.${reasonNote}\n\n🔍 We're finding another nearby helper for you now.`;
+      }
+      if (isVerificationJob) {
+        return `${refPrefix}🛡️ We received your free verification request for *${serviceName}* (R0) and are matching a nearby unverified helper.`;
       }
       return `${refPrefix}🔍 We received your *${serviceName}* request and are finding a nearby helper.`;
     }
@@ -21139,6 +22150,9 @@ function buildWhatsAppLifecycleText({
       return `${refPrefix}🛠️ *${helperName}* verified your arrival PIN and started working on *${serviceName}*.`;
     }
     if (status === 'completed') {
+      if (isVerificationJob) {
+        return `${refPrefix}🛡️ Your free verification job for *${serviceName}* with *${helperName}* is complete!`;
+      }
       if (paymentStatus === 'paid') {
         return `${refPrefix}🎉 Your *${serviceName}* service is complete! Payment of *R${wholeTotalDisplay} ZAR* is settled. Thank you for choosing Uncedo.`;
       }
@@ -21367,6 +22381,7 @@ exports.notifyWhatsAppServiceRequestLifecycle = onDocumentWritten({
     const isCustomerActiveBooking = recipient.eventRole === 'customer' && inServiceWindow;
     const isTesterHelperActiveWindow = isTesterHelperArrivalRecipient && inServiceWindow;
     const isNewlyPaidForCustomer = recipient.eventRole === 'customer'
+      && after.isVerificationJob !== true
       && afterPaymentStatus === 'paid'
       && (!before || String(before.paymentStatus || '').toLowerCase() !== 'paid');
     if (!isCustomerActiveBooking && !isTesterHelperActiveWindow && !optedIn) {
@@ -21540,6 +22555,29 @@ exports.notifyWhatsAppServiceRequestLifecycle = onDocumentWritten({
       },
     } : null;
 
+    const isVerificationCompleted = after.isVerificationJob === true
+      && status === 'completed'
+      && beforeStatus !== 'completed';
+    const shouldStartVerificationReview = inServiceWindow
+      && isVerificationCompleted
+      && recipient.eventRole === 'customer'
+      && Boolean(after.helperAssignment?.helperId)
+      && !after.verificationReview?.completedAtMs
+      && !after.ratings?.customer
+      && !after.customerRatedHelper;
+    const verificationServiceTitle = resolveWhatsAppRequestTitle(after, 'Uncedo service');
+    const ratingHelperName = String(after.helperAssignment?.helperName || 'your helper').trim() || 'your helper';
+    const verificationReviewPrompt = shouldStartVerificationReview
+      ? buildVerificationRatingPrompt({
+          requestId,
+          serviceTitle: verificationServiceTitle,
+          helperName: ratingHelperName,
+        })
+      : null;
+    if (verificationReviewPrompt) {
+      effectiveMessageBody = verificationReviewPrompt.text;
+    }
+
     const isCanceledAfter = status === 'canceled' || status === 'cancelled';
     const ratingEligible = isServiceRequestEligibleForRating(after);
     const ratingPaymentReady = paymentChanged
@@ -21548,6 +22586,7 @@ exports.notifyWhatsAppServiceRequestLifecycle = onDocumentWritten({
       && beforeStatus !== status
       && afterPaymentStatus === 'not_applicable';
     const shouldPromptCustomerRating = inServiceWindow
+      && after.isVerificationJob !== true
       && !shouldSendCompletedPaymentPrompt
       && !shouldSendPreCashPrompt
       && !shouldSendCardRecoveryPrompt
@@ -21558,7 +22597,6 @@ exports.notifyWhatsAppServiceRequestLifecycle = onDocumentWritten({
       && !after.ratings?.customer
       && !after.customerRatedHelper;
     const sendRatingAfterInvoice = isNewlyPaidForCustomer && shouldPromptCustomerRating && inServiceWindow;
-    const ratingHelperName = String(after.helperAssignment?.helperName || 'your helper').trim() || 'your helper';
     const buildRatingListAction = () => ({
       button: 'Rate helper',
       sections: [
@@ -21593,7 +22631,7 @@ exports.notifyWhatsAppServiceRequestLifecycle = onDocumentWritten({
     } : null;
     const interactivePayload = isTesterHelperArrivalRecipient
       ? null
-      : (preCashInteractive || cardRecoveryInteractive || completedPaymentInteractive || ratingInteractive);
+      : (verificationReviewPrompt?.interactive || preCashInteractive || cardRecoveryInteractive || completedPaymentInteractive || ratingInteractive);
     const sendMode = isTesterHelperArrivalRecipient
       ? 'text'
       : (inServiceWindow ? (interactivePayload ? 'interactive' : 'text') : 'template');
@@ -21776,7 +22814,27 @@ exports.notifyWhatsAppServiceRequestLifecycle = onDocumentWritten({
               conversationSummary: memory.conversationSummary,
               lastMessageAtMs: Date.now(),
             } : {}),
-            ...(shouldSendPreCashPrompt ? {
+            ...(shouldStartVerificationReview ? {
+              pendingVerificationReview: {
+                identityId: recipient.identityId,
+                requestId,
+                helperId: String(after.helperAssignment?.helperId || '').trim(),
+                helperName: ratingHelperName,
+                serviceId: String((Array.isArray(after.serviceIds) && after.serviceIds[0]) || after.selectedPackageId || after.serviceId || '').trim(),
+                serviceTitle: verificationServiceTitle,
+                optionId: String(after.selectedOptionId || after.requestPayload?.selectedOptionId || '').trim(),
+                optionTitle: String(after.selectedOptionTitle || after.requestPayload?.selectedOptionTitle || '').trim(),
+                step: 'awaiting_rating',
+                rating: null,
+                photos: [],
+                comment: '',
+                expiresAtMs: Date.now() + VERIFICATION_REVIEW_TTL_MS,
+              },
+              pendingRatingPrompt: admin.firestore.FieldValue.delete(),
+              pendingRatingComment: admin.firestore.FieldValue.delete(),
+              currentMode: 'verification_review',
+              currentIntent: 'verification_review',
+            } : shouldSendPreCashPrompt ? {
               pendingCashPayment: {
                 identityId: recipient.identityId,
                 requestId,
@@ -25234,7 +26292,9 @@ async function runServiceFinancialPostEffects(operationRef) {
       }));
     }
 
-    if (success && customerId) {
+    const isVerificationJobCompletion = request.isVerificationJob === true || settlementData.isVerificationJob === true;
+
+    if (success && customerId && !isVerificationJobCompletion) {
       const customerConfig = await getRewardConfig(db, 'customer');
       const helperConfig = await getRewardConfig(db, 'helper');
       const updatedRequest = { id: requestId, ...request };
@@ -25253,22 +26313,27 @@ async function runServiceFinancialPostEffects(operationRef) {
     }
 
     let completionPaymentUrl = '';
-    if (paymentStatus === 'wallet_debt_recorded' && Number(settlementData.totalAmount || 0) > 0) {
+    if (!isVerificationJobCompletion && paymentStatus === 'wallet_debt_recorded' && Number(settlementData.totalAmount || 0) > 0) {
       completionPaymentUrl = await buildRequestPaymentLink({ requestId, request: { id: requestId, ...request } });
     }
     await createUserNotificationOnce({
       notificationId: `financial_${operationId}_completion_${customerId}`,
       userId: customerId,
-      title: paymentStatus === 'wallet_debt_recorded' ? 'Payment failed — wallet deducted' : 'Service completed',
-      message: paymentStatus === 'wallet_debt_recorded'
-        ? `Your automatic payment of ${formatMoney(settlementData.totalAmount || 0)} failed and was deducted from your wallet. Please pay using a new card${completionPaymentUrl ? `: ${completionPaymentUrl}` : ' on your payment page'}.`
-        : `Your service request for ${request.subject || 'help'} was marked as completed. Total: ${formatMoney(settlementData.totalAmount || 0)}.${paymentStatus === 'payment_reconciliation_required' ? ' The payment result is still being verified.' : ''}`,
-      type: paymentStatus === 'wallet_debt_recorded' ? 'payment_failed' : 'service_completed',
+      title: isVerificationJobCompletion
+        ? 'Verification job completed'
+        : paymentStatus === 'wallet_debt_recorded' ? 'Payment failed — wallet deducted' : 'Service completed',
+      message: isVerificationJobCompletion
+        ? 'Your free verification job is complete. Please leave a 1–5 star rating and upload work photos on WhatsApp.'
+        : paymentStatus === 'wallet_debt_recorded'
+          ? `Your automatic payment of ${formatMoney(settlementData.totalAmount || 0)} failed and was deducted from your wallet. Please pay using a new card${completionPaymentUrl ? `: ${completionPaymentUrl}` : ' on your payment page'}.`
+          : `Your service request for ${request.subject || 'help'} was marked as completed. Total: ${formatMoney(settlementData.totalAmount || 0)}.${paymentStatus === 'payment_reconciliation_required' ? ' The payment result is still being verified.' : ''}`,
+      type: !isVerificationJobCompletion && paymentStatus === 'wallet_debt_recorded' ? 'payment_failed' : 'service_completed',
       requestId,
       targetPath: `/customer/requests/${requestId}`,
       metadata: {
         paymentStatus,
         totalAmount: Number(settlementData.totalAmount || 0),
+        isVerificationJob: isVerificationJobCompletion,
         ...(completionPaymentUrl ? { paymentUrl: completionPaymentUrl } : {}),
       },
     }).catch((error) => logger.warn('service_completion_customer_notification_failed', { requestId, error: error.message }));
@@ -25276,8 +26341,10 @@ async function runServiceFinancialPostEffects(operationRef) {
       await createUserNotificationOnce({
         notificationId: `financial_${operationId}_completion_${helperId}`,
         userId: helperId,
-        title: 'Job completed',
-        message: `Your job for ${request.customerName || 'Customer'} was marked as completed. Helper earnings recorded: ${formatMoney(payoutBreakdown.helperAmount || 0)}.`,
+        title: isVerificationJobCompletion ? 'Verification job completed' : 'Job completed',
+        message: isVerificationJobCompletion
+          ? 'Your R0 verification job is complete. Once the customer submits their rating and work photos, your offering verification will be updated.'
+          : `Your job for ${request.customerName || 'Customer'} was marked as completed. Helper earnings recorded: ${formatMoney(payoutBreakdown.helperAmount || 0)}.`,
         type: 'job_completed',
         requestId,
         targetPath: `/provider/jobs/${requestId}`,
@@ -25440,10 +26507,12 @@ exports.finalizeServiceRequestBilling = onRequest({ cors: true, invoker: 'public
     let customerData = {};
     if (!existingOperation.exists) {
       const endedAt = Date.now();
+      const preSelectedPaymentType = String(request.preSelectedPaymentType || request.requestPayload?.preSelectedPaymentType || '').trim().toLowerCase();
+      const isVerificationJobCompletion = request.isVerificationJob === true || preSelectedPaymentType === 'verification_free';
       const arrivedAtMs = timestampToMillis(request.arrivedAt || request.helperAssignment?.arrivedAt);
       const workStartedAtMs = timestampToMillis(request.workStartedAt || request.helperAssignment?.workStartedAt);
-      const quoteTotal = getServiceQuoteTotal(request);
-      const waitingFeeAlreadyIncluded = request.pricingSnapshot?.includesWaitingFee === true;
+      const quoteTotal = isVerificationJobCompletion ? 0 : getServiceQuoteTotal(request);
+      const waitingFeeAlreadyIncluded = isVerificationJobCompletion || request.pricingSnapshot?.includesWaitingFee === true;
       const waitStats = waitingFeeAlreadyIncluded
         ? { waitingMinutes: 0, chargeableWaitingMinutes: 0, waitingCost: 0 }
         : computeWaitingTimeCharge({
@@ -25452,19 +26521,36 @@ exports.finalizeServiceRequestBilling = onRequest({ cors: true, invoker: 'public
           });
       const waitingMinutes = waitStats.waitingMinutes;
       const waitingCost = waitStats.waitingCost;
-      const subtotal = getServiceQuoteSubtotal(request);
-      const travelFee = getServiceTravelFee(request);
-      const bookingFee = getServiceBookingFee(request);
-      const helperPayoutBreakdown = getServiceHelperPayoutBreakdown(request, {
-        closureType: 'completed',
-        waitingCost,
-        travelFeeAmount: travelFee,
-        bookingFeeAmount: bookingFee,
-      });
-      const totalAmount = quoteTotal > 0
-        ? toWholeRand(quoteTotal + waitingCost)
-        : toWholeRand(helperPayoutBreakdown.customerChargeAmount);
-      const redemptionId = String(request.serviceCreditRedemptionId || '').trim();
+      const subtotal = isVerificationJobCompletion ? 0 : getServiceQuoteSubtotal(request);
+      const travelFee = isVerificationJobCompletion ? 0 : getServiceTravelFee(request);
+      const bookingFee = isVerificationJobCompletion ? 0 : getServiceBookingFee(request);
+      const helperPayoutBreakdown = isVerificationJobCompletion
+        ? {
+            customerChargeAmount: 0,
+            helperAmount: 0,
+            platformAmount: 0,
+            travelAmount: 0,
+            helperLaborAmount: 0,
+            platformLaborAmount: 0,
+            laborAmount: 0,
+            bookingFeeAmount: 0,
+            waitingFeeAmount: 0,
+            helperPercentage: 0,
+            platformPercentage: 0,
+            isVerificationJob: true,
+          }
+        : getServiceHelperPayoutBreakdown(request, {
+            closureType: 'completed',
+            waitingCost,
+            travelFeeAmount: travelFee,
+            bookingFeeAmount: bookingFee,
+          });
+      const totalAmount = isVerificationJobCompletion
+        ? 0
+        : (quoteTotal > 0
+          ? toWholeRand(quoteTotal + waitingCost)
+          : toWholeRand(helperPayoutBreakdown.customerChargeAmount));
+      const redemptionId = isVerificationJobCompletion ? '' : String(request.serviceCreditRedemptionId || '').trim();
       let serviceCreditAmount = 0;
       let serviceCreditPoints = 0;
       if (redemptionId) {
@@ -25484,10 +26570,9 @@ exports.finalizeServiceRequestBilling = onRequest({ cors: true, invoker: 'public
         serviceCreditPoints = Math.max(0, Math.min(Number(redemption.points || 0), maximumPoints));
         serviceCreditAmount = toWholeRand(serviceCreditPoints / pointsPerRand);
       }
-      cashChargeAmount = toWholeRand(Math.max(0, totalAmount - serviceCreditAmount));
-      const preSelectedPaymentType = String(request.preSelectedPaymentType || request.requestPayload?.preSelectedPaymentType || '').trim().toLowerCase();
-      const preSelectedCardId = String(request.preSelectedCardId || request.requestPayload?.preSelectedCardId || '').trim();
-      if (!deferCompletionPayment && customerId) {
+      cashChargeAmount = isVerificationJobCompletion ? 0 : toWholeRand(Math.max(0, totalAmount - serviceCreditAmount));
+      const preSelectedCardId = isVerificationJobCompletion ? '' : String(request.preSelectedCardId || request.requestPayload?.preSelectedCardId || '').trim();
+      if (!isVerificationJobCompletion && !deferCompletionPayment && customerId) {
         const { billingOwner, methods: paymentMethods } = await getBillingMethodsForCustomer({ customerId });
         const ownerDocId = billingOwner.targetUid || customerId;
         const customerSnap = await db.collection('users').doc(ownerDocId).get().catch(() => null);
@@ -25517,6 +26602,8 @@ exports.finalizeServiceRequestBilling = onRequest({ cors: true, invoker: 'public
         customerId,
         helperId,
         endedAt,
+        isVerificationJob: isVerificationJobCompletion,
+        ...(isVerificationJobCompletion ? { noChargeReason: 'verification_job_free' } : {}),
         noChargePaymentStatus: deferCompletionPayment && cashChargeAmount > 0 ? 'unpaid' : 'paid',
         ...(deferCompletionPayment ? { deferredPaymentSelection: true } : {}),
         totalAmount,
@@ -25531,23 +26618,26 @@ exports.finalizeServiceRequestBilling = onRequest({ cors: true, invoker: 'public
         helperPayoutBreakdown: { ...helperPayoutBreakdown, finalizedAt: new Date(endedAt).toISOString() },
         requestPatch: {
           status: 'completed',
-          statusDetail: 'Service completed and billing finalized.',
+          statusDetail: isVerificationJobCompletion
+            ? 'Verification job completed (R0). Waiting for customer rating and photos.'
+            : 'Service completed and billing finalized.',
           endedAt,
           waitingMinutes,
           waitingCost,
           totalAmount,
+          ...(isVerificationJobCompletion ? { isVerificationJob: true, paymentStatus: 'paid' } : {}),
           pricingSnapshot: {
             ...(request.pricingSnapshot || {}),
             subtotal, travelFee, bookingFee,
-            bookingFeeRate: SERVICE_BOOKING_FEE_RATE,
-            bookingFeeCap: SERVICE_BOOKING_FEE_CAP,
+            bookingFeeRate: isVerificationJobCompletion ? 0 : SERVICE_BOOKING_FEE_RATE,
+            bookingFeeCap: isVerificationJobCompletion ? 0 : SERVICE_BOOKING_FEE_CAP,
             waitingMinutes, waitingCost, serviceCreditAmount, serviceCreditPoints,
             cashChargeAmount,
             finalAmount: totalAmount,
             finalizedAt: new Date(endedAt).toISOString(),
           },
           helperPayoutBreakdown: { ...helperPayoutBreakdown, finalizedAt: new Date(endedAt).toISOString() },
-          ...(deferCompletionPayment ? {} : { chargedCardLast4: selectedCard?.last4 || null }),
+          ...(deferCompletionPayment || isVerificationJobCompletion ? {} : { chargedCardLast4: selectedCard?.last4 || null }),
         },
       };
     }
