@@ -36,8 +36,18 @@ const FEED_COPY_RESPONSE_SCHEMA = {
             type: 'STRING',
             description: '1-2 concise, warm natural-language sentences describing the specific variation for customers.',
           },
+          requiredTools: {
+            type: 'ARRAY',
+            description: 'Concise list of reusable tools and equipment the helper must bring to perform this exact variation (e.g. ["Curling machine", "Rat-tail comb"]).',
+            items: { type: 'STRING' },
+          },
+          requiredConsumables: {
+            type: 'ARRAY',
+            description: 'Concise list of consumables or materials depleted during this exact variation (e.g. ["Pink hairpiece", "Edge control gel"]).',
+            items: { type: 'STRING' },
+          },
         },
-        required: ['optionKey', 'feedTitle', 'feedDescription'],
+        required: ['optionKey', 'feedTitle', 'feedDescription', 'requiredTools', 'requiredConsumables'],
       },
     },
   },
@@ -50,6 +60,25 @@ function cleanText(value = '', maxLength = 400) {
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, maxLength);
+}
+
+function cleanKitList(value = [], maxItems = 12) {
+  const source = Array.isArray(value)
+    ? value
+    : typeof value === 'string'
+      ? value.split(/[\n,;]+/)
+      : [];
+  const seen = new Set();
+  const items = [];
+  for (const entry of source) {
+    const cleaned = cleanText(entry, 80);
+    const key = cleaned.toLowerCase();
+    if (!cleaned || seen.has(key)) continue;
+    seen.add(key);
+    items.push(cleaned);
+    if (items.length >= maxItems) break;
+  }
+  return items;
 }
 
 function sanitizeFeedCopyPayload(input = {}) {
@@ -198,10 +227,15 @@ function buildAdminFeedCopyPrompt(sanitizedInput = {}) {
     '   - If `dependencyChain` shows prior selected answers (for example: "Do you want dye?" -> "Yes"), merge that naturally with the current choice rather than repeating "Yes".',
     '   - If `precedingQuestions` lists earlier questions in the flow before this step, keep the copy consistent with those earlier steps without inventing unchosen answers or listing raw prompts.',
     '   - Do NOT include prices, R amounts, travel fees, or "WhatsApp" boilerplate.',
-    '3. `optionKey`:',
+    '3. `requiredTools` & `requiredConsumables`:',
+    '   - `requiredTools`: Practical reusable tools/equipment the helper must bring for THIS exact variation (e.g. ["Curling machine", "Rat-tail comb", "Blow dryer"]).',
+    '   - `requiredConsumables`: Supplies/materials used up or tailored for THIS exact variation (e.g. ["Pink hairpiece", "Braiding gel", "Foil wraps"]).',
+    '   - If an option adds or specifies a colour, style, or finish (e.g. Pink hairpiece, Curls, Blonde dye), include the exact variant item or tool in `requiredTools` / `requiredConsumables`.',
+    '   - Use South African English (e.g. "hairpiece", "braiding gel"). Keep each item a concise noun phrase (2-5 words, max 12 items per list).',
+    '4. `optionKey`:',
     '   - Return one item per entry in `targetOptions`, echoing each exact `optionKey`.',
     targetType === 'question_option_batch'
-      ? '4. BATCH CONSISTENCY: Make sure sibling variations share a cohesive editorial tone while each clearly highlights what makes that specific option distinct.'
+      ? '5. BATCH CONSISTENCY: Make sure sibling variations share a cohesive editorial tone while each clearly highlights what makes that specific option distinct.'
       : '',
     '',
     JSON.stringify({
@@ -258,6 +292,8 @@ function sanitizeFeedCopyOutput(rawJson = {}, targetOptions = []) {
       label: target.label,
       feedTitle,
       feedDescription,
+      requiredTools: cleanKitList(matched?.requiredTools),
+      requiredConsumables: cleanKitList(matched?.requiredConsumables),
     };
   });
 
@@ -365,6 +401,7 @@ module.exports = {
   DEFAULT_MODEL,
   FEED_COPY_RESPONSE_SCHEMA,
   buildAdminFeedCopyPrompt,
+  cleanKitList,
   generateAdminFeedCopy,
   sanitizeFeedCopyOutput,
   sanitizeFeedCopyPayload,

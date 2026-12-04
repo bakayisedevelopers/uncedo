@@ -1234,8 +1234,27 @@ export function mapServiceRequestToOffer(request) {
     ...request,
     id: request.id,
     requestId: request.id,
-    title: request.topic || request.subject || request.serviceSummary || 'Service request',
-    description: request.description || request.serviceSummary || 'A customer is requesting help.',
+    reelTitle: String(request.reelTitle || request.requestPayload?.reelTitle || '').trim(),
+    reelDescription: String(request.reelDescription || request.requestPayload?.reelDescription || '').trim(),
+    requiredTools: Array.isArray(request.requiredTools)
+      ? request.requiredTools
+      : (Array.isArray(request.requestPayload?.requiredTools) ? request.requestPayload.requiredTools : []),
+    requiredConsumables: Array.isArray(request.requiredConsumables)
+      ? request.requiredConsumables
+      : (Array.isArray(request.requestPayload?.requiredConsumables) ? request.requestPayload.requiredConsumables : []),
+    title:
+      request.reelTitle
+      || request.requestPayload?.reelTitle
+      || request.topic
+      || request.subject
+      || request.serviceSummary
+      || 'Service request',
+    description:
+      request.reelDescription
+      || request.requestPayload?.reelDescription
+      || request.description
+      || request.serviceSummary
+      || 'A customer is requesting help.',
     customerName: request.customerName || 'Customer',
     payoutEstimate,
     customerTotal,

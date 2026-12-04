@@ -15,11 +15,15 @@ test('buildHelperOfferPushPayload formats complete offer details as string-only 
     payoutAmount: 195,
     nowMs,
     request: {
+      reelTitle: 'Laundry Wash, Dry & Crisp Fold',
+      reelDescription: 'Freshly laundered medium basket neatly folded and ready to pack away.',
+      requiredTools: ['Sorting basket', 'Steamer'],
+      requiredConsumables: ['Bio detergent', 'Fabric softener'],
       topic: 'Laundry Basket Wash & Fold',
       customerName: 'Nomsa Dlamini',
       offerToken: 'tok_xyz',
       offerRevision: 2,
-      offerExpiresAt: nowMs + 30_000,
+      offerExpiresAt: nowMs + 120_000,
       lastOfferAt: nowMs,
       preSelectedPaymentType: 'card',
       requestPayload: {
@@ -40,11 +44,14 @@ test('buildHelperOfferPushPayload formats complete offer details as string-only 
   assert.equal(payload.data.offerToken, 'tok_xyz');
   assert.equal(payload.data.offerRevision, '2');
   assert.equal(payload.data.tag, 'uncedo-offer-req_123');
-  assert.equal(payload.data.title, 'New Job Offer · Laundry Basket Wash & Fold (R195.00)');
+  assert.equal(payload.data.title, 'New Job Offer · Laundry Wash, Dry & Crisp Fold (R195.00)');
   assert.match(payload.data.body, /Nomsa Dlamini \| 14 Main Rd, Rondebosch/);
-  assert.match(payload.data.body, /Payment: Card · Timing: Now · 30s window/);
-  assert.match(payload.data.body, /Basket size: Medium load · Ironing included: Yes/);
+  assert.match(payload.data.body, /Payment: Card · Timing: Now · 120s window/);
+  assert.match(payload.data.body, /Freshly laundered medium basket neatly folded/);
+  assert.match(payload.data.body, /Tools: Sorting basket, Steamer/);
+  assert.match(payload.data.body, /Consumables: Bio detergent, Fabric softener/);
   assert.match(payload.data.body, /Notes: Please ring the gate bell\./);
+  assert.doesNotMatch(payload.data.body, /Basket size:/);
   assert.equal(
     payload.data.acceptPath,
     '/home?offerId=req_123&offerAction=accept&offerToken=tok_xyz&offerRevision=2',

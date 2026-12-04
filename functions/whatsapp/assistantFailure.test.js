@@ -33,3 +33,38 @@ test('fallback executor safely skips when sender is unavailable or phase is unsa
   assert.deepEqual(await attemptAiUnavailableReply({ phase: 'classification' }), { attempted: false, sent: false });
   assert.deepEqual(await attemptAiUnavailableReply({ phase: 'workflow', sendReply: async () => ({ sent: true }) }), { attempted: false, sent: false });
 });
+
+test('AI-unavailable reply is allowed after read-only tools in tool_execution, but blocked after mutating or outbound attempts', async () => {
+  assert.equal(canSendAiUnavailableReply({
+    phase: 'tool_execution',
+    toolExecutionStarted: true,
+    onlyReadOnlyToolsExecuted: true,
+    outboundAttempted: false,
+  }), true);
+  assert.equal(canSendAiUnavailableReply({
+    phase: 'tool_execution',
+    toolExecutionStarted: true,
+    onlyReadOnlyToolsExecuted: false,
+    outboundAttempted: false,
+  }), false);
+  assert.equal(canSendAiUnavailableReply({
+    phase: 'tool_execution',
+    toolExecutionStarted: true,
+    onlyReadOnlyToolsExecuted: true,
+    outboundAttempted: true,
+  }), false);
+
+  const calls = [];
+  const result = await attemptAiUnavailableReply({
+    phase: 'tool_execution',
+    toolExecutionStarted: true,
+    onlyReadOnlyToolsExecuted: true,
+    outboundAttempted: false,
+    sendReply: async (...args) => {
+      calls.push(args);
+      return { sent: true };
+    },
+  });
+  assert.deepEqual(result, { attempted: true, sent: true });
+  assert.equal(calls.length, 1);
+});

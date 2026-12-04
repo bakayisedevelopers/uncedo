@@ -156,12 +156,25 @@ export function mapServiceRequestToOffer(request) {
   const selectedOptionId = String(request?.selectedOptionId || request?.requestPayload?.selectedOptionId || '').trim();
   const selectedOptionTitle = String(request?.selectedOptionTitle || request?.requestPayload?.selectedOptionTitle || '').trim();
 
+  const reelTitle = String(request?.reelTitle || request?.requestPayload?.reelTitle || '').trim();
+  const reelDescription = String(request?.reelDescription || request?.requestPayload?.reelDescription || '').trim();
+  const requiredTools = Array.isArray(request?.requiredTools)
+    ? request.requiredTools
+    : (Array.isArray(request?.requestPayload?.requiredTools) ? request.requestPayload.requiredTools : []);
+  const requiredConsumables = Array.isArray(request?.requiredConsumables)
+    ? request.requiredConsumables
+    : (Array.isArray(request?.requestPayload?.requiredConsumables) ? request.requestPayload.requiredConsumables : []);
+
   return {
     id: request.id,
     requestId: request.id,
     customerId: request.customerId || '',
-    title: request.topic || request.subject || 'Service request',
-    description: request.description || request.serviceSummary || 'A customer is requesting help.',
+    reelTitle,
+    reelDescription,
+    requiredTools,
+    requiredConsumables,
+    title: reelTitle || request.topic || request.subject || request.serviceSummary || 'Service request',
+    description: reelDescription || request.description || request.serviceSummary || 'A customer is requesting help.',
     customerName: request.customerName || 'Customer',
     customerPhone: request.customerPhone || request.customerContactNumber || '',
     serviceId: request.categoryId || 'cleaning',
@@ -172,6 +185,7 @@ export function mapServiceRequestToOffer(request) {
     requestedServiceOfferings: getRequestedServiceLabels(request.categoryId, request.serviceIds, selectedOptionTitle),
     payoutEstimate: mapPricingTotal(request.pricingSnapshot),
     offerExpiresAt: Number(request.offerExpiresAt || 0),
+    lastOfferAt: Number(request.lastOfferAt || 0),
     offerToken: String(request.offerToken || ''),
     offerRevision: Number(request.offerRevision || 0),
     area: request.requestPayload?.serviceAddress || request.serviceAddress || 'Location pending',

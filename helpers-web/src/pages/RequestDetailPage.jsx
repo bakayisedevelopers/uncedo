@@ -10,16 +10,19 @@ import {
   MapPin,
   MessageSquare,
   Navigation,
+  Package,
   Send,
   ShoppingBag,
   Star,
   Trash2,
+  Wrench,
   X,
   XCircle,
 } from 'lucide-react';
 import { BottomNav } from '../components/BottomNav';
 import { OnSitePriceAdjustmentCard } from '../components/OnSitePriceAdjustmentCard';
 import { useHelperSession } from '../context/HelperSessionContext';
+import { resolveOfferDisplayMeta } from '../utils/offerNotificationModel';
 import {
   finalizeServiceRequestBillingApi,
   normalizeTimestampMs,
@@ -400,6 +403,12 @@ export function RequestDetailPage({ requestId, onNavigate }) {
     request.customerId
     && (['completed', 'closed'].includes(status) || isRatingEligibleCanceledRequest),
   );
+  const catalogEntries = Array.isArray(session?.allCatalog) && session.allCatalog.length > 0
+    ? session.allCatalog
+    : (Array.isArray(session?.catalog) ? session.catalog : []);
+  const requestDisplayMeta = resolveOfferDisplayMeta(request, catalogEntries);
+  const requestHeading = requestDisplayMeta.reelTitle || request.serviceSummary || request.subject || 'Service Job';
+  const hasRequiredKit = requestDisplayMeta.requiredTools.length > 0 || requestDisplayMeta.requiredConsumables.length > 0;
 
   return (
     <div className="min-h-screen w-full max-w-full overflow-x-clip bg-canvas text-ink-900 pb-24 md:pb-10">
@@ -415,7 +424,7 @@ export function RequestDetailPage({ requestId, onNavigate }) {
           </button>
           <div className="min-w-0 flex-1">
             <h1 className="font-display text-sm sm:text-base font-bold tracking-tight truncate">
-              {request.serviceSummary || request.subject || 'Service Job'}
+              {requestHeading}
             </h1>
             <p className="text-xs text-ink-500 truncate">
               Status:{' '}
@@ -487,11 +496,16 @@ export function RequestDetailPage({ requestId, onNavigate }) {
               </div>
               <div className="space-y-1.5 min-w-0">
                 <h2 className="font-display text-lg font-bold text-ink-900 [overflow-wrap:anywhere]">
-                  {request.subject || request.serviceSummary || 'Service Session'}
+                  {requestDisplayMeta.reelTitle || request.subject || request.serviceSummary || 'Service Session'}
                 </h2>
                 {selectedOptionTitle && (
                   <p className="text-xs font-semibold text-tealbrand-700 [overflow-wrap:anywhere]">
                     Option: {selectedOptionTitle}
+                  </p>
+                )}
+                {requestDisplayMeta.reelDescription && (
+                  <p className="text-xs text-ink-600 leading-relaxed [overflow-wrap:anywhere]">
+                    {requestDisplayMeta.reelDescription}
                   </p>
                 )}
                 <p className="text-sm text-ink-600 flex items-start gap-1.5 min-w-0">
@@ -515,6 +529,51 @@ export function RequestDetailPage({ requestId, onNavigate }) {
                   </div>
                 )}
               </div>
+            </div>
+
+            {/* Required Equipment & Consumables Checklist */}
+            <div className="min-w-0 w-full bg-surface rounded-xl border border-border p-5 sm:p-6 space-y-3 overflow-hidden">
+              <div className="text-xs font-semibold uppercase tracking-[0.12em] text-ink-500">
+                Required Equipment &amp; Consumables
+              </div>
+              {hasRequiredKit ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="rounded-lg border border-border bg-well/40 p-3.5 space-y-2 min-w-0">
+                    <div className="inline-flex items-center gap-1.5 text-xs font-bold text-ink-800">
+                      <Wrench className="h-3.5 w-3.5 text-tealbrand-700 shrink-0" />
+                      <span>Tools &amp; Equipment</span>
+                    </div>
+                    {requestDisplayMeta.requiredTools.length > 0 ? (
+                      <ul className="space-y-1 text-xs text-ink-700 list-disc list-inside">
+                        {requestDisplayMeta.requiredTools.map((tool) => (
+                          <li key={tool} className="[overflow-wrap:anywhere]">{tool}</li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="text-xs text-ink-400">No extra tools listed.</p>
+                    )}
+                  </div>
+                  <div className="rounded-lg border border-border bg-well/40 p-3.5 space-y-2 min-w-0">
+                    <div className="inline-flex items-center gap-1.5 text-xs font-bold text-ink-800">
+                      <Package className="h-3.5 w-3.5 text-tealbrand-700 shrink-0" />
+                      <span>Consumables &amp; Supplies</span>
+                    </div>
+                    {requestDisplayMeta.requiredConsumables.length > 0 ? (
+                      <ul className="space-y-1 text-xs text-ink-700 list-disc list-inside">
+                        {requestDisplayMeta.requiredConsumables.map((item) => (
+                          <li key={item} className="[overflow-wrap:anywhere]">{item}</li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="text-xs text-ink-400">No consumables listed.</p>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <p className="text-xs text-ink-500">
+                  Standard service kit — no extra tools or consumables listed for this service variation.
+                </p>
+              )}
             </div>
 
             {/* Active Trip Progression */}

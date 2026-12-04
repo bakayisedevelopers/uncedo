@@ -1,8 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDown, ArrowUpRight, History, MessageSquare, Search } from 'lucide-react';
+import { ArrowDown, ArrowUpRight, History, MessageSquare, Paperclip, Search, Send, X } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import {
+  ADMIN_ATTACHMENT_ACCEPT,
+  createClientReplyId,
   fetchOlderWhatsAppConversationHistory,
+  fileToAdminAttachmentPayload,
+  sendAdminDirectWhatsAppMessage,
   subscribeToParticipantWhatsAppConversation,
 } from '../services/adminService';
 import {
@@ -106,7 +110,14 @@ export default function WhatsAppTranscriptPanel({
   const [errorMessage, setErrorMessage] = useState('');
   const [directionFilter, setDirectionFilter] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [draftText, setDraftText] = useState('');
+  const [attachment, setAttachment] = useState(null);
+  const [templateKind, setTemplateKind] = useState('auto');
+  const [isSending, setIsSending] = useState(false);
+  const [sendError, setSendError] = useState('');
+  const [sendNotice, setSendNotice] = useState('');
   const scrollContainerRef = useRef(null);
+  const fileInputRef = useRef(null);
   const lastBottomIdRef = useRef('');
 
   useEffect(() => {
@@ -114,6 +125,12 @@ export default function WhatsAppTranscriptPanel({
     setHistoryCursor('');
     setHistoryHasMore(false);
     setErrorMessage('');
+    setDraftText('');
+    setAttachment(null);
+    setTemplateKind('auto');
+    setSendError('');
+    setSendNotice('');
+    if (fileInputRef.current) fileInputRef.current.value = '';
     lastBottomIdRef.current = '';
 
     const hasIdentifier = Boolean(identityId || guestPrincipalId || participantUid);
@@ -235,6 +252,68 @@ export default function WhatsAppTranscriptPanel({
     const container = scrollContainerRef.current;
     if (container) {
       container.scrollTo({ top: container.scrollHeight, behavior: 'smooth' });
+    }
+  };
+
+  const handleAttachmentSelected = async (event) => {
+    const file = event.target?.files?.[0];
+    if (!file) return;
+    setSendError('');
+    setSendNotice('');
+    try {
+      const payload = await fileToAdminAttachmentPayload(file);
+      setAttachment(payload);
+      if (templateKind === 'case_notice') {
+        setTemplateKind('auto');
+      }
+    } catch (error) {
+      setAttachment(null);
+      setSendError(error?.message || 'Unable to attach the selected file.');
+    } finally {
+      if (event.target) event.target.value = '';
+    }
+  };
+
+  const clearAttachment = () => {
+    setAttachment(null);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  const handleSendDirectMessage = async (event) => {
+    if (event?.preventDefault) event.preventDefault();
+    const text = draftText.trim();
+    if (!text || isSending) return;
+    if (!identityId && !participantUid && !guestPrincipalId) return;
+
+    setIsSending(true);
+    setSendError('');
+    setSendNotice('');
+    try {
+      const result = await sendAdminDirectWhatsAppMessage({
+        identityId,
+        targetUid: !isGuest ? participantUid : '',
+        guestPrincipalId: isGuest ? (guestPrincipalId || participantUid) : '',
+        ticketId: activeTicketId,
+        requestId: activeRequestId,
+        replyId: createClientReplyId('adm'),
+        text,
+        attachment,
+        templateKind: attachment && templateKind === 'case_notice' ? 'auto' : templateKind,
+        caseSubject: participantRole === 'helper' ? 'Helper Account & Support Update' : 'Account & Support Update',
+      });
+      setDraftText('');
+      clearAttachment();
+      if (result?.deliveryMode === 'template') {
+        setSendNotice(`WhatsApp template sent${result.templateName ? ` (${result.templateName})` : ''}.`);
+      } else if (result?.deliveryMode === 'media') {
+        setSendNotice('WhatsApp message with attachment sent.');
+      } else {
+        setSendNotice('WhatsApp message sent.');
+      }
+    } catch (error) {
+      setSendError(error?.message || 'Unable to send WhatsApp message.');
+    } finally {
+      setIsSending(false);
     }
   };
 
@@ -540,6 +619,124 @@ export default function WhatsAppTranscriptPanel({
           </div>
         )}
       </div>
+
+      {/* Direct Two-Way WhatsApp Composer */}
+      {(identityId || participantUid || guestPrincipalId) ? (
+        <form
+          onSubmit={handleSendDirectMessage}
+          className="border-t border-white/10 bg-ink-900/65 px-5 py-4"
+        >
+          <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-semibold text-white">Send WhatsApp message</span>
+              <span aria-hidden="true" className="text-slate-600">·</span>
+              <span className={serviceWindowOpen ? 'text-emerald-400' : 'text-amber-300'}>
+                {serviceWindowOpen
+                  ? '24h window open · direct text & media enabled'
+                  : 'Outside 24h window · sends via approved Utility template'}
+              </span>
+            </div>
+
+            {!serviceWindowOpen ? (
+              <label className="flex items-center gap-2 text-xs text-slate-300">
+                <span>Template:</span>
+                <select
+                  aria-label="Outreach template"
+                  value={attachment && templateKind === 'case_notice' ? 'auto' : templateKind}
+                  onChange={(event) => setTemplateKind(event.target.value)}
+                  disabled={isSending}
+                  className="rounded-lg border border-white/15 bg-ink-900 px-2.5 py-1 text-xs text-white outline-none focus:border-brand"
+                >
+                  <option value="auto">Generic admin message (text / media)</option>
+                  <option value="case_notice" disabled={Boolean(attachment)}>
+                    Case notice (text only)
+                  </option>
+                </select>
+              </label>
+            ) : null}
+          </div>
+
+          {attachment ? (
+            <div className="mb-2.5 inline-flex max-w-full items-center gap-2 rounded-xl border border-teal-400/25 bg-teal-500/10 px-3 py-1.5 text-xs text-teal-100">
+              <Paperclip className="h-3.5 w-3.5 shrink-0 text-teal-300" />
+              <span className="truncate font-medium">{attachment.filename}</span>
+              <span className="shrink-0 font-mono text-[11px] text-teal-300">
+                {attachment.size >= 1024 * 1024
+                  ? `${(attachment.size / (1024 * 1024)).toFixed(1)} MB`
+                  : `${Math.max(1, Math.round(attachment.size / 1024))} KB`}
+              </span>
+              <button
+                type="button"
+                onClick={clearAttachment}
+                aria-label="Remove attachment"
+                className="rounded p-0.5 text-teal-200 transition hover:bg-white/10 hover:text-white"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          ) : null}
+
+          {sendError ? (
+            <p role="alert" className="mb-2.5 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+              {sendError}
+            </p>
+          ) : null}
+          {sendNotice ? (
+            <p role="status" className="mb-2.5 rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">
+              {sendNotice}
+            </p>
+          ) : null}
+
+          <div className="flex items-end gap-2">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept={ADMIN_ATTACHMENT_ACCEPT}
+              onChange={handleAttachmentSelected}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={isSending}
+              title="Attach JPG, PNG, WEBP, PDF, TXT, DOC, or DOCX"
+              aria-label="Attach file"
+              className="inline-flex min-h-[42px] shrink-0 items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-xs font-medium text-slate-200 transition hover:bg-white/10 disabled:opacity-50"
+            >
+              <Paperclip className="h-4 w-4 text-teal-300" />
+              <span className="hidden sm:inline">Attach</span>
+            </button>
+
+            <textarea
+              value={draftText}
+              onChange={(event) => {
+                setDraftText(event.target.value);
+                if (sendError) setSendError('');
+                if (sendNotice) setSendNotice('');
+              }}
+              onKeyDown={(event) => {
+                if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+                  handleSendDirectMessage(event);
+                }
+              }}
+              rows={2}
+              maxLength={3500}
+              disabled={isSending}
+              placeholder={`Message ${participantName} on WhatsApp…`}
+              className="min-w-0 flex-1 resize-y rounded-xl border border-white/15 bg-ink-900 px-3.5 py-2.5 text-sm text-white outline-none placeholder:text-slate-500 focus:border-brand disabled:opacity-60"
+            />
+
+            <button
+              type="submit"
+              disabled={isSending || !draftText.trim()}
+              className="inline-flex min-h-[42px] shrink-0 items-center gap-2 rounded-xl bg-brand px-4 py-2 text-sm font-semibold text-white transition hover:bg-brand-dark disabled:opacity-50"
+            >
+              <Send className="h-4 w-4" />
+              <span>{isSending ? 'Sending…' : 'Send'}</span>
+            </button>
+          </div>
+        </form>
+      ) : null}
 
       {/* Footer Context Strip */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 bg-ink-900/50 px-5 py-3 text-xs text-slate-400 tabular-nums">

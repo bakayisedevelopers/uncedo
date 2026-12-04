@@ -898,3 +898,142 @@ export async function fetchOlderWhatsAppConversationHistory({
   });
   return result.data || { messages: [], nextCursor: '', hasMore: false };
 }
+
+export const ADMIN_ATTACHMENT_ACCEPT = '.jpg,.jpeg,.png,.webp,.pdf,.txt,.doc,.docx';
+
+const ADMIN_ATTACHMENT_SIZE_LIMITS = {
+  'image/jpeg': 5 * 1024 * 1024,
+  'image/png': 5 * 1024 * 1024,
+  'image/webp': 5 * 1024 * 1024,
+  'application/pdf': 10 * 1024 * 1024,
+  'text/plain': 2 * 1024 * 1024,
+  'application/msword': 10 * 1024 * 1024,
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 10 * 1024 * 1024,
+};
+
+const EXTENSION_TO_MIME = {
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  webp: 'image/webp',
+  pdf: 'application/pdf',
+  txt: 'text/plain',
+  doc: 'application/msword',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+};
+
+export function createClientReplyId(prefix = 'adm') {
+  const randomUuid = globalThis.crypto?.randomUUID?.();
+  if (randomUuid) return `${prefix}_${randomUuid.replace(/-/g, '')}`;
+  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 12)}`;
+}
+
+export async function fileToAdminAttachmentPayload(file) {
+  if (!file) return null;
+  const filename = String(file.name || 'attachment').trim();
+  const ext = filename.includes('.') ? filename.split('.').pop().toLowerCase() : '';
+  const declaredMime = String(file.type || '').split(';')[0].trim().toLowerCase();
+  const mimeType = ADMIN_ATTACHMENT_SIZE_LIMITS[declaredMime]
+    ? declaredMime
+    : (EXTENSION_TO_MIME[ext] || '');
+
+  const maxBytes = ADMIN_ATTACHMENT_SIZE_LIMITS[mimeType];
+  if (!mimeType || !maxBytes) {
+    throw new Error('Unsupported file type. Use JPG, PNG, WEBP, PDF, TXT, DOC, or DOCX.');
+  }
+  if (!file.size || file.size > maxBytes) {
+    throw new Error(`"${filename}" exceeds the ${Math.round(maxBytes / (1024 * 1024))} MB limit.`);
+  }
+
+  const dataUrl = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Unable to read the selected file.'));
+    reader.readAsDataURL(file);
+  });
+
+  const commaIdx = dataUrl.indexOf(',');
+  const base64Data = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+  if (!base64Data) {
+    throw new Error('Selected attachment is empty.');
+  }
+
+  return {
+    filename,
+    mimeType,
+    size: Number(file.size || 0),
+    base64Data,
+  };
+}
+
+export async function sendAdminDirectWhatsAppMessage({
+  ticketId = '',
+  identityId = '',
+  targetUid = '',
+  guestPrincipalId = '',
+  requestId = '',
+  replyId = '',
+  text = '',
+  attachment = null,
+  templateKind = 'auto',
+  contextLabel = '',
+  referenceCode = '',
+  caseSubject = '',
+  statusSummary = '',
+} = {}) {
+  const clients = await getFirebaseClients();
+  if (!clients) {
+    throw new Error('Firebase is not configured for the admin app.');
+  }
+  const call = clients.httpsCallable(clients.functions, 'sendAdminDirectWhatsAppMessage');
+  const resolvedReplyId = String(replyId || '').trim() || createClientReplyId('adm');
+  const result = await call({
+    ...(ticketId ? { ticketId: String(ticketId).trim() } : {}),
+    ...(identityId ? { identityId: String(identityId).trim() } : {}),
+    ...(targetUid ? { targetUid: String(targetUid).trim() } : {}),
+    ...(guestPrincipalId ? { guestPrincipalId: String(guestPrincipalId).trim() } : {}),
+    ...(requestId ? { requestId: String(requestId).trim() } : {}),
+    replyId: resolvedReplyId,
+    text: String(text || '').trim(),
+    ...(attachment ? { attachment } : {}),
+    ...(templateKind ? { templateKind } : {}),
+    ...(contextLabel ? { contextLabel: String(contextLabel).trim() } : {}),
+    ...(referenceCode ? { referenceCode: String(referenceCode).trim() } : {}),
+    ...(caseSubject ? { caseSubject: String(caseSubject).trim() } : {}),
+    ...(statusSummary ? { statusSummary: String(statusSummary).trim() } : {}),
+  });
+  return result.data || null;
+}
+
+export async function reviewWhatsAppSafetyCase({
+  ticketId = '',
+  decision = '',
+  adminNotes = '',
+  notifyParticipant = true,
+} = {}) {
+  const clients = await getFirebaseClients();
+  if (!clients) {
+    throw new Error('Firebase is not configured for the admin app.');
+  }
+  const call = clients.httpsCallable(clients.functions, 'reviewWhatsAppSafetyCase');
+  const result = await call({
+    ticketId: String(ticketId || '').trim(),
+    decision: String(decision || '').trim().toLowerCase(),
+    adminNotes: String(adminNotes || '').trim(),
+    notifyParticipant: notifyParticipant !== false,
+  });
+  return result.data || null;
+}
+
+export async function getWhatsAppSupportMediaUrl({ ticketId = '', messageId = '' } = {}) {
+  const clients = await getFirebaseClients();
+  if (!clients) {
+    throw new Error('Firebase is not configured for the admin app.');
+  }
+  const call = clients.httpsCallable(clients.functions, 'getWhatsAppSupportMediaUrl');
+  const result = await call({
+    ticketId: String(ticketId || '').trim(),
+    messageId: String(messageId || '').trim(),
+  });
+  return result.data || null;
+}

@@ -16,6 +16,11 @@ const {
   toWholeRand,
 } = require('./serviceRequestBilling');
 const { normalizeGeoCoordinates } = require('./serviceAddressGeocoding');
+const {
+  buildAnsweredVariationTrail,
+  resolveVariationFeedCopy,
+  resolveVariationRequiredKit,
+} = require('./serviceFeedVariations');
 
 const ACTIVE_REQUEST_STATUSES = [
   'collecting_details', 'scheduled_pending', 'matching', 'helper_found',
@@ -211,6 +216,52 @@ function normalizeLocation(value, answers = {}, explicitAddress = '') {
   return { location, serviceAddress };
 }
 
+function resolveRequestSnapshotMeta({
+  entries = [],
+  selectedServices = [],
+  packageEntry = null,
+  selectedOption = null,
+  answers = {},
+  summary = '',
+} = {}) {
+  const primaryService = packageEntry || selectedServices[0] || entries[0] || null;
+  if (!primaryService) {
+    return {
+      reelTitle: String(summary || '').trim(),
+      reelDescription: '',
+      requiredTools: [],
+      requiredConsumables: [],
+    };
+  }
+  const trail = buildAnsweredVariationTrail({
+    service: primaryService,
+    selectedOption,
+    structuredAnswers: answers,
+  });
+  const optionForCopy = selectedOption || {
+    title: primaryService.label,
+    description: primaryService.description,
+    requiredTools: primaryService.requiredTools,
+    requiredConsumables: primaryService.requiredConsumables,
+  };
+  const copy = resolveVariationFeedCopy({
+    option: optionForCopy,
+    service: primaryService,
+    trail,
+  });
+  const kit = resolveVariationRequiredKit({
+    option: selectedOption || null,
+    service: primaryService,
+    trail,
+  });
+  return {
+    reelTitle: String(copy.title || summary || primaryService.label || '').trim(),
+    reelDescription: String(copy.description || '').trim(),
+    requiredTools: Array.isArray(kit.requiredTools) ? kit.requiredTools : [],
+    requiredConsumables: Array.isArray(kit.requiredConsumables) ? kit.requiredConsumables : [],
+  };
+}
+
 function getRequestSelection(request = {}) {
   const payload = request.requestPayload || {};
   return {
@@ -383,10 +434,23 @@ function createMarketplaceRequestOperations({ db, admin }) {
       });
       const baseSummary = packageEntry?.label || labels.join(', ') || 'Service request';
       const summary = optionTitle ? `${baseSummary} — ${optionTitle}` : baseSummary;
+      const snapshotMeta = resolveRequestSnapshotMeta({
+        entries,
+        selectedServices: requested,
+        packageEntry,
+        selectedOption: resolvedOptionSelection.selectedOption || null,
+        answers,
+        summary,
+      });
       const timestamp = admin.firestore.FieldValue.serverTimestamp();
       const payload = {
         categoryId, serviceIds, selectedPackageId, selectedOptionId: optionId, selectedOptionTitle: optionTitle,
-        summary, structuredAnswers: answers, questionAnswers,
+        summary,
+        reelTitle: snapshotMeta.reelTitle,
+        reelDescription: snapshotMeta.reelDescription,
+        requiredTools: snapshotMeta.requiredTools,
+        requiredConsumables: snapshotMeta.requiredConsumables,
+        structuredAnswers: answers, questionAnswers,
         selectedPortfolioReferences: [], attachments: [], pricingSnapshot: null, aiUsageSnapshot: null,
         timingPreference, scheduledForText, scheduledForAtMs, location, serviceAddress,
       };
@@ -413,6 +477,10 @@ function createMarketplaceRequestOperations({ db, admin }) {
         topic: optionTitle ? `${labels.join(', ')} (${optionTitle})` : labels.join(', '),
         description: summary,
         serviceSummary: summary,
+        reelTitle: snapshotMeta.reelTitle,
+        reelDescription: snapshotMeta.reelDescription,
+        requiredTools: snapshotMeta.requiredTools,
+        requiredConsumables: snapshotMeta.requiredConsumables,
         pricingSnapshot: null,
         aiUsageSnapshot: null,
         helperAssignment: null,
@@ -525,6 +593,14 @@ function createMarketplaceRequestOperations({ db, admin }) {
       });
       const baseSummary = packageEntry?.label || labels.join(', ') || 'Service request';
       const summary = optionTitle ? `${baseSummary} — ${optionTitle}` : baseSummary;
+      const snapshotMeta = resolveRequestSnapshotMeta({
+        entries,
+        selectedServices,
+        packageEntry,
+        selectedOption: resolvedOptionSelection.selectedOption || null,
+        answers,
+        summary,
+      });
       const nextAddress = rawServiceAddress === undefined
         ? answers.service_address || nextLocation?.address || request.serviceAddress || request.requestPayload?.serviceAddress || ''
         : String(rawServiceAddress || '').trim();
@@ -545,6 +621,10 @@ function createMarketplaceRequestOperations({ db, admin }) {
         selectedOptionId: optionId,
         selectedOptionTitle: optionTitle,
         summary,
+        reelTitle: snapshotMeta.reelTitle,
+        reelDescription: snapshotMeta.reelDescription,
+        requiredTools: snapshotMeta.requiredTools,
+        requiredConsumables: snapshotMeta.requiredConsumables,
         structuredAnswers: answers,
         questionAnswers,
         location: nextLocation,
@@ -564,6 +644,10 @@ function createMarketplaceRequestOperations({ db, admin }) {
         topic: optionTitle ? `${labels.join(', ')} (${optionTitle})` : labels.join(', '),
         description: summary,
         serviceSummary: summary,
+        reelTitle: snapshotMeta.reelTitle,
+        reelDescription: snapshotMeta.reelDescription,
+        requiredTools: snapshotMeta.requiredTools,
+        requiredConsumables: snapshotMeta.requiredConsumables,
         structuredAnswers: answers,
         questionAnswers,
         location: nextLocation,
@@ -771,11 +855,23 @@ function createMarketplaceRequestOperations({ db, admin }) {
       const scheduledForAtMs = parsedConfirmSchedule ? parsedConfirmSchedule.getTime() : null;
       const nextStatus = timingPreference === 'later' ? 'scheduled_pending' : 'matching';
       const labels = serviceIds.map((id) => entries.find((item) => item.id === id)?.label || id);
+      const selectedServices = serviceIds.map((id) => entries.find((item) => item.id === id)).filter(Boolean);
       const packageEntry = entries.find((item) => item.id === selectedPackageId);
       const optionId = quote.selectedOptionId || selectedOptionId || '';
       const optionTitle = quote.selectedOptionTitle || currentOptionTitle(entries, serviceIds, optionId);
       const baseSummary = packageEntry?.label || `${categoryId}: ${labels.join(', ')}`;
       const summary = optionTitle ? `${baseSummary} — ${optionTitle}` : baseSummary;
+      const selectedOptionObj = entries
+        .flatMap((entry) => (Array.isArray(entry.options) ? entry.options : []))
+        .find((opt) => String(opt?.id || '').trim().toLowerCase() === String(optionId || '').trim().toLowerCase()) || null;
+      const snapshotMeta = resolveRequestSnapshotMeta({
+        entries,
+        selectedServices,
+        packageEntry,
+        selectedOption: selectedOptionObj,
+        answers,
+        summary,
+      });
       const { location, serviceAddress } = normalizeLocation(
         request.location || request.requestPayload?.location,
         answers,
@@ -820,7 +916,12 @@ function createMarketplaceRequestOperations({ db, admin }) {
       const nextPayload = {
         ...(request.requestPayload || {}), categoryId, serviceIds, selectedPackageId,
         selectedOptionId: optionId, selectedOptionTitle: optionTitle,
-        summary, structuredAnswers: answers, questionAnswers,
+        summary,
+        reelTitle: snapshotMeta.reelTitle,
+        reelDescription: snapshotMeta.reelDescription,
+        requiredTools: snapshotMeta.requiredTools,
+        requiredConsumables: snapshotMeta.requiredConsumables,
+        structuredAnswers: answers, questionAnswers,
         selectedPortfolioReferences: request.selectedPortfolioReferences || request.requestPayload?.selectedPortfolioReferences || [],
         attachments: request.referenceAttachments || request.requestPayload?.attachments || [],
         pricingSnapshot: confirmedQuote, totalAmount: confirmedTotalAmount, timingPreference, scheduledForText, scheduledForAtMs, location, serviceAddress,
@@ -843,6 +944,10 @@ function createMarketplaceRequestOperations({ db, admin }) {
         subject: packageEntry?.label || entries.find((item) => item.id === serviceIds[0])?.categoryName || 'Service request',
         topic: optionTitle ? `${labels.join(', ')} (${optionTitle})` : labels.join(', '),
         description: summary, serviceSummary: summary,
+        reelTitle: snapshotMeta.reelTitle,
+        reelDescription: snapshotMeta.reelDescription,
+        requiredTools: snapshotMeta.requiredTools,
+        requiredConsumables: snapshotMeta.requiredConsumables,
         structuredAnswers: answers, questionAnswers, pricingSnapshot: confirmedQuote, totalAmount: confirmedTotalAmount, helperPayoutBreakdown: initialHelperPayoutBreakdown, quoteExpiresAtMs: null, status: nextStatus,
         statusDetail: timingPreference === 'later'
           ? `Scheduled for ${scheduledForText || 'later'}. Matching will begin closer to the requested time.`

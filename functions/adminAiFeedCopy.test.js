@@ -138,12 +138,30 @@ test('generateAdminFeedCopy supports service_option target without question prom
       description: 'Clean uniform brush cut.',
       price: 120,
     },
-    client: fakeClient,
+    client: {
+      models: {
+        generateContent: async () => ({
+          text: JSON.stringify({
+            items: [
+              {
+                optionKey: 'brush_cut',
+                feedTitle: 'Classic Brush Cut',
+                feedDescription: 'A crisp, even brush cut shaped cleanly at your home.',
+                requiredTools: ['Clippers', 'clippers', 'Detail trimmer'],
+                requiredConsumables: ['Aftershave splash', 'Neck strip'],
+              },
+            ],
+          }),
+        }),
+      },
+    },
   });
 
   assert.equal(result.targetType, 'service_option');
   assert.equal(result.items.length, 1);
   assert.equal(result.items[0].feedTitle, 'Classic Brush Cut');
+  assert.deepEqual(result.items[0].requiredTools, ['Clippers', 'Detail trimmer']);
+  assert.deepEqual(result.items[0].requiredConsumables, ['Aftershave splash', 'Neck strip']);
 });
 
 test('generateAdminFeedCopy falls back to Google AI Studio API key when Vertex fails', async () => {

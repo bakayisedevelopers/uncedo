@@ -4,6 +4,7 @@ const { createHash, randomBytes, randomInt } = require('node:crypto');
 const { createCategoryPricingEngine } = require('./shared/categoryPricingEngineFactory.cjs');
 const {
   isQuestionIncludedForOption,
+  normalizeKitItemList,
   normalizeServiceCatalogEntry,
   resolveSelectedServiceOption,
 } = require('./serviceMarketplacePricing');
@@ -192,6 +193,88 @@ function resolveVariationFeedCopy({ option = null, service = null, trail = [] } 
   };
 }
 
+function mergeKitLists(lists = []) {
+  const seen = new Set();
+  const merged = [];
+  for (const list of Array.isArray(lists) ? lists : []) {
+    for (const item of normalizeKitItemList(list)) {
+      const key = item.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(item);
+    }
+  }
+  return merged;
+}
+
+function resolveVariationRequiredKit({ option = null, service = null, trail = [] } = {}) {
+  const toolLists = [service?.requiredTools, option?.requiredTools];
+  const consumableLists = [service?.requiredConsumables, option?.requiredConsumables];
+  if (Array.isArray(trail)) {
+    for (const step of trail) {
+      toolLists.push(step?.requiredTools);
+      consumableLists.push(step?.requiredConsumables);
+    }
+  }
+  return {
+    requiredTools: mergeKitLists(toolLists),
+    requiredConsumables: mergeKitLists(consumableLists),
+  };
+}
+
+function buildAnsweredVariationTrail({
+  service = null,
+  selectedOption = null,
+  structuredAnswers = {},
+  branchableOnly = false,
+} = {}) {
+  const normalizedService = normalizeServiceCatalogEntry(service);
+  if (!normalizedService) return [];
+  const option = selectedOption
+    ? resolveSelectedServiceOption(normalizedService, selectedOption?.id || selectedOption?.title || '') || selectedOption
+    : resolveSelectedServiceOption(normalizedService, '');
+  const scopedQuestions = collectScopedOptionQuestions(normalizedService, option);
+  const validated = normalizeAndValidateAnswers({
+    answers: structuredAnswers && typeof structuredAnswers === 'object' && !Array.isArray(structuredAnswers)
+      ? structuredAnswers
+      : {},
+    questions: scopedQuestions,
+    strictUnknown: false,
+  });
+  const questionMap = new Map(scopedQuestions.map((question) => [question.id, question]));
+  const trail = [];
+
+  for (const question of scopedQuestions) {
+    if (branchableOnly && !isFeedBranchableQuestion(question)) continue;
+    if (!isQuestionApplicable(question, validated.answers, questionMap)) continue;
+    const rawVal = validated.answers[question.id];
+    if (rawVal === undefined || rawVal === null || rawVal === '') continue;
+    const rawList = Array.isArray(rawVal) ? rawVal : [rawVal];
+    for (const entry of rawList) {
+      const valStr = String(entry || '').trim();
+      if (!valStr) continue;
+      const choice = (Array.isArray(question.options) ? question.options : []).find(
+        (opt) => String(opt.value || '').trim().toLowerCase() === valStr.toLowerCase()
+          || String(opt.label || '').trim().toLowerCase() === valStr.toLowerCase(),
+      );
+      if (!choice) continue;
+      trail.push({
+        questionId: question.id,
+        prompt: question.prompt,
+        value: choice.value,
+        label: choice.label || choice.value,
+        feedTitle: String(choice.feedTitle || '').trim(),
+        feedDescription: String(choice.feedDescription || '').trim(),
+        requiredTools: normalizeKitItemList(choice.requiredTools),
+        requiredConsumables: normalizeKitItemList(choice.requiredConsumables),
+        imageUrl: isValidImageUrl(choice.imageUrl) ? String(choice.imageUrl).trim() : '',
+      });
+    }
+  }
+
+  return trail;
+}
+
 function collectScopedOptionQuestions(service, selectedOption) {
   const questionnaire = service?.questionnaire || { required: [], optional: [] };
   const scoped = [];
@@ -278,6 +361,8 @@ function expandServiceOptionVariations({
             label: choice.label || choice.value,
             feedTitle: String(choice.feedTitle || '').trim(),
             feedDescription: String(choice.feedDescription || '').trim(),
+            requiredTools: normalizeKitItemList(choice.requiredTools),
+            requiredConsumables: normalizeKitItemList(choice.requiredConsumables),
             imageUrl: isValidImageUrl(choiceImage) ? choiceImage : '',
           },
         ],
@@ -312,6 +397,11 @@ function expandServiceOptionVariations({
       service: normalizedService,
       trail: leaf.trail,
     });
+    const { requiredTools, requiredConsumables } = resolveVariationRequiredKit({
+      option,
+      service: normalizedService,
+      trail: leaf.trail,
+    });
     const answeredQuestions = leaf.trail.map(({ questionId, prompt, value, label }) => ({
       questionId,
       prompt,
@@ -332,6 +422,8 @@ function expandServiceOptionVariations({
       categoryId: normalizedService.categoryId,
       categoryName: formatCategoryLabel(normalizedService.categoryName || normalizedService.categoryId),
       description,
+      requiredTools,
+      requiredConsumables,
       imageUrl,
       structuredAnswers: leaf.answers,
       answeredQuestions,
@@ -766,12 +858,19 @@ function validateAndQuoteWebFeedSelection({
       label: choice.label || choice.value,
       feedTitle: String(choice.feedTitle || '').trim(),
       feedDescription: String(choice.feedDescription || '').trim(),
+      requiredTools: normalizeKitItemList(choice.requiredTools),
+      requiredConsumables: normalizeKitItemList(choice.requiredConsumables),
       imageUrl: isValidImageUrl(choice.imageUrl) ? String(choice.imageUrl).trim() : '',
     });
   }
 
   const { title, description, variationLabel } = resolveVariationFeedCopy({
     option: selectedOption || { title: service.label },
+    service,
+    trail,
+  });
+  const { requiredTools, requiredConsumables } = resolveVariationRequiredKit({
+    option: selectedOption || null,
     service,
     trail,
   });
@@ -800,6 +899,8 @@ function validateAndQuoteWebFeedSelection({
     title,
     description,
     variationLabel,
+    requiredTools,
+    requiredConsumables,
     structuredAnswers: cleanBranchAnswers,
     answeredQuestions,
     quote,
@@ -918,6 +1019,7 @@ module.exports = {
   WEB_FEED_BATCHES_COLLECTION,
   WEB_FEED_QUOTE_TTL_MS,
   buildCompactBatchVariationKey,
+  buildAnsweredVariationTrail,
   buildFeedWhatsAppBookingMessage,
   buildFeedWhatsAppBookingUrl,
   buildLiveServiceFeed,
@@ -931,6 +1033,7 @@ module.exports = {
   resolveVariationFeedCopy,
   resolveVariationImageUrl,
   resolveVariationLabels,
+  resolveVariationRequiredKit,
   resolveWebFeedQuoteLock,
   validateAndQuoteWebFeedSelection,
   webLockMatchesBookingSelection,

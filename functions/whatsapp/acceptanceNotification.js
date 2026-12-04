@@ -215,7 +215,10 @@ function buildCustomerRequestAcceptedWhatsAppText({
   helperSummary = null,
 } = {}) {
   const summary = helperSummary || buildAcceptanceSummaryFromDocs({ request });
-  const serviceName = cleanInline(request.serviceSummary || request.subject || 'your Uncedo service', 140) || 'your Uncedo service';
+  const serviceName = cleanInline(
+    request.reelTitle || request.requestPayload?.reelTitle || request.serviceSummary || request.subject || 'your Uncedo service',
+    140,
+  ) || 'your Uncedo service';
   const refCode = cleanInline(request.publicRequestReference || request.requestReference || '', 40);
   const refPrefix = refCode ? `[*${refCode}*] ` : '';
   const helperName = summary.helperName || 'Your helper';

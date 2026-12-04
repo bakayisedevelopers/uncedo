@@ -126,12 +126,13 @@ test('formatWhatsAppServiceOptionPrompt renders interactive buttons or list rows
   });
   assert.equal(fewOptions.interactive.type, 'button');
   assert.equal(fewOptions.interactive.action.buttons[0].reply.id, 'wa_book_opt_knotless_braids');
-  assert.match(fewOptions.text, /R350\.00/);
+  assert.doesNotMatch(fewOptions.text, /R350/);
+  assert.doesNotMatch(fewOptions.text, /R100/);
 
   const manyOptions = formatWhatsAppServiceOptionPrompt({
     service: { id: 'cleaning', label: 'Cleaning' },
     options: [
-      { id: 'opt1', title: 'Option 1', price: 100 },
+      { id: 'opt1', title: 'Option 1', description: 'Standard clean', price: 100 },
       { id: 'opt2', title: 'Option 2', price: 150 },
       { id: 'opt3', title: 'Option 3', price: 200 },
       { id: 'opt4', title: 'Option 4', price: 250 },
@@ -139,6 +140,9 @@ test('formatWhatsAppServiceOptionPrompt renders interactive buttons or list rows
   });
   assert.equal(manyOptions.interactive.type, 'list');
   assert.equal(manyOptions.interactive.action.sections[0].rows[3].id, 'wa_book_opt_opt4');
+  assert.doesNotMatch(manyOptions.text, /R\d+/);
+  assert.equal(manyOptions.interactive.action.sections[0].rows[0].description, 'Standard clean');
+  assert.equal(manyOptions.interactive.action.sections[0].rows[1].description, '');
 });
 
 test('booking confirmation displays selectedOption title when present', () => {
@@ -277,10 +281,12 @@ test('formatWhatsAppNextQuestion uses carousel with Uncedo logo fallback for opt
   assert.equal(result.interactive.type, 'carousel');
   assert.equal(result.interactive.action.cards.length, 4);
   assert.equal(result.interactive.action.cards[0].header.image.link, firebaseStorageUrl);
-  assert.match(result.interactive.action.cards[0].body.text, /\*Ruby Red\* \(\+R30\)/);
+  assert.equal(result.interactive.action.cards[0].body.text, '*Ruby Red*');
+  assert.doesNotMatch(result.interactive.action.cards[0].body.text, /\+R30/);
   assert.equal(result.interactive.action.cards[1].header.image.link, 'https://uncedo.bakayise.com/logo.png');
   assert.equal(result.interactive.action.cards[2].header.image.link, 'https://uncedo.bakayise.com/logo.png');
-  assert.match(result.interactive.action.cards[2].body.text, /\*French Tips\* \(×2\)/);
+  assert.equal(result.interactive.action.cards[2].body.text, '*French Tips*');
+  assert.doesNotMatch(result.interactive.action.cards[2].body.text, /×2/);
   assert.equal(result.interactive.action.cards[3].header.image.link, 'https://uncedo.bakayise.com/logo.png');
   assert.match(result.text, /1\. Ruby Red/);
   assert.match(result.text, /4\. Silver Chrome/);
@@ -334,6 +340,7 @@ test('formatWhatsAppPreBookingPaymentPrompt adapts buttons based on whether save
     cards: [],
   });
   assert.equal(noCards.interactive.type, 'button');
+  assert.match(noCards.text, /\*Quote: R190\.00\*\n\*_PRICES CAN BE NEGOTIATED WITH THE HELPER ONCE THEY ARRIVE \(subject to helper approval\)\._\*/);
   assert.deepEqual(
     noCards.interactive.action.buttons.map((b) => [b.reply.id, b.reply.title]),
     [['wa_book_pay_card', 'Add new card'], ['wa_book_pay_cash', 'Pay cash']],
@@ -344,6 +351,7 @@ test('formatWhatsAppPreBookingPaymentPrompt adapts buttons based on whether save
     quote: { total: 190, currency: 'ZAR' },
     cards: [{ id: 'card-1', brand: 'visa', last4: '4242', isDefault: true }],
   });
+  assert.match(withCards.text, /\*Quote: R190\.00\*\n\*_PRICES CAN BE NEGOTIATED WITH THE HELPER ONCE THEY ARRIVE \(subject to helper approval\)\._\*/);
   assert.deepEqual(
     withCards.interactive.action.buttons.map((b) => [b.reply.id, b.reply.title]),
     [['wa_book_pay_saved', 'Saved card'], ['wa_book_pay_card', 'New card'], ['wa_book_pay_cash', 'Pay cash']],
@@ -361,6 +369,7 @@ test('formatWhatsAppPreBookingSavedCardMenu lists saved cards plus an Add new ca
     ],
   });
   assert.equal(menu.interactive.type, 'list');
+  assert.match(menu.text, /\*Cleaning\* · \*R240\.00\*\n\*_PRICES CAN BE NEGOTIATED WITH THE HELPER ONCE THEY ARRIVE \(subject to helper approval\)\._\*/);
   const rows = menu.interactive.action.sections[0].rows;
   assert.equal(rows.length, 3);
   assert.equal(rows[0].id, 'wa_book_saved_card_c1');

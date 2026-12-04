@@ -40,11 +40,7 @@ function formatWhatsAppServiceOptionPrompt({ service = {}, options = [] } = {}) 
     .slice(0, 10);
   if (!validOptions.length) return null;
 
-  const listLines = validOptions.map((opt, idx) => {
-    const priceNum = Number(opt.price);
-    const priceLabel = Number.isFinite(priceNum) && priceNum >= 0 ? ` — R${priceNum.toFixed(2)}` : '';
-    return `${idx + 1}. *${safeLabel(opt.title, 80)}*${priceLabel}`;
-  });
+  const listLines = validOptions.map((opt, idx) => `${idx + 1}. *${safeLabel(opt.title, 80)}*`);
   const text = formatWhatsAppText(`🛠️ *${serviceLabel}*\n\nPlease choose which option you need:\n\n${listLines.join('\n')}`);
 
   if (validOptions.length <= 3) {
@@ -81,13 +77,11 @@ function formatWhatsAppServiceOptionPrompt({ service = {}, options = [] } = {}) 
           {
             title: safeLabel(serviceLabel, 24),
             rows: validOptions.map((opt) => {
-              const priceNum = Number(opt.price);
-              const pricePrefix = Number.isFinite(priceNum) && priceNum >= 0 ? `R${priceNum.toFixed(2)}` : '';
-              const desc = [pricePrefix, safeLabel(opt.description || '', 60)].filter(Boolean).join(' · ');
+              const desc = safeLabel(opt.description || '', 72);
               return {
                 id: `wa_book_opt_${String(opt.id).trim()}`.slice(0, 200),
                 title: safeLabel(opt.title, 24),
-                description: desc.slice(0, 72),
+                description: desc,
               };
             }),
           },
@@ -235,7 +229,14 @@ function formatWhatsAppSubmittedRequestConfirmation({
 }
 
 function formatWhatsAppRequestExpiredMessage({ request = {} } = {}) {
-  const rawSummary = safeLabel(request.serviceSummary || request.subject || '', 160);
+  const rawSummary = safeLabel(
+    request.reelTitle
+      || request.requestPayload?.reelTitle
+      || request.serviceSummary
+      || request.subject
+      || '',
+    160,
+  );
   const cleanedSummary = rawSummary.replace(/^[a-z][a-z0-9 _-]{1,40}:\s*/i, '').trim() || rawSummary;
   const servicePhrase = cleanedSummary ? `*${cleanedSummary}*` : 'your service';
   const sections = [
@@ -304,12 +305,7 @@ function formatWhatsAppNextQuestion({
   if (hasImages && options.length >= 2 && options.length <= 10) {
     const cards = options.map((opt, cardIndex) => {
       const buttonTitle = safeLabel(opt.label || opt.value || `Option ${cardIndex + 1}`, 20) || `Option ${cardIndex + 1}`;
-      const priceSuffix = opt.priceAdder
-        ? ` (+R${opt.priceAdder})`
-        : opt.multiplier && opt.multiplier !== 1
-          ? ` (×${opt.multiplier})`
-          : '';
-      const cardBodyText = safeLabel(`*${opt.label || buttonTitle}*${priceSuffix}`, 160) || buttonTitle;
+      const cardBodyText = safeLabel(`*${opt.label || buttonTitle}*`, 160) || buttonTitle;
       return {
         card_index: cardIndex,
         type: 'button',
@@ -503,7 +499,7 @@ function formatWhatsAppPreBookingPaymentPrompt({ service = {}, selectedOption = 
   const savedCards = Array.isArray(cards) ? cards.filter((card) => card && card.id) : [];
   const hasSavedCards = savedCards.length > 0;
   const body = formatWhatsAppText(
-    `*${displayService}*\n*Quote: ${formattedAmount}*\n\nHow would you like to pay for this service?\n\n${hasSavedCards ? 'Choose *Saved card*, *New card*, or *Pay cash* below before confirming.' : 'Choose *Add new card* or *Pay cash* below before confirming.'}`,
+    `*${displayService}*\n*Quote: ${formattedAmount}*\n*_PRICES CAN BE NEGOTIATED WITH THE HELPER ONCE THEY ARRIVE (subject to helper approval)._*\n\nHow would you like to pay for this service?\n\n${hasSavedCards ? 'Choose *Saved card*, *New card*, or *Pay cash* below before confirming.' : 'Choose *Add new card* or *Pay cash* below before confirming.'}`,
   ).slice(0, 1024);
 
   const buttons = hasSavedCards
@@ -544,7 +540,7 @@ function formatWhatsAppPreBookingSavedCardMenu({ service = {}, quote = {}, cards
     },
   ];
   const body = formatWhatsAppText(
-    `*${serviceLabel}* · *${formattedAmount}*\n\nChoose which card you would like to pay with after your job is completed, or tap *Add new card*.`,
+    `*${serviceLabel}* · *${formattedAmount}*\n*_PRICES CAN BE NEGOTIATED WITH THE HELPER ONCE THEY ARRIVE (subject to helper approval)._*\n\nChoose which card you would like to pay with after your job is completed, or tap *Add new card*.`,
   ).slice(0, 1024);
 
   return {

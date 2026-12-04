@@ -376,6 +376,7 @@ test('intent router accepts relayMessageToHelper with provider_relay intent and 
   assert.match(prompt, /"allowedToolNames":\["","relayMessageToHelper"\]/);
   assert.match(prompt, /"activeServiceRequest":\{/);
   assert.match(prompt, /relayMessageToHelper/);
+  assert.match(prompt, /set assistantResponse to "" and toolName to ""/);
 });
 
 test('intent router accepts cancelServiceRequest with cancellation intent and includes cancellation guidance', () => {

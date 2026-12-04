@@ -132,6 +132,7 @@ test('executeWaitingGraceNotice sends WhatsApp R1/min notice once after 2 free m
   assert.equal(first.skipped, false);
   assert.equal(first.whatsappSent, true);
   assert.equal(sentTexts.length, 1);
+  assert.match(sentTexts[0].text, /^From Uncedo\n/);
   assert.match(sentTexts[0].text, /2 free waiting minutes/i);
   assert.match(sentTexts[0].text, /R1\/min/i);
   assert.match(sentTexts[0].text, /UNC-101/);

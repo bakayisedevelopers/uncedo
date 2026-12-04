@@ -811,3 +811,118 @@ test('blocks createDraft and confirmDraft when customer or WhatsApp identity has
   assert.equal(blockedWa.freezeCaseId, 'CASE-WA-99');
 });
 
+test('persists reelTitle, reelDescription, and merged requiredTools/requiredConsumables across createDraft, updateDraft, and confirmDraft', async () => {
+  const operationsDb = createFirestoreMock({
+    'users/cust-kit-1': { uid: 'cust-kit-1', role: 'customer', fullName: 'Nomsa Dlamini' },
+    'serviceCatalog/hair_braiding': {
+      id: 'hair_braiding',
+      categoryId: 'hair_beauty',
+      categoryName: 'Hair & Beauty',
+      label: 'Straight Back Braids',
+      description: 'Clean scalp-hugging braids.',
+      type: 'service',
+      active: true,
+      approved: true,
+      requiredTools: ['Rat-tail comb'],
+      requiredConsumables: ['Edge control'],
+      pricing: { basePrice: 220, travelFee: 35, bookingFee: 5 },
+      options: [
+        {
+          id: 'straight_back',
+          title: 'Straight Back',
+          price: 250,
+          feedTitle: 'Neat Straight Back Braids',
+          feedDescription: 'Neat long-lasting straight back cornrows.',
+          requiredTools: ['Sectioning clips'],
+          requiredConsumables: ['Braiding gel'],
+          selectedQuestionIds: ['hair_style'],
+        },
+      ],
+      questionnaire: {
+        required: [
+          {
+            id: 'hair_style',
+            prompt: 'Which colour or curl finish do you want?',
+            answerType: 'enum',
+            applicableOptionIds: ['straight_back'],
+            options: [
+              {
+                value: 'pink_curls',
+                label: 'Pink with curls',
+                priceAdder: 80,
+                feedTitle: 'Pink Straight Back with Curls',
+                feedDescription: 'Bold pink straight back braids finished with soft barrel curls.',
+                requiredTools: ['Curling tong', 'Sectioning clips'],
+                requiredConsumables: ['Pink braiding hairpiece', 'Setting mousse'],
+              },
+            ],
+          },
+        ],
+        optional: [],
+      },
+    },
+  });
+  const ops = createMarketplaceRequestOperations({
+    db: operationsDb,
+    admin: { firestore: { FieldValue: { serverTimestamp: () => 'server-time' } } },
+  });
+  const now = Date.parse('2026-04-14T10:00:00Z');
+
+  const created = await ops.createDraft({
+    requestId: 'kit-req-1',
+    principalId: 'cust-kit-1',
+    categoryId: 'hair_beauty',
+    serviceIds: ['hair_braiding'],
+    selectedOptionId: 'straight_back',
+    serviceAddress: '10 Main St',
+    structuredAnswers: {},
+    now,
+  });
+  assert.equal(created.code, 'created');
+  let saved = operationsDb.documents.get('serviceRequests/kit-req-1');
+  assert.equal(saved.reelTitle, 'Neat Straight Back Braids');
+  assert.equal(saved.reelDescription, 'Neat long-lasting straight back cornrows.');
+  assert.deepEqual(saved.requiredTools, ['Rat-tail comb', 'Sectioning clips']);
+  assert.deepEqual(saved.requiredConsumables, ['Edge control', 'Braiding gel']);
+
+  const updated = await ops.updateDraft({
+    requestId: 'kit-req-1',
+    principalId: 'cust-kit-1',
+    serviceAddress: '10 Main St',
+    structuredAnswers: {
+      hair_style: 'pink_curls',
+    },
+    now: now + 1000,
+  });
+  assert.equal(updated.code, 'updated');
+  saved = operationsDb.documents.get('serviceRequests/kit-req-1');
+  assert.equal(saved.reelTitle, 'Pink Straight Back with Curls');
+  assert.equal(saved.reelDescription, 'Bold pink straight back braids finished with soft barrel curls.');
+  assert.deepEqual(saved.requiredTools, ['Rat-tail comb', 'Sectioning clips', 'Curling tong']);
+  assert.deepEqual(saved.requiredConsumables, ['Edge control', 'Braiding gel', 'Pink braiding hairpiece', 'Setting mousse']);
+
+  const quoted = await ops.quoteDraft({
+    requestId: 'kit-req-1',
+    principalId: 'cust-kit-1',
+    now: now + 2000,
+  });
+  assert.equal(quoted.code, 'quoted');
+
+  const confirmed = await ops.confirmDraft({
+    requestId: 'kit-req-1',
+    principalId: 'cust-kit-1',
+    approvedQuote: quoted.quote,
+    quoteExpiresAtMs: quoted.quoteExpiresAtMs,
+    now: now + 3000,
+  });
+  assert.equal(confirmed.code, 'submitted');
+  saved = operationsDb.documents.get('serviceRequests/kit-req-1');
+  assert.equal(saved.reelTitle, 'Pink Straight Back with Curls');
+  assert.equal(saved.reelDescription, 'Bold pink straight back braids finished with soft barrel curls.');
+  assert.deepEqual(saved.requiredTools, ['Rat-tail comb', 'Sectioning clips', 'Curling tong']);
+  assert.deepEqual(saved.requiredConsumables, ['Edge control', 'Braiding gel', 'Pink braiding hairpiece', 'Setting mousse']);
+  assert.equal(saved.requestPayload.reelTitle, 'Pink Straight Back with Curls');
+  assert.deepEqual(saved.requestPayload.requiredTools, ['Rat-tail comb', 'Sectioning clips', 'Curling tong']);
+});
+
+

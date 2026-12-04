@@ -848,7 +848,7 @@ async function settleRequestPayment({ db, admin, requestId, attemptId, outcome, 
     const walletBalanceAfterMinor = Number(walletMovement?.balanceAfterMinor ?? walletMovement?.wallet?.balanceMinor ?? 0);
     const netWalletDeltaMinor = Number.isSafeInteger(Number(walletMovement?.deltaMinor))
       ? Number(walletMovement.deltaMinor)
-      : (isCash ? (helperAmountMinor - platformAmountMinor) : helperAmountMinor);
+      : (isCash ? -platformAmountMinor : helperAmountMinor);
     transaction.set(requestRef, {
       paymentStatus: 'paid',
       paymentMethod,

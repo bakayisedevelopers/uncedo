@@ -125,6 +125,7 @@ const ACCOUNTED_WALLET_ENTRY_TYPES = new Set([
   'weekly_earning_credit',
   'cancellation_earning_credit',
   'cash_commission_assessed',
+  'cash_payout_credit_reversal',
   'legacy_job_resolved',
   'split_direct_settlement',
   'split_debt_recovery',

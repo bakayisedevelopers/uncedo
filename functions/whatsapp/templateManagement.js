@@ -171,7 +171,7 @@ function buildUncedoTemplateCatalogue({ languageCode = 'en_US' } = {}) {
       purpose: 'Offer a service request to a linked helper',
       senderContract: { bodyParameterCount: 2, quickReplyButtons: ['Accept', 'Decline'] },
       components: [
-        bodyComponent('New Uncedo service offer: {{1}}. Indicative amount: {{2}}. Please respond within about 30 seconds.', ['Car wash', 'R250.00']),
+        bodyComponent('New Uncedo service offer: {{1}}. Indicative amount: {{2}}. Please respond within 120 seconds.', ['Car wash', 'R250.00']),
         { type: 'BUTTONS', buttons: [
           { type: 'QUICK_REPLY', text: 'Accept' },
           { type: 'QUICK_REPLY', text: 'Decline' },
@@ -450,8 +450,8 @@ function createMetaTemplateManager({
   if (typeof fetchImpl !== 'function') throw new Error('Fetch is unavailable in this Node.js runtime.');
   const endpoint = `${GRAPH_API_BASE}/${version}/${encodeURIComponent(accountId)}/message_templates`;
 
-  async function request({ method = 'GET', query = {}, body = null, retryGet = true } = {}) {
-    const url = new URL(endpoint);
+  async function request({ method = 'GET', query = {}, body = null, retryGet = true, targetEndpoint = endpoint } = {}) {
+    const url = new URL(targetEndpoint);
     for (const [key, value] of Object.entries(query)) {
       if (value !== undefined && value !== null && value !== '') url.searchParams.set(key, String(value));
     }
@@ -662,7 +662,52 @@ function createMetaTemplateManager({
     return results;
   }
 
-  return Object.freeze({ listTemplates, submitMissingTemplates });
+  async function updateExistingTemplates({ catalogue, approvedTemplateNames = [], existingTemplates = null }) {
+    const approved = new Set((Array.isArray(approvedTemplateNames) ? approvedTemplateNames : [])
+      .map((name) => String(name || '').trim()).filter(Boolean));
+    if (!approved.size) throw new Error('Explicit approval of at least one exact template name is required before updating.');
+    const current = Array.isArray(existingTemplates) ? existingTemplates : await listTemplates();
+    const results = [];
+    for (const template of catalogue || []) {
+      validateTemplateDefinition(template);
+      if (!approved.has(template.name)) continue;
+      const match = current.find((record) => String(record?.name || '') === template.name
+        && String(record?.language || '') === template.language);
+      if (!match || !match.id) {
+        results.push({ name: template.name, language: template.language, outcome: 'not-found' });
+        continue;
+      }
+      let componentsToSubmit = template.components;
+      const headerComponent = (template.components || []).find((c) => String(c?.type || '').toUpperCase() === 'HEADER');
+      const headerFormat = String(headerComponent?.format || '').toUpperCase();
+      if (headerComponent && ['IMAGE', 'DOCUMENT'].includes(headerFormat) && !headerComponent.example?.header_handle?.length) {
+        const headerHandle = await uploadSampleMediaHandle(template.sampleHeaderMediaPath || template.sampleHeaderImagePath);
+        componentsToSubmit = template.components.map((component) => (
+          String(component?.type || '').toUpperCase() === 'HEADER'
+            ? { ...component, example: { header_handle: [headerHandle] } }
+            : component
+        ));
+      }
+      const response = await request({
+        method: 'POST',
+        retryGet: false,
+        targetEndpoint: `${GRAPH_API_BASE}/${version}/${encodeURIComponent(String(match.id).trim())}`,
+        body: {
+          components: componentsToSubmit,
+        },
+      });
+      results.push({
+        name: template.name,
+        language: template.language,
+        id: String(match.id),
+        outcome: response?.success === true || response?.id ? 'updated' : 'submitted-update',
+        response,
+      });
+    }
+    return results;
+  }
+
+  return Object.freeze({ listTemplates, submitMissingTemplates, updateExistingTemplates });
 }
 
 function filterTemplates(records, filters = {}) {

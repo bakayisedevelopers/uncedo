@@ -95,9 +95,33 @@ function resolveOfferPaymentType(request = {}) {
   return '';
 }
 
+function normalizeKitList(rawList) {
+  const source = Array.isArray(rawList)
+    ? rawList
+    : typeof rawList === 'string'
+      ? rawList.split(/[\n,;]+/)
+      : [];
+  const seen = new Set();
+  const items = [];
+  for (const entry of source) {
+    const clean = String(entry || '').replace(/\s+/g, ' ').trim();
+    const key = clean.toLowerCase();
+    if (!clean || seen.has(key)) continue;
+    seen.add(key);
+    items.push(clean);
+  }
+  return items;
+}
+
 function extractOfferDetails(request = {}, offerTitle = '') {
   const normalizedTitle = String(offerTitle || '').trim().toLowerCase();
+  const reelDescription = String(
+    request?.reelDescription || request?.requestPayload?.reelDescription || '',
+  )
+    .replace(/\s+/g, ' ')
+    .trim();
   const candidates = [
+    reelDescription,
     request?.description,
     request?.requestPayload?.summary,
     request?.serviceSummary,
@@ -105,28 +129,23 @@ function extractOfferDetails(request = {}, offerTitle = '') {
     request?.requestPayload?.selectedOptionTitle,
   ];
   const summaryText =
-    candidates
+    reelDescription
+    || candidates
       .map((item) => String(item || '').replace(/\s+/g, ' ').trim())
       .find(
         (item) =>
           Boolean(item)
           && item.toLowerCase() !== 'a customer is requesting help.'
           && item.toLowerCase() !== normalizedTitle,
-      ) || '';
+      )
+    || '';
 
-  const rawAnswers = request?.structuredAnswers || request?.requestPayload?.structuredAnswers || {};
-  const answerRows = [];
-  if (rawAnswers && typeof rawAnswers === 'object' && !Array.isArray(rawAnswers)) {
-    for (const [key, rawValue] of Object.entries(rawAnswers)) {
-      const normalizedKey = String(key || '').trim().toLowerCase();
-      if (!normalizedKey || IGNORED_OFFER_ANSWER_KEYS.has(normalizedKey)) continue;
-      const value = formatDetailValue(rawValue);
-      const label = formatDetailLabel(key);
-      if (!label || !value) continue;
-      answerRows.push({ key, label, value });
-      if (answerRows.length >= 8) break;
-    }
-  }
+  const requiredTools = normalizeKitList(
+    request?.requiredTools ?? request?.requestPayload?.requiredTools,
+  );
+  const requiredConsumables = normalizeKitList(
+    request?.requiredConsumables ?? request?.requestPayload?.requiredConsumables,
+  );
 
   const rawNote = String(
     request?.notes
@@ -137,11 +156,18 @@ function extractOfferDetails(request = {}, offerTitle = '') {
   )
     .replace(/\s+/g, ' ')
     .trim();
-  const noteText = rawNote && !answerRows.some((item) => item.value.toLowerCase() === rawNote.toLowerCase())
+  const noteText = rawNote && rawNote.toLowerCase() !== summaryText.toLowerCase()
     ? rawNote
     : '';
 
-  return { summaryText, answerRows, noteText };
+  return {
+    reelDescription,
+    summaryText,
+    requiredTools,
+    requiredConsumables,
+    answerRows: [],
+    noteText,
+  };
 }
 
 function resolveOfferArea(request = {}) {
@@ -204,7 +230,12 @@ function buildHelperOfferPushPayload({
   const isBusyFallback = String(request?.offerType || '').trim().toLowerCase() === 'busy_helper_fallback';
 
   const offerTitle = String(
-    request?.topic || request?.subject || request?.serviceSummary || 'Service request',
+    request?.reelTitle
+    || request?.requestPayload?.reelTitle
+    || request?.topic
+    || request?.subject
+    || request?.serviceSummary
+    || 'Service request',
   ).trim();
   const customerName = String(request?.customerName || 'Customer').trim() || 'Customer';
   const areaText = resolveOfferArea(request);
@@ -239,8 +270,11 @@ function buildHelperOfferPushPayload({
   if (details.summaryText) {
     lines.push(details.summaryText);
   }
-  if (details.answerRows.length > 0) {
-    lines.push(details.answerRows.map((row) => `${row.label}: ${row.value}`).join(' · '));
+  if (details.requiredTools.length > 0) {
+    lines.push(`Tools: ${details.requiredTools.join(', ')}`);
+  }
+  if (details.requiredConsumables.length > 0) {
+    lines.push(`Consumables: ${details.requiredConsumables.join(', ')}`);
   }
   if (details.noteText) {
     lines.push(`Notes: ${details.noteText}`);

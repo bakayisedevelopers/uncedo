@@ -174,10 +174,11 @@ function syncHelperWalletDocumentsInTransaction({
  * MUST be invoked after all other transaction reads complete and BEFORE any writes in the transaction.
  *
  * - Non-cash settled job/cancellation: credits +helperAmountMinor to wallet balanceMinor.
- * - Direct cash confirmed job: credits +helperAmountMinor (unless already credited on an earlier
- *   failed attempt) and deducts -platformAmountMinor commission from wallet balanceMinor;
- *   net delta is (payoutCreditDeltaMinor - commissionMinorToDeduct).
- *   Balance may go below zero when prior balance + payoutCreditDeltaMinor < commissionMinorToDeduct.
+ * - Direct cash confirmed job: deducts -platformAmountMinor commission from wallet balanceMinor
+ *   without crediting helperAmountMinor (since the helper collected cash directly).
+ *   If an earlier non-cash failure attempt already credited +helperAmountMinor, reverses that
+ *   prior credit idempotently so net wallet impact equals -platformAmountMinor.
+ *   Balance may go below zero when prior balance - delta < 0.
  */
 async function applyHelperPayoutInTransaction({
   transaction,
@@ -217,16 +218,19 @@ async function applyHelperPayoutInTransaction({
   const walletRef = helperWalletReference(db, safeHelperId);
   const userRef = helperProfileReference(db, safeHelperId);
   const earningLedgerRef = walletLedgerReference(walletRef, walletEarningLedgerId(safeRequestId));
+  const reversalLedgerId = walletLedgerId(`cash_reversal:${safeRequestId}`, 'cash_payout_credit_reversal');
+  const reversalLedgerRef = walletLedgerReference(walletRef, reversalLedgerId);
   const ledgerId = isCash
     ? walletLedgerId(`cash:${safeRequestId}`, 'cash_commission')
     : walletEarningLedgerId(safeRequestId);
   const ledgerRef = walletLedgerReference(walletRef, ledgerId);
 
-  const [walletSnapshot, ledgerSnapshot, userSnapshot, earningLedgerSnap] = await Promise.all([
+  const [walletSnapshot, ledgerSnapshot, userSnapshot, earningLedgerSnap, reversalLedgerSnap] = await Promise.all([
     transaction.get(walletRef),
     transaction.get(ledgerRef),
     transaction.get(userRef),
     isCash ? transaction.get(earningLedgerRef) : Promise.resolve(null),
+    isCash ? transaction.get(reversalLedgerRef) : Promise.resolve(null),
   ]);
 
   const current = walletFromSnapshot(walletSnapshot, safeHelperId, now);
@@ -245,18 +249,22 @@ async function applyHelperPayoutInTransaction({
   let priorCreditedMinor = 0;
   if (earningAlreadyApplied) {
     const earningData = earningLedgerSnap.data() || {};
-    const parsedDelta = Number(earningData.deltaMinor);
-    if (Number.isSafeInteger(parsedDelta) && parsedDelta > 0) {
-      priorCreditedMinor = parsedDelta;
-    } else {
-      const parsedAmount = Number(earningData.amountMinor);
-      priorCreditedMinor = Number.isSafeInteger(parsedAmount) && parsedAmount > 0 ? parsedAmount : safeHelperMinor;
+    const entryTypeLower = String(earningData.entryType || '').trim().toLowerCase();
+    if (entryTypeLower !== 'split_direct_settlement') {
+      const parsedDelta = Number(earningData.deltaMinor);
+      if (Number.isSafeInteger(parsedDelta) && parsedDelta > 0) {
+        priorCreditedMinor = parsedDelta;
+      } else {
+        const parsedAmount = Number(earningData.amountMinor);
+        priorCreditedMinor = Number.isSafeInteger(parsedAmount) && parsedAmount > 0 ? parsedAmount : 0;
+      }
     }
   }
 
-  const payoutCreditDeltaMinor = isCash
-    ? (earningAlreadyApplied ? 0 : safeHelperMinor)
-    : safeHelperMinor;
+  const reversalMinorToDeduct = (earningAlreadyApplied && priorCreditedMinor > 0 && !reversalLedgerSnap?.exists)
+    ? priorCreditedMinor
+    : 0;
+  const payoutCreditDeltaMinor = isCash ? 0 : safeHelperMinor;
   const commissionMinorToDeduct = isCash
     ? (safePlatformMinor > 0
       ? safePlatformMinor
@@ -265,13 +273,15 @@ async function applyHelperPayoutInTransaction({
         : 0))
     : 0;
   const deltaMinor = isCash
-    ? (payoutCreditDeltaMinor - commissionMinorToDeduct)
+    ? -(reversalMinorToDeduct + commissionMinorToDeduct)
     : safeHelperMinor;
 
-  if (isCash && commissionMinorToDeduct === 0 && earningAlreadyApplied) {
-    return { applied: false, duplicate: true, wallet: current };
+  if (isCash && commissionMinorToDeduct === 0 && reversalMinorToDeduct === 0) {
+    return earningAlreadyApplied && reversalLedgerSnap?.exists
+      ? { applied: false, duplicate: true, wallet: current }
+      : { applied: false, reason: 'zero-delta' };
   }
-  if (!Number.isSafeInteger(deltaMinor) || (deltaMinor === 0 && payoutCreditDeltaMinor === 0 && commissionMinorToDeduct === 0)) {
+  if (!Number.isSafeInteger(deltaMinor) || (deltaMinor === 0 && payoutCreditDeltaMinor === 0 && commissionMinorToDeduct === 0 && reversalMinorToDeduct === 0)) {
     return { applied: false, reason: 'zero-delta' };
   }
 
@@ -292,30 +302,27 @@ async function applyHelperPayoutInTransaction({
   const normalizedClosure = String(closureType || 'completed').trim().toLowerCase();
   if (isCash) {
     let runningBalanceMinor = balanceBeforeMinor;
-    if (payoutCreditDeltaMinor > 0 && !earningAlreadyApplied) {
-      const afterCreditMinor = runningBalanceMinor + payoutCreditDeltaMinor;
-      const earningEntryType = entryType || (normalizedClosure === 'canceled' ? 'cancellation_earning_credit' : 'job_earning_credit');
-      writeWalletLedger(transaction, earningLedgerRef, {
-        operationId: `earning:${safeRequestId}`,
+    if (reversalMinorToDeduct > 0) {
+      const afterReversalMinor = runningBalanceMinor - reversalMinorToDeduct;
+      writeWalletLedger(transaction, reversalLedgerRef, {
+        operationId: `cash_reversal:${safeRequestId}`,
         requestId: safeRequestId,
         helperId: safeHelperId,
         ...(sourcePayoutId ? { sourcePayoutId: String(sourcePayoutId) } : {}),
         ...(sourceWeekKey ? { sourceWeekKey: String(sourceWeekKey) } : {}),
-        entryType: earningEntryType,
-        amountMinor: payoutCreditDeltaMinor,
-        deltaMinor: payoutCreditDeltaMinor,
+        entryType: 'cash_payout_credit_reversal',
+        amountMinor: reversalMinorToDeduct,
+        deltaMinor: -reversalMinorToDeduct,
         balanceBeforeMinor: runningBalanceMinor,
-        balanceAfterMinor: afterCreditMinor,
+        balanceAfterMinor: afterReversalMinor,
         helperAmountMinor: safeHelperMinor,
         platformAmountMinor: commissionMinorToDeduct,
         customerChargeAmountMinor: safeCustomerMinor,
         closureType: normalizedClosure,
-        description: normalizedClosure === 'canceled'
-          ? 'Customer cancellation helper share credited to wallet balance.'
-          : 'Completed cash service helper payout credited to wallet balance.',
+        description: 'Reversed prior card-failure wallet credit because customer paid directly in cash.',
         createdAtMs: now,
       });
-      runningBalanceMinor = afterCreditMinor;
+      runningBalanceMinor = afterReversalMinor;
     }
 
     if (commissionMinorToDeduct > 0) {
@@ -336,10 +343,8 @@ async function applyHelperPayoutInTransaction({
         customerChargeAmountMinor: safeCustomerMinor,
         ...(priorCreditedMinor > 0 ? { priorCreditedMinor } : {}),
         closureType: normalizedClosure,
-        description: description || (priorCreditedMinor > 0
-          ? 'Cash payment confirmed; platform commission deducted from wallet balance.'
-          : 'Cash payment confirmed; platform commission deducted from wallet balance.'),
-        createdAtMs: (payoutCreditDeltaMinor > 0 && !earningAlreadyApplied) ? now + 1 : now,
+        description: description || 'Cash payment confirmed; platform commission deducted from wallet balance.',
+        createdAtMs: reversalMinorToDeduct > 0 ? now + 1 : now,
       });
     }
   } else {
@@ -373,6 +378,7 @@ async function applyHelperPayoutInTransaction({
     applied: true,
     deltaMinor,
     payoutCreditDeltaMinor,
+    reversalMinor: reversalMinorToDeduct,
     commissionMinor: commissionMinorToDeduct,
     balanceBeforeMinor,
     balanceAfterMinor,
@@ -705,6 +711,7 @@ const ACCOUNTED_WALLET_ENTRY_TYPES = new Set([
   'weekly_earning_credit',
   'cancellation_earning_credit',
   'cash_commission_assessed',
+  'cash_payout_credit_reversal',
   'legacy_job_resolved',
   'split_direct_settlement',
   'split_debt_recovery',

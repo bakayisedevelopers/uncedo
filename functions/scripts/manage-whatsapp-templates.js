@@ -15,7 +15,7 @@ function parseArguments(argv) {
   const result = { mode: 'preview', approvedNames: [], confirmWaba: '' };
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index];
-    if (['--preview', '--list', '--check', '--submit'].includes(argument)) {
+    if (['--preview', '--list', '--check', '--submit', '--update'].includes(argument)) {
       result.mode = argument.slice(2);
     } else if (argument === '--approve-template') {
       const name = String(argv[index + 1] || '').trim();
@@ -53,6 +53,7 @@ function printHelp() {
     '  node scripts/manage-whatsapp-templates.js --list',
     '  node scripts/manage-whatsapp-templates.js --check',
     '  node scripts/manage-whatsapp-templates.js --submit --approve-template <exact_name> --confirm-waba <exact_waba_id>',
+    '  node scripts/manage-whatsapp-templates.js --update --approve-template <exact_name> --confirm-waba <exact_waba_id>',
     '',
     '--preview makes no network request. --submit requires explicit per-template approval and WABA confirmation.',
     'The utility reads functions/.env locally and never prints credential values.',
@@ -74,7 +75,7 @@ async function main(argv = process.argv.slice(2), env = process.env, output = pr
   }
 
   const credentials = getRequiredEnvironment(env);
-  if (args.mode === 'submit') {
+  if (args.mode === 'submit' || args.mode === 'update') {
     if (args.confirmWaba !== credentials.wabaId) {
       throw new Error('--confirm-waba must exactly match META_WABA_ID before any template submission.');
     }
@@ -102,6 +103,15 @@ async function main(argv = process.argv.slice(2), env = process.env, output = pr
   }
   if (args.mode === 'submit') {
     const results = await manager.submitMissingTemplates({
+      catalogue,
+      approvedTemplateNames: args.approvedNames,
+      existingTemplates: templates,
+    });
+    output.write(`${JSON.stringify(results, null, 2)}\n`);
+    return;
+  }
+  if (args.mode === 'update') {
+    const results = await manager.updateExistingTemplates({
       catalogue,
       approvedTemplateNames: args.approvedNames,
       existingTemplates: templates,

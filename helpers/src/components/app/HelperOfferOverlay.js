@@ -8,8 +8,8 @@ import { formatCurrency } from '../../utils/payouts';
 import { ActionButton } from './HelperUi';
 
 function getCountdownColor(secondsLeft) {
-  if (secondsLeft <= 10) return '#ef4444';
-  if (secondsLeft <= 20) return '#f59e0b';
+  if (secondsLeft <= 20) return '#ef4444';
+  if (secondsLeft <= 45) return '#f59e0b';
   return '#22c55e';
 }
 
@@ -60,13 +60,22 @@ export function HelperOfferOverlay({ bottomSafeInset = 0 }) {
     };
   }, [activeOffer?.id, shimmer]);
 
+  const offerWindowMs = useMemo(() => {
+    const expiresAt = Number(activeOffer?.offerExpiresAt || 0);
+    const startedAt = Number(activeOffer?.lastOfferAt || 0);
+    if (startedAt > 0 && expiresAt > startedAt) {
+      return Math.max(5000, expiresAt - startedAt);
+    }
+    return 120000;
+  }, [activeOffer?.lastOfferAt, activeOffer?.offerExpiresAt]);
+
   const secondsLeft = useMemo(() => {
     if (!activeOffer?.offerExpiresAt) return 0;
     return Math.max(0, Math.ceil((Number(activeOffer.offerExpiresAt) - now) / 1000));
   }, [activeOffer?.offerExpiresAt, now]);
 
   const countdownRatio = activeOffer?.offerExpiresAt
-    ? Math.max(0, Math.min(1, (Number(activeOffer.offerExpiresAt) - now) / 30000))
+    ? Math.max(0, Math.min(1, (Number(activeOffer.offerExpiresAt) - now) / offerWindowMs))
     : 0;
   const countdownColor = getCountdownColor(secondsLeft);
   const isExpired = Boolean(activeOffer?.offerExpiresAt) && secondsLeft <= 0;
@@ -141,9 +150,31 @@ export function HelperOfferOverlay({ bottomSafeInset = 0 }) {
 
             <View style={[styles.statusCard, activeOffer.timingPreference === 'later' ? styles.statusCardLater : styles.statusCardNow]}>
               <View style={[styles.statusPill, activeOffer.timingPreference === 'later' ? styles.statusPillLater : styles.statusPillNow]}>
-                <Text style={styles.statusPillText}>{offerTimingLabel}</Text>
+                <Text style={styles.statusPillText}>{offerTimingLabel} · {secondsLeft}s</Text>
               </View>
             </View>
+
+            {(activeOffer.reelDescription || activeOffer.description || activeOffer.requiredTools?.length > 0 || activeOffer.requiredConsumables?.length > 0) ? (
+              <View style={styles.kitCard}>
+                {(activeOffer.reelDescription || (activeOffer.description && activeOffer.description !== activeOffer.title)) ? (
+                  <Text style={styles.kitDescription}>
+                    {activeOffer.reelDescription || activeOffer.description}
+                  </Text>
+                ) : null}
+                {Array.isArray(activeOffer.requiredTools) && activeOffer.requiredTools.length > 0 ? (
+                  <Text style={styles.kitLine}>
+                    <Text style={styles.kitLabel}>Tools: </Text>
+                    {activeOffer.requiredTools.join(', ')}
+                  </Text>
+                ) : null}
+                {Array.isArray(activeOffer.requiredConsumables) && activeOffer.requiredConsumables.length > 0 ? (
+                  <Text style={styles.kitLine}>
+                    <Text style={styles.kitLabel}>Consumables: </Text>
+                    {activeOffer.requiredConsumables.join(', ')}
+                  </Text>
+                ) : null}
+              </View>
+            ) : null}
 
             {!canRespond ? (
               <View style={styles.warningCard}>
@@ -313,5 +344,27 @@ const styles = StyleSheet.create({
   },
   buttonFill: {
     flex: 1,
+  },
+  kitCard: {
+    backgroundColor: '#f8fafc',
+    borderColor: colors.border,
+    borderRadius: 14,
+    borderWidth: 1,
+    gap: 6,
+    padding: 12,
+  },
+  kitDescription: {
+    color: colors.text,
+    fontSize: 12,
+    lineHeight: 17,
+  },
+  kitLine: {
+    color: colors.muted,
+    fontSize: 12,
+    lineHeight: 17,
+  },
+  kitLabel: {
+    color: colors.text,
+    fontWeight: '800',
   },
 });

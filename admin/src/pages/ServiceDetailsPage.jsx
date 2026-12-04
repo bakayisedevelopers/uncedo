@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Check, ChevronDown, ChevronRight, Copy, CornerDownRight, GitBranch, Image as ImageIcon, ListPlus, Loader2, Pencil, Plus, RotateCcw, Sparkles, Trash2, X, ZoomIn } from 'lucide-react';
+import { ArrowLeft, Check, ChevronDown, ChevronRight, Copy, CornerDownRight, GitBranch, Image as ImageIcon, ListPlus, Loader2, Package, Pencil, Plus, RotateCcw, Sparkles, Trash2, Wrench, X, ZoomIn } from 'lucide-react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { Badge, Card, ConfirmDialog, EmptyState, LoadingState, SectionTitle } from '../components/ui';
 import { getAdminCatalogCategories } from '../constants/serviceCatalog';
@@ -11,6 +11,7 @@ import {
   buildServiceCatalogView,
   deleteServiceCatalogEntry,
   deleteServiceCatalogImage,
+  normalizeKitList,
   saveServiceCatalogEntry,
   subscribeToServiceCatalog,
   uploadServiceCatalogImages,
@@ -66,6 +67,8 @@ function createServiceOptionDraft(option = {}, index = 0) {
     description: String(option.description || '').trim(),
     feedTitle: String(option.feedTitle || '').trim(),
     feedDescription: String(option.feedDescription || '').trim(),
+    requiredTools: normalizeKitList(option.requiredTools),
+    requiredConsumables: normalizeKitList(option.requiredConsumables),
     imageUrl: String(option.imageUrl || '').trim(),
     price: Number(option.price ?? option.priceAdder ?? 0),
     selectedQuestionIds: Array.isArray(option.selectedQuestionIds) ? option.selectedQuestionIds : [],
@@ -111,6 +114,8 @@ function normalizeServiceOptions(options = [], questions = null) {
       description: String(option.description || '').trim(),
       feedTitle: String(option.feedTitle || '').trim(),
       feedDescription: String(option.feedDescription || '').trim(),
+      requiredTools: normalizeKitList(option.requiredTools),
+      requiredConsumables: normalizeKitList(option.requiredConsumables),
       imageUrl: String(option.imageUrl || '').trim(),
       price: Number(option.price || 0),
       selectedQuestionIds: (Array.isArray(option.selectedQuestionIds) ? option.selectedQuestionIds : [])
@@ -170,6 +175,8 @@ function createOptionDraft(option = {}, index = 0) {
     label: String(option.label ?? value).trim(),
     feedTitle: String(option.feedTitle || '').trim(),
     feedDescription: String(option.feedDescription || '').trim(),
+    requiredTools: normalizeKitList(option.requiredTools),
+    requiredConsumables: normalizeKitList(option.requiredConsumables),
     imageUrl: String(option.imageUrl || option.imageUri || '').trim(),
     priceAdder: Number(option.priceAdder || 0),
     materialAdder: Number(option.materialAdder || 0),
@@ -242,6 +249,8 @@ function normalizeQuestionDrafts(questions = [], required = true) {
             label: String(option.label || '').trim(),
             feedTitle: String(option.feedTitle || '').trim(),
             feedDescription: String(option.feedDescription || '').trim(),
+            requiredTools: normalizeKitList(option.requiredTools),
+            requiredConsumables: normalizeKitList(option.requiredConsumables),
             imageUrl: String(option.imageUrl || '').trim(),
             priceAdder: Number(option.priceAdder || 0),
             materialAdder: Number(option.materialAdder || 0),
@@ -424,6 +433,123 @@ function dataUrlToImageFile(dataUrl = '', fileNamePrefix = 'ai_option') {
   return new File([bytes], `${safePrefix}_${Date.now()}.${ext}`, { type: mimeType });
 }
 
+function KitListField({
+  label,
+  icon: Icon,
+  items = [],
+  placeholder = 'Add item...',
+  accentTone = 'tools',
+  onChange,
+}) {
+  const [draftItem, setDraftItem] = useState('');
+  const cleanItems = normalizeKitList(items);
+
+  const handleAdd = () => {
+    const entries = normalizeKitList(draftItem);
+    if (!entries.length) return;
+    onChange(normalizeKitList([...cleanItems, ...entries]));
+    setDraftItem('');
+  };
+
+  const handleRemove = (targetIndex) => {
+    onChange(cleanItems.filter((_, idx) => idx !== targetIndex));
+  };
+
+  const tagClass = accentTone === 'consumables'
+    ? 'border-amber-400/25 bg-amber-500/10 text-amber-100'
+    : 'border-teal-400/25 bg-teal-500/10 text-teal-100';
+
+  return (
+    <div className="min-w-0 space-y-2">
+      <div className="flex items-center gap-1.5">
+        {Icon ? <Icon className="h-3.5 w-3.5 shrink-0 text-ink-300" /> : null}
+        <span className="text-[11px] font-bold uppercase tracking-[0.16em] text-ink-300">{label}</span>
+      </div>
+      {cleanItems.length > 0 ? (
+        <div className="flex flex-wrap gap-1.5">
+          {cleanItems.map((item, idx) => (
+            <span
+              key={`${item}_${idx}`}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium ${tagClass}`}
+            >
+              <span>{item}</span>
+              <button
+                type="button"
+                onClick={() => handleRemove(idx)}
+                aria-label={`Remove ${item}`}
+                className="rounded p-0.5 text-white/70 transition hover:bg-white/10 hover:text-white"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </span>
+          ))}
+        </div>
+      ) : (
+        <p className="text-[11px] text-ink-400">No items added yet.</p>
+      )}
+      <div className="flex items-center gap-2">
+        <input
+          value={draftItem}
+          onChange={(event) => setDraftItem(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') {
+              event.preventDefault();
+              handleAdd();
+            }
+          }}
+          placeholder={placeholder}
+          className="min-w-0 flex-1 rounded-xl border border-white/10 bg-ink-950/60 px-3 py-1.5 text-xs text-white outline-none placeholder:text-ink-400"
+        />
+        <button
+          type="button"
+          onClick={handleAdd}
+          disabled={!draftItem.trim()}
+          className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-white/15 bg-white/5 px-2.5 py-1.5 text-xs font-bold text-white transition hover:bg-white/10 disabled:opacity-40"
+        >
+          <Plus className="h-3.5 w-3.5" />
+          <span>Add</span>
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function KitChecklistEditor({
+  requiredTools = [],
+  requiredConsumables = [],
+  onChangeTools,
+  onChangeConsumables,
+  title = 'Helper tools & consumables checklist',
+  subtitle = 'Listed for helpers on job offers and request details.',
+}) {
+  return (
+    <div className="min-w-0 rounded-xl border border-white/10 bg-ink-950/45 p-3 space-y-3">
+      <div>
+        <p className="text-[11px] font-bold uppercase tracking-[0.16em] text-ink-200">{title}</p>
+        <p className="mt-0.5 text-[11px] text-ink-400">{subtitle}</p>
+      </div>
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+        <KitListField
+          label="Tools & equipment"
+          icon={Wrench}
+          items={requiredTools}
+          placeholder="e.g. Curling machine, Rat-tail comb"
+          accentTone="tools"
+          onChange={onChangeTools}
+        />
+        <KitListField
+          label="Consumables & materials"
+          icon={Package}
+          items={requiredConsumables}
+          placeholder="e.g. Pink hairpiece, Braiding gel"
+          accentTone="consumables"
+          onChange={onChangeConsumables}
+        />
+      </div>
+    </div>
+  );
+}
+
 function ServiceOptionEditor({
   option,
   siblingOptions = [],
@@ -567,6 +693,8 @@ function ServiceOptionEditor({
           ...option,
           feedTitle: generated.feedTitle,
           feedDescription: generated.feedDescription,
+          requiredTools: normalizeKitList(generated.requiredTools),
+          requiredConsumables: normalizeKitList(generated.requiredConsumables),
         });
       }
     } catch (err) {
@@ -686,6 +814,14 @@ function ServiceOptionEditor({
             />
           </label>
         </div>
+        <KitChecklistEditor
+          title="Base tools & consumables for this option"
+          subtitle="Always required for this option (merged with any variation-specific items below)."
+          requiredTools={option.requiredTools}
+          requiredConsumables={option.requiredConsumables}
+          onChangeTools={(nextTools) => onChange({ ...option, requiredTools: nextTools })}
+          onChangeConsumables={(nextConsumables) => onChange({ ...option, requiredConsumables: nextConsumables })}
+        />
         {copyError ? (
           <p className="text-xs font-bold text-rose-300">{copyError}</p>
         ) : null}
@@ -1096,6 +1232,8 @@ function QuestionOptionEditor({
           ...option,
           feedTitle: generated.feedTitle,
           feedDescription: generated.feedDescription,
+          requiredTools: normalizeKitList(generated.requiredTools),
+          requiredConsumables: normalizeKitList(generated.requiredConsumables),
         });
       }
     } catch (error) {
@@ -1289,6 +1427,14 @@ function QuestionOptionEditor({
             className="w-full rounded-xl border border-white/10 bg-ink-950/55 px-3 py-2 text-xs text-white outline-none"
           />
         </div>
+        <KitChecklistEditor
+          title="Variation tools & consumables"
+          subtitle="Specific tools or consumables required when the customer picks this variation."
+          requiredTools={option.requiredTools}
+          requiredConsumables={option.requiredConsumables}
+          onChangeTools={(nextTools) => onChange({ ...option, requiredTools: nextTools })}
+          onChangeConsumables={(nextConsumables) => onChange({ ...option, requiredConsumables: nextConsumables })}
+        />
         {copyError ? (
           <p className="text-xs font-bold text-rose-300">{copyError}</p>
         ) : null}
@@ -1656,6 +1802,8 @@ function QuestionEditor({
                   ...item,
                   feedTitle: match.feedTitle,
                   feedDescription: match.feedDescription,
+                  requiredTools: normalizeKitList(match.requiredTools),
+                  requiredConsumables: normalizeKitList(match.requiredConsumables),
                 }
               : item;
           }),
@@ -2965,12 +3113,14 @@ export default function ServiceDetailsPage() {
         const uri = String(opt?.imageUrl || '').trim();
         const feedTitle = String(opt?.feedTitle || '').trim();
         const feedDescription = String(opt?.feedDescription || '').trim();
+        const requiredTools = normalizeKitList(opt?.requiredTools);
+        const requiredConsumables = normalizeKitList(opt?.requiredConsumables);
         if (uri) {
           if (opt.id) existingServiceOptImages.set(String(opt.id).toLowerCase(), uri);
           if (opt.title) existingServiceOptImages.set(slugify(opt.title), uri);
         }
-        if (feedTitle || feedDescription) {
-          const copy = { feedTitle, feedDescription };
+        if (feedTitle || feedDescription || requiredTools.length || requiredConsumables.length) {
+          const copy = { feedTitle, feedDescription, requiredTools, requiredConsumables };
           if (opt.id) existingServiceOptCopy.set(String(opt.id).toLowerCase(), copy);
           if (opt.title) existingServiceOptCopy.set(slugify(opt.title), copy);
         }
@@ -2985,13 +3135,15 @@ export default function ServiceDetailsPage() {
           const uri = String(opt?.imageUrl || '').trim();
           const feedTitle = String(opt?.feedTitle || '').trim();
           const feedDescription = String(opt?.feedDescription || '').trim();
+          const requiredTools = normalizeKitList(opt?.requiredTools);
+          const requiredConsumables = normalizeKitList(opt?.requiredConsumables);
           const optSlug = getQuestionOptionSlug(opt, optIdx);
           if (uri) {
             if (qId && optSlug) existingQuestionOptImages.set(`${qId}::${optSlug}`, uri);
             if (qPromptSlug && optSlug) existingQuestionOptImages.set(`${qPromptSlug}::${optSlug}`, uri);
           }
-          if (feedTitle || feedDescription) {
-            const copy = { feedTitle, feedDescription };
+          if (feedTitle || feedDescription || requiredTools.length || requiredConsumables.length) {
+            const copy = { feedTitle, feedDescription, requiredTools, requiredConsumables };
             if (qId && optSlug) existingQuestionOptCopy.set(`${qId}::${optSlug}`, copy);
             if (qPromptSlug && optSlug) existingQuestionOptCopy.set(`${qPromptSlug}::${optSlug}`, copy);
           }
@@ -3014,6 +3166,8 @@ export default function ServiceDetailsPage() {
             imageUrl: String(opt?.imageUrl || preservedImage || '').trim(),
             feedTitle: String(opt?.feedTitle || preservedCopy?.feedTitle || '').trim(),
             feedDescription: String(opt?.feedDescription || preservedCopy?.feedDescription || '').trim(),
+            requiredTools: normalizeKitList(opt?.requiredTools?.length ? opt.requiredTools : preservedCopy?.requiredTools),
+            requiredConsumables: normalizeKitList(opt?.requiredConsumables?.length ? opt.requiredConsumables : preservedCopy?.requiredConsumables),
           };
         });
         return createQuestionDraft({ ...question, options: nextOptions }, idx, true);
@@ -3066,6 +3220,8 @@ export default function ServiceDetailsPage() {
               imageUrl: matchedImage,
               feedTitle: opt.feedTitle || matchedCopy?.feedTitle || '',
               feedDescription: opt.feedDescription || matchedCopy?.feedDescription || '',
+              requiredTools: normalizeKitList(opt?.requiredTools?.length ? opt.requiredTools : matchedCopy?.requiredTools),
+              requiredConsumables: normalizeKitList(opt?.requiredConsumables?.length ? opt.requiredConsumables : matchedCopy?.requiredConsumables),
             }, idx);
           }),
           allowedAiOptionSpecificIds,
