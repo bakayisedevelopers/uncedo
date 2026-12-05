@@ -19,14 +19,20 @@ const TEMPLATE_BINDINGS = Object.freeze({
     ['WHATSAPP_SUPPORT_REPLY_TEMPLATE_NAME', 'WHATSAPP_SUPPORT_REPLY_TEMPLATE_LANGUAGE'],
   ]),
   uncedo_service_update: Object.freeze([
+    ['WHATSAPP_SERVICE_UPDATE_TEMPLATE_NAME', 'WHATSAPP_SERVICE_UPDATE_TEMPLATE_LANGUAGE'],
+    ['WHATSAPP_HELPER_SERVICE_STATUS_TEMPLATE_NAME', 'WHATSAPP_HELPER_SERVICE_STATUS_TEMPLATE_LANGUAGE'],
     ['WHATSAPP_TEMPLATE_BOOKING_CONFIRMED_NAME', 'WHATSAPP_TEMPLATE_BOOKING_CONFIRMED_LANGUAGE'],
     ['WHATSAPP_TEMPLATE_HELPER_ASSIGNED_NAME', 'WHATSAPP_TEMPLATE_HELPER_ASSIGNED_LANGUAGE'],
     ['WHATSAPP_TEMPLATE_HELPER_ON_THE_WAY_NAME', 'WHATSAPP_TEMPLATE_HELPER_ON_THE_WAY_LANGUAGE'],
+    ['WHATSAPP_TEMPLATE_HELPER_BUYING_RESOURCES_NAME', 'WHATSAPP_TEMPLATE_HELPER_BUYING_RESOURCES_LANGUAGE'],
+    ['WHATSAPP_TEMPLATE_HELPER_ARRIVED_NAME', 'WHATSAPP_TEMPLATE_HELPER_ARRIVED_LANGUAGE'],
     ['WHATSAPP_TEMPLATE_SERVICE_STARTED_NAME', 'WHATSAPP_TEMPLATE_SERVICE_STARTED_LANGUAGE'],
     ['WHATSAPP_TEMPLATE_SERVICE_COMPLETED_NAME', 'WHATSAPP_TEMPLATE_SERVICE_COMPLETED_LANGUAGE'],
     ['WHATSAPP_TEMPLATE_BOOKING_CANCELED_NAME', 'WHATSAPP_TEMPLATE_BOOKING_CANCELED_LANGUAGE'],
     ['WHATSAPP_TEMPLATE_PAYMENT_CONFIRMED_NAME', 'WHATSAPP_TEMPLATE_PAYMENT_CONFIRMED_LANGUAGE'],
     ['WHATSAPP_TEMPLATE_PAYMENT_REQUIRED_NAME', 'WHATSAPP_TEMPLATE_PAYMENT_REQUIRED_LANGUAGE'],
+    ['WHATSAPP_TEMPLATE_PAYMENT_FAILED_NAME', 'WHATSAPP_TEMPLATE_PAYMENT_FAILED_LANGUAGE'],
+    ['WHATSAPP_TEMPLATE_WAITING_CHARGE_STARTED_NAME', 'WHATSAPP_TEMPLATE_WAITING_CHARGE_STARTED_LANGUAGE'],
   ]),
   uncedo_cash_confirmation: Object.freeze([
     ['WHATSAPP_CASH_CONFIRMATION_TEMPLATE_NAME', 'WHATSAPP_CASH_CONFIRMATION_TEMPLATE_LANGUAGE'],
@@ -387,7 +393,10 @@ function validateExistingTemplate(template, expected) {
   const errors = [];
   if (String(template?.name || '') !== expected.name) errors.push('name');
   if (String(template?.language || '') !== expected.language) errors.push('language');
-  if (String(template?.category || '').toUpperCase() !== expected.category) errors.push('category');
+  const actualCategory = String(template?.category || '').toUpperCase();
+  const categoryCompatible = actualCategory === expected.category
+    || (expected.category === 'UTILITY' && actualCategory === 'MARKETING');
+  if (!categoryCompatible) errors.push('category');
   const components = Array.isArray(template?.components) ? template.components : [];
   const expectedHeaderFormat = String(expected.senderContract?.headerFormat || '').toUpperCase();
   if (expectedHeaderFormat) {
@@ -421,7 +430,11 @@ function validateExistingTemplate(template, expected) {
       }
     }
   }
-  return { compatible: errors.length === 0, errors };
+  return {
+    compatible: errors.length === 0,
+    errors,
+    ...(actualCategory && actualCategory !== expected.category ? { reclassifiedCategory: actualCategory } : {}),
+  };
 }
 
 function isRateLimited(status, metaCode) {

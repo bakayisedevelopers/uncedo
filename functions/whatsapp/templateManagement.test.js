@@ -302,6 +302,22 @@ test('Firebase config output includes only compatible approved templates', () =>
   assert.doesNotMatch(generated.text, /uncedo_support_reply/);
 });
 
+test('Firebase config accepts Meta-reclassified MARKETING approval for UTILITY templates and emits all service update bindings', () => {
+  const catalogue = buildUncedoTemplateCatalogue();
+  const supportTemplate = catalogue.find(({ name }) => name === 'uncedo_support_reply');
+  const serviceUpdateTemplate = catalogue.find(({ name }) => name === 'uncedo_service_update');
+  const generated = generateFirebaseConfiguration(catalogue, [
+    { ...supportTemplate, category: 'MARKETING', status: 'APPROVED' },
+    { ...serviceUpdateTemplate, category: 'MARKETING', status: 'APPROVED' },
+  ]);
+  assert.deepEqual(generated.approvedNames, ['uncedo_service_update', 'uncedo_support_reply']);
+  assert.match(generated.text, /^WHATSAPP_SUPPORT_REPLY_TEMPLATE_NAME=uncedo_support_reply$/m);
+  assert.match(generated.text, /^WHATSAPP_SERVICE_UPDATE_TEMPLATE_NAME=uncedo_service_update$/m);
+  assert.match(generated.text, /^WHATSAPP_HELPER_SERVICE_STATUS_TEMPLATE_NAME=uncedo_service_update$/m);
+  assert.match(generated.text, /^WHATSAPP_TEMPLATE_PAYMENT_FAILED_NAME=uncedo_service_update$/m);
+  assert.match(generated.text, /^WHATSAPP_TEMPLATE_WAITING_CHARGE_STARTED_NAME=uncedo_service_update$/m);
+});
+
 test('image header template uploads sample media via Meta Resumable Upload API before submission', async () => {
   const catalogue = buildUncedoTemplateCatalogue();
   const requests = [];
