@@ -156,6 +156,7 @@ async function executeWaitingGraceNotice({
             process.env.WHATSAPP_TEMPLATE_WAITING_CHARGE_STARTED_NAME
             || process.env.WHATSAPP_TEMPLATE_HELPER_ARRIVED_NAME
             || process.env.WHATSAPP_TEMPLATE_SERVICE_STARTED_NAME
+            || process.env.WHATSAPP_SERVICE_UPDATE_TEMPLATE_NAME
             || (approvedNames.includes('uncedo_service_update') ? 'uncedo_service_update' : '')
             || '',
           ).trim();
@@ -163,7 +164,8 @@ async function executeWaitingGraceNotice({
             process.env.WHATSAPP_TEMPLATE_WAITING_CHARGE_STARTED_LANGUAGE
             || process.env.WHATSAPP_TEMPLATE_HELPER_ARRIVED_LANGUAGE
             || process.env.WHATSAPP_TEMPLATE_SERVICE_STARTED_LANGUAGE
-            || 'en',
+            || process.env.WHATSAPP_SERVICE_UPDATE_TEMPLATE_LANGUAGE
+            || 'en_US',
           ).trim();
           const templateAvailable = Boolean(templateName && languageCode && approvedNames.includes(templateName));
 

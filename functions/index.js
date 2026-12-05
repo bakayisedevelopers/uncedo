@@ -18991,8 +18991,16 @@ exports.notifyWhatsAppHelperServiceModeration = onDocumentCreated({
     });
   }
   if (!delivered) {
-    const templateName = String(process.env.WHATSAPP_HELPER_SERVICE_STATUS_TEMPLATE_NAME || '').trim();
-    const languageCode = String(process.env.WHATSAPP_HELPER_SERVICE_STATUS_TEMPLATE_LANGUAGE || 'en').trim();
+    const templateName = String(
+      process.env.WHATSAPP_HELPER_SERVICE_STATUS_TEMPLATE_NAME
+      || process.env.WHATSAPP_SERVICE_UPDATE_TEMPLATE_NAME
+      || '',
+    ).trim();
+    const languageCode = String(
+      process.env.WHATSAPP_HELPER_SERVICE_STATUS_TEMPLATE_LANGUAGE
+      || process.env.WHATSAPP_SERVICE_UPDATE_TEMPLATE_LANGUAGE
+      || 'en_US',
+    ).trim();
     if (templateName) {
       const { secrets, client } = getWhatsAppMetaClient();
       if (secrets.approvedTemplateNames.includes(templateName)
@@ -21897,7 +21905,7 @@ exports.replyToWhatsAppSupportTicket = onCall({ maxInstances: 1, ...MICRO_CPU_OP
       delivery = await client.sendText({ to: claim.to, text, lastInboundAtMs: claim.lastInboundAtMs });
     } else {
       const templateName = String(process.env.WHATSAPP_SUPPORT_REPLY_TEMPLATE_NAME || '').trim();
-      const languageCode = String(process.env.WHATSAPP_SUPPORT_REPLY_TEMPLATE_LANGUAGE || '').trim();
+      const languageCode = String(process.env.WHATSAPP_SUPPORT_REPLY_TEMPLATE_LANGUAGE || 'en_US').trim();
       if (!templateName || !languageCode || !secrets.approvedTemplateNames.includes(templateName)) {
         await outboundRef.set({ status: 'blocked_template_required', updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
         await ticketMessageRef.set({ deliveryStatus: 'blocked_template_required', updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
@@ -22458,8 +22466,16 @@ exports.notifyWhatsAppServiceRequestLifecycle = onDocumentWritten({
 
   const secrets = getWhatsAppSecrets();
   if (!secrets.accessToken || !secrets.phoneNumberId || !secrets.graphApiVersion) return;
-  const templateName = String(process.env[`WHATSAPP_TEMPLATE_${eventConfig.key}_NAME`] || '').trim();
-  const languageCode = String(process.env[`WHATSAPP_TEMPLATE_${eventConfig.key}_LANGUAGE`] || '').trim();
+  const templateName = String(
+    process.env[`WHATSAPP_TEMPLATE_${eventConfig.key}_NAME`]
+    || process.env.WHATSAPP_SERVICE_UPDATE_TEMPLATE_NAME
+    || '',
+  ).trim();
+  const languageCode = String(
+    process.env[`WHATSAPP_TEMPLATE_${eventConfig.key}_LANGUAGE`]
+    || process.env.WHATSAPP_SERVICE_UPDATE_TEMPLATE_LANGUAGE
+    || 'en_US',
+  ).trim();
   const templateAvailable = Boolean(templateName && languageCode && secrets.approvedTemplateNames.includes(templateName));
   const client = createMetaWhatsAppClient({ accessToken: secrets.accessToken, phoneNumberId: secrets.phoneNumberId, graphApiVersion: secrets.graphApiVersion, approvedTemplateNames: secrets.approvedTemplateNames, requestTimeoutMs: process.env.WHATSAPP_META_SEND_TIMEOUT_MS, isRecipientAllowed: (recipient) => isWhatsAppRecipientAllowed(recipient, process.env) });
   const eventKey = String(event.id || '').trim() || `${status}:${String(after.paymentStatus || '')}`;
@@ -28807,8 +28823,16 @@ exports.sendHelperRequestMessage = onCall({ maxInstances: 2, ...MICRO_CPU_OPTION
             approvedTemplateNames: secrets.approvedTemplateNames,
             isRecipientAllowed: (recipient) => isWhatsAppRecipientAllowed(recipient, process.env),
           });
-          const templateName = String(process.env.WHATSAPP_TEMPLATE_SERVICE_STARTED_NAME || '').trim();
-          const languageCode = String(process.env.WHATSAPP_TEMPLATE_SERVICE_STARTED_LANGUAGE || 'en').trim();
+          const templateName = String(
+            process.env.WHATSAPP_TEMPLATE_SERVICE_STARTED_NAME
+            || process.env.WHATSAPP_SERVICE_UPDATE_TEMPLATE_NAME
+            || '',
+          ).trim();
+          const languageCode = String(
+            process.env.WHATSAPP_TEMPLATE_SERVICE_STARTED_LANGUAGE
+            || process.env.WHATSAPP_SERVICE_UPDATE_TEMPLATE_LANGUAGE
+            || 'en_US',
+          ).trim();
             const inWindow = isWithinCustomerServiceWindow(lastInbound, nowMs);
             let helperName = String(reqData.helperAssignment?.helperName || '').trim();
             if (!helperName) {
@@ -28971,8 +28995,16 @@ exports.evaluateRouteTravelMilestones = onValueWritten({
     if (isWithinCustomerServiceWindow(lastInbound)) {
       await client.sendText({ to: identity.waId, text: messageText, lastInboundAtMs: lastInbound });
     } else {
-      const templateName = String(process.env.WHATSAPP_TEMPLATE_HELPER_ON_THE_WAY_NAME || '').trim();
-      const languageCode = String(process.env.WHATSAPP_TEMPLATE_HELPER_ON_THE_WAY_LANGUAGE || 'en').trim();
+      const templateName = String(
+        process.env.WHATSAPP_TEMPLATE_HELPER_ON_THE_WAY_NAME
+        || process.env.WHATSAPP_SERVICE_UPDATE_TEMPLATE_NAME
+        || '',
+      ).trim();
+      const languageCode = String(
+        process.env.WHATSAPP_TEMPLATE_HELPER_ON_THE_WAY_LANGUAGE
+        || process.env.WHATSAPP_SERVICE_UPDATE_TEMPLATE_LANGUAGE
+        || 'en_US',
+      ).trim();
       if (templateName && secrets.approvedTemplateNames.includes(templateName)) {
         await client.sendTemplate({
           to: identity.waId,
@@ -29269,17 +29301,28 @@ async function sendUnpaidRecoveryCustomerNotice({
   }
 
   const templateKey = stage.deductWallet ? 'PAYMENT_FAILED' : 'PAYMENT_REQUIRED';
-  const templateName = String(process.env[`WHATSAPP_TEMPLATE_${templateKey}_NAME`] || '').trim();
-  const languageCode = String(process.env[`WHATSAPP_TEMPLATE_${templateKey}_LANGUAGE`] || 'en').trim();
+  const templateName = String(
+    process.env[`WHATSAPP_TEMPLATE_${templateKey}_NAME`]
+    || process.env.WHATSAPP_SERVICE_UPDATE_TEMPLATE_NAME
+    || '',
+  ).trim();
+  const languageCode = String(
+    process.env[`WHATSAPP_TEMPLATE_${templateKey}_LANGUAGE`]
+    || process.env.WHATSAPP_SERVICE_UPDATE_TEMPLATE_LANGUAGE
+    || 'en_US',
+  ).trim();
   if (templateName && secrets.approvedTemplateNames.includes(templateName)) {
+    const requestRef = String(request.publicRequestReference || request.requestReference || requestId).trim();
+    const statusLabel = stage.deductWallet ? `R${roundedAmount} deducted from wallet` : `Payment reminder (R${roundedAmount})`;
+    const serviceLabel = resolveWhatsAppRequestTitle(request, `Uncedo request ${requestRef}`);
+    const detailSummary = paymentUrl ? `${statusLabel} — Pay here: ${paymentUrl}` : `${statusLabel} — ${messageText}`;
     const components = buildServiceUpdateTemplateComponents({
-      requestReference: String(request.publicRequestReference || request.requestReference || requestId).trim(),
-      statusLabel: stage.deductWallet ? `R${roundedAmount} deducted from wallet` : `Payment reminder (R${roundedAmount})`,
-      detailText: paymentUrl || messageText,
+      service: `${serviceLabel} (${requestRef})`,
+      update: detailSummary,
     });
     await client.sendTemplate({
       to: recipient,
-      templateName,
+      name: templateName,
       languageCode,
       components,
     }).catch(() => null);

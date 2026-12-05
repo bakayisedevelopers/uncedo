@@ -42,6 +42,7 @@ web/.env.local
 uncedo/.env.local
 helpers/.env.local
 functions/.env.local
+Uncedo-environment-migration-values*.pdf
 
 # Firebase / cloud tooling
 .firebase/
