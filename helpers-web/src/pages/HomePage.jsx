@@ -1,4 +1,5 @@
 import {
+  AlertTriangle,
   ArrowRight,
   Bell,
   Briefcase,
@@ -7,8 +8,10 @@ import {
   MapPin,
   Navigation,
   ShieldCheck,
+  X,
 } from 'lucide-react';
 import { useHelperSession } from '../context/HelperSessionContext';
+import { isHelperWalletCashPaused } from '../services/helperDataService';
 
 export function HomePage({ onNavigate }) {
   const {
@@ -25,6 +28,8 @@ export function HomePage({ onNavigate }) {
     evaluation,
     walletSnapshot,
     cashConfirmations = [],
+    walletNotifications = [],
+    dismissWalletNotification,
     isOnline,
     gpsStatus,
     gpsError,
@@ -269,6 +274,66 @@ export function HomePage({ onNavigate }) {
           </button>
         </section>
       )}
+
+      {(() => {
+        const activeWalletNotice = Array.isArray(walletNotifications) && walletNotifications.length > 0
+          ? walletNotifications[0]
+          : null;
+        const cashPaused = isHelperWalletCashPaused(signedWalletMinor);
+        if (!activeWalletNotice && !cashPaused && signedWalletMinor >= 0) return null;
+        const title = activeWalletNotice?.title
+          || (cashPaused
+            ? `Cash job requests paused (${formattedWalletBalance})`
+            : `Negative wallet balance (${formattedWalletBalance})`);
+        const body = activeWalletNotice?.message
+          || (cashPaused
+            ? 'Your balance is at or below -R200.00. Card-payment jobs remain active — settle your full negative balance on Payments to resume cash jobs.'
+            : 'Your balance is negative. Settle the balance by Paystack card on Payments to avoid reaching the -R200.00 cash job pause.');
+        return (
+          <section
+            className={`rounded-2xl border p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
+              cashPaused
+                ? 'border-red-300 bg-red-50/75'
+                : 'border-amber-300 bg-amber-50/75'
+            }`}
+          >
+            <div className="flex items-start gap-3 min-w-0">
+              <AlertTriangle
+                className={`h-5 w-5 mt-0.5 shrink-0 ${cashPaused ? 'text-red-700' : 'text-amber-700'}`}
+                aria-hidden="true"
+              />
+              <div className="space-y-1 min-w-0">
+                <h2 className="font-display text-base sm:text-lg font-bold text-ink-900">
+                  {title}
+                </h2>
+                <p className="text-xs sm:text-sm text-ink-700 leading-relaxed">
+                  {body}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {activeWalletNotice?.id && (
+                <button
+                  type="button"
+                  onClick={() => dismissWalletNotification?.(activeWalletNotice.id)}
+                  aria-label="Dismiss wallet reminder"
+                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] rounded-xl border border-border bg-surface hover:bg-well text-ink-600"
+                >
+                  <X className="h-4 w-4" aria-hidden="true" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => onNavigate('/payments')}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-tealbrand-600 hover:bg-tealbrand-700 text-xs font-bold text-white min-h-[44px] whitespace-nowrap"
+              >
+                <CreditCard className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>Settle Balance</span>
+              </button>
+            </div>
+          </section>
+        );
+      })()}
 
       {/* Quick Actions */}
       <section className="space-y-3">

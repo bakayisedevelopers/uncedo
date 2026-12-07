@@ -2,12 +2,14 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import {
   getHelperCashPaymentConfirmationsApi,
   getHelperWalletSnapshot,
+  markHelperNotificationRead,
   normalizeWalletDocumentData,
   reportHelperAppVisibility,
   resolveHelperPayoutAmount,
   respondToServiceRequestOfferApi,
   subscribeToActiveServiceRequest,
   subscribeToHelperAgreementBundle,
+  subscribeToHelperNotifications,
   subscribeToHelperOfferings,
   subscribeToHelperPoliceClearanceReview,
   subscribeToHelperServiceRequests,
@@ -130,6 +132,7 @@ const ACCOUNTED_WALLET_ENTRY_TYPES = new Set([
   'split_direct_settlement',
   'split_debt_recovery',
   'split_settlement_reversal',
+  'helper_debt_card_settlement',
 ]);
 
 const PENDING_EXPLICIT_PAYMENT_STATUSES = new Set([
@@ -248,6 +251,7 @@ export function HelperSessionProvider({ user, onNavigate, children }) {
   const [weeklyPayouts, setWeeklyPayouts] = useState([]);
   const [paymentOperationsMap, setPaymentOperationsMap] = useState({});
   const [cashConfirmations, setCashConfirmations] = useState([]);
+  const [notifications, setNotifications] = useState([]);
   const [serverWalletSnapshot, setServerWalletSnapshot] = useState(EMPTY_WALLET_SNAPSHOT);
   const [walletLoading, setWalletLoading] = useState(false);
   const [walletError, setWalletError] = useState('');
@@ -469,6 +473,7 @@ export function HelperSessionProvider({ user, onNavigate, children }) {
     const unsubOptionRatings = subscribeToHelperOptionRatings(user.uid, setServiceOptionRatings, () => setServiceOptionRatings([]));
     const unsubServiceRatings = subscribeToHelperServiceRatings(user.uid, setServiceRatings, () => setServiceRatings([]));
     const unsubRewardAccount = subscribeToRewardAccount(user.uid, setRewardAccount, () => setRewardAccount(null));
+    const unsubNotifications = subscribeToHelperNotifications(user.uid, setNotifications, () => setNotifications([]));
 
     let active = true;
     Promise.all([
@@ -500,6 +505,7 @@ export function HelperSessionProvider({ user, onNavigate, children }) {
       unsubOptionRatings?.();
       unsubServiceRatings?.();
       unsubRewardAccount?.();
+      unsubNotifications?.();
     };
   }, [user?.uid]);
 
@@ -1464,6 +1470,22 @@ export function HelperSessionProvider({ user, onNavigate, children }) {
     [serviceRatings],
   );
 
+  const walletNotifications = useMemo(
+    () =>
+      (Array.isArray(notifications) ? notifications : []).filter(
+        (item) => item && item.read !== true && item.type === 'helper_negative_wallet_reminder',
+      ),
+    [notifications],
+  );
+
+  const dismissWalletNotification = useCallback(async (notificationId) => {
+    try {
+      await markHelperNotificationRead(notificationId);
+    } catch {
+      // Best-effort read acknowledgement
+    }
+  }, []);
+
   const value = useMemo(
     () => ({
       user,
@@ -1481,6 +1503,8 @@ export function HelperSessionProvider({ user, onNavigate, children }) {
       walletSnapshot,
       weeklyPayouts,
       cashConfirmations: effectiveCashConfirmations,
+      walletNotifications,
+      dismissWalletNotification,
       refreshCashConfirmations,
       walletLoading,
       walletError,
@@ -1538,6 +1562,8 @@ export function HelperSessionProvider({ user, onNavigate, children }) {
       walletSnapshot,
       weeklyPayouts,
       effectiveCashConfirmations,
+      walletNotifications,
+      dismissWalletNotification,
       refreshCashConfirmations,
       walletLoading,
       walletError,

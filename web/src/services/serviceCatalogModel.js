@@ -274,6 +274,7 @@ export function extractPicturedServiceOptions(catalogEntries = []) {
         priceValue,
         travelFee,
         priceLabel,
+        cardPaymentEnabled: entry.cardPaymentEnabled !== false,
         imageUrl,
         stats: normalizeItemStats(option.stats),
         whatsappUrl: buildWhatsAppOptionBookingUrl({

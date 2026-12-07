@@ -997,5 +997,66 @@ test('confirmVerificationDraft submits R0 verification booking and prepareVerifi
   assert.ok(saved.totalAmount > 0);
 });
 
+test('confirmDraft forces cash and clears card pre-selection when cardPaymentEnabled is false on the service', async () => {
+  const cashOnlyCatalog = {
+    'serviceCatalog/cash_only_wash': {
+      ...catalog['serviceCatalog/full_body_wash'],
+      label: 'Cash Only Wash',
+      cardPaymentEnabled: false,
+    },
+  };
+  const operationsDb = createFirestoreMock({
+    ...cashOnlyCatalog,
+    'users/customer-cash-only': { uid: 'customer-cash-only', role: 'customer', whatsappGuestPrincipalIds: [] },
+  });
+  const operations = createMarketplaceRequestOperations({
+    db: operationsDb,
+    admin: { firestore: { FieldValue: { serverTimestamp: () => 'server-time' } } },
+  });
+  const selection = { categoryId: 'car_wash', serviceIds: ['cash_only_wash'], selectedPackageId: '', structuredAnswers: answers };
+  await operations.createDraft({
+    requestId: 'req-cash-only-guard',
+    principalId: 'customer-cash-only',
+    ...selection,
+    channel: 'whatsapp',
+    identityId: 'id-cash-only-1',
+    now: 1000,
+  });
+  const quoted = await operations.quoteDraft({
+    requestId: 'req-cash-only-guard',
+    principalId: 'customer-cash-only',
+    now: 2000,
+  });
+  const existingDraft = operationsDb.documents.get('serviceRequests/req-cash-only-guard');
+  operationsDb.documents.set('serviceRequests/req-cash-only-guard', {
+    ...existingDraft,
+    preSelectedPaymentType: 'card',
+    preSelectedCardMode: 'saved_card',
+    preSelectedCardId: 'card_123',
+    preSelectedCardSummary: { brand: 'visa', last4: '4242', temporary: false },
+    selectedCardId: 'card_123',
+  });
+  const confirmed = await operations.confirmDraft({
+    requestId: 'req-cash-only-guard',
+    principalId: 'customer-cash-only',
+    approvedQuote: quoted.quote,
+    quoteExpiresAtMs: quoted.quoteExpiresAtMs,
+    source: 'whatsapp',
+    paymentFlowVersion: 'explicit_v1',
+    walletAccountingVersion: 1,
+    now: 3000,
+  });
+  assert.equal(confirmed.code, 'submitted');
+  const submitted = operationsDb.documents.get('serviceRequests/req-cash-only-guard');
+  assert.equal(submitted.preSelectedPaymentType, 'cash');
+  assert.equal(submitted.preSelectedCardMode, null);
+  assert.equal(submitted.preSelectedCardId, null);
+  assert.equal(submitted.preSelectedCardSummary, null);
+  assert.equal(submitted.selectedCardId, null);
+  assert.equal(submitted.requestPayload.preSelectedPaymentType, 'cash');
+  assert.equal(submitted.requestPayload.selectedCardId, null);
+});
+
+
 
 

@@ -716,6 +716,7 @@ const ACCOUNTED_WALLET_ENTRY_TYPES = new Set([
   'split_direct_settlement',
   'split_debt_recovery',
   'split_settlement_reversal',
+  'helper_debt_card_settlement',
 ]);
 
 const PENDING_EXPLICIT_PAYMENT_STATUSES = new Set([

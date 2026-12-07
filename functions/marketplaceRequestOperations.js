@@ -1,7 +1,10 @@
 'use strict';
 
 const { createHash } = require('node:crypto');
-const { normalizeServiceCatalogEntry } = require('./serviceMarketplacePricing');
+const {
+  isServiceCardPaymentEnabled,
+  normalizeServiceCatalogEntry,
+} = require('./serviceMarketplacePricing');
 const { parseScheduledSastDate } = require('./shared/categoryPricingEngineFactory.cjs');
 const {
   buildSavedQuestionAnswersSnapshot,
@@ -895,25 +898,46 @@ function createMarketplaceRequestOperations({ db, admin }) {
           bookingFeeAmount: confirmedQuote.bookingFee,
         },
       );
-      const preSelectedPaymentType = String(
-        request.preSelectedPaymentType || request.requestPayload?.preSelectedPaymentType || '',
-      ).trim().toLowerCase() || null;
-      const preSelectedCardMode = String(
-        request.preSelectedCardMode || request.requestPayload?.preSelectedCardMode || '',
-      ).trim().toLowerCase() || null;
-      const preSelectedCardId = String(
-        request.preSelectedCardId || request.requestPayload?.preSelectedCardId || '',
-      ).trim() || null;
-      const preSelectedCardSummary = (
-        request.preSelectedCardSummary && typeof request.preSelectedCardSummary === 'object'
-          ? request.preSelectedCardSummary
-          : (request.requestPayload?.preSelectedCardSummary && typeof request.requestPayload.preSelectedCardSummary === 'object'
-            ? request.requestPayload.preSelectedCardSummary
-            : null)
-      );
-      const resolvedSelectedCardId = preSelectedCardId && preSelectedCardId !== 'request_temp'
-        ? preSelectedCardId
-        : (String(request.selectedCardId || request.requestPayload?.selectedCardId || '').trim() || null);
+      const cardPaymentEnabled = isServiceCardPaymentEnabled({
+        catalogEntries: entries,
+        selectedPackageId,
+        serviceIds,
+      });
+      const preSelectedPaymentType = cardPaymentEnabled
+        ? (String(
+            request.preSelectedPaymentType || request.requestPayload?.preSelectedPaymentType || '',
+          ).trim().toLowerCase() || null)
+        : 'cash';
+      const preSelectedCardMode = cardPaymentEnabled
+        ? (String(
+            request.preSelectedCardMode || request.requestPayload?.preSelectedCardMode || '',
+          ).trim().toLowerCase() || null)
+        : null;
+      const preSelectedCardId = cardPaymentEnabled
+        ? (String(
+            request.preSelectedCardId || request.requestPayload?.preSelectedCardId || '',
+          ).trim() || null)
+        : null;
+      const preSelectedCardSummary = cardPaymentEnabled
+        ? (
+            request.preSelectedCardSummary && typeof request.preSelectedCardSummary === 'object'
+              ? request.preSelectedCardSummary
+              : (request.requestPayload?.preSelectedCardSummary && typeof request.requestPayload.preSelectedCardSummary === 'object'
+                ? request.requestPayload.preSelectedCardSummary
+                : null)
+          )
+        : null;
+      const resolvedSelectedCardId = cardPaymentEnabled
+        ? (preSelectedCardId && preSelectedCardId !== 'request_temp'
+            ? preSelectedCardId
+            : (String(request.selectedCardId || request.requestPayload?.selectedCardId || '').trim() || null))
+        : null;
+      const clearedCardFields = !cardPaymentEnabled ? {
+        preSelectedCardMode: null,
+        preSelectedCardId: null,
+        preSelectedCardSummary: null,
+        selectedCardId: null,
+      } : {};
       const nextPayload = {
         ...(request.requestPayload || {}), categoryId, serviceIds, selectedPackageId,
         selectedOptionId: optionId, selectedOptionTitle: optionTitle,
@@ -926,6 +950,7 @@ function createMarketplaceRequestOperations({ db, admin }) {
         selectedPortfolioReferences: request.selectedPortfolioReferences || request.requestPayload?.selectedPortfolioReferences || [],
         attachments: request.referenceAttachments || request.requestPayload?.attachments || [],
         pricingSnapshot: confirmedQuote, totalAmount: confirmedTotalAmount, timingPreference, scheduledForText, scheduledForAtMs, location, serviceAddress,
+        ...clearedCardFields,
         ...(preSelectedPaymentType ? { preSelectedPaymentType } : {}),
         ...(preSelectedCardMode ? { preSelectedCardMode } : {}),
         ...(preSelectedCardId ? { preSelectedCardId } : {}),
@@ -958,6 +983,7 @@ function createMarketplaceRequestOperations({ db, admin }) {
         helperAssignment: null, matchingStartedAtMs: timingPreference === 'later' ? null : now,
         ...(paymentFlowVersion === 'explicit_v1' ? { paymentFlowVersion: 'explicit_v1' } : {}),
         ...(Number(walletAccountingVersion) === 1 ? { helperWalletAccountingVersion: 1 } : {}),
+        ...clearedCardFields,
         ...(preSelectedPaymentType ? { preSelectedPaymentType } : {}),
         ...(preSelectedCardMode ? { preSelectedCardMode } : {}),
         ...(preSelectedCardId ? { preSelectedCardId } : {}),

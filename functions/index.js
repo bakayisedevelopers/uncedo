@@ -9,6 +9,7 @@ const { Resend } = require('resend');
 const { createHash, createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } = require('crypto');
 const h3 = require('h3-js');
 const {
+  isServiceCardPaymentEnabled,
   normalizeServiceCatalogEntry: normalizeMarketplaceServiceCatalogEntry,
   resolveSelectedServiceOption,
 } = require('./serviceMarketplacePricing');
@@ -143,6 +144,19 @@ const {
   walletLedgerReference,
   writeWalletLedger,
 } = require('./helperWalletService');
+const {
+  HELPER_CASH_BLOCK_THRESHOLD_MINOR,
+  buildDailyHelperDebtReminderIds,
+  buildHelperNegativeWalletReminderContent,
+  canHelperReceiveRequestWithWallet,
+  computeFullNegativeWalletSettlementMinor,
+  isHelperCashJobsPaused,
+  pickFairnessCandidateWithDebtTieBreak,
+  resolveHelperWalletSignedBalanceMinor,
+  resolveRequestPaymentModeForDispatch,
+  selectHelperNegativeWalletTemplate,
+  settleHelperWalletDebtPayment,
+} = require('./helperNegativeWalletControl');
 const { createCategoryPricingEngine } = require('./shared/categoryPricingEngineFactory.cjs');
 const {
   getQuestionnaireForSelection,
@@ -212,6 +226,14 @@ const {
   updateSavedPaymentMethod,
 } = require('./paymentMethodStore');
 const { createOrAppendWhatsAppSupportMessage } = require('./whatsapp/supportTicketService');
+const {
+  PENDING_WEBSITE_BOOKING_TTL_MS,
+  RESUME_AI_BUTTON_ID,
+  buildHandoffReminderInteractive,
+  isExplicitResumeAiRequest,
+  shouldAutoReleaseStaleHandoff,
+  shouldSendHandoffReminder,
+} = require('./whatsapp/humanHandoffGuard');
 const { extractQuestionnaireAnswers, getMissingRequiredQuestions, questionnaireNeedsExtractionPass } = require('./whatsapp/serviceBookingIntake');
 const {
   buildCustomerRequestAcceptedWhatsAppText,
@@ -771,6 +793,33 @@ const serviceRequestOfferOperations = createServiceRequestOfferOperations({
   db,
   admin,
   isHelperUserRecord,
+  validateOfferAcceptance: async ({ transaction, db: firestoreDb, request, helperId, helper }) => {
+    const [walletSnap, catalogEntries] = await Promise.all([
+      transaction.get(helperWalletReference(firestoreDb, helperId)),
+      getLiveServiceCatalogEntries().catch(() => []),
+    ]);
+    const cardPaymentAllowed = isServiceCardPaymentEnabled({
+      catalogEntries,
+      request,
+    });
+    const balanceMinor = resolveHelperWalletSignedBalanceMinor({
+      walletData: walletSnap.exists ? walletSnap.data() : null,
+      helperProfile: helper,
+    });
+    const check = canHelperReceiveRequestWithWallet({
+      balanceMinor,
+      request,
+      cardPaymentAllowed,
+    });
+    if (!check.allowed) {
+      return {
+        ok: false,
+        error: 'cash-jobs-paused-negative-wallet',
+        message: 'Cash jobs are paused while your helper wallet balance is -R200.00 or lower. Please settle your negative balance in Payments to accept cash jobs.',
+      };
+    }
+    return { ok: true };
+  },
   acceptedStatus: SERVICE_REQUEST_STATUS.ACCEPTED,
   matchingStatus: SERVICE_REQUEST_STATUS.MATCHING,
   busyConfirmationStatus: SERVICE_REQUEST_STATUS.BUSY_HELPER_CONFIRMATION,
@@ -2135,7 +2184,7 @@ function getDispatchDistanceBand(distanceKm) {
   )) || null;
 }
 
-function rankHelpersWithFairness(candidates = []) {
+function rankHelpersWithFairness(candidates = [], { prioritizeNegativeWalletDebt = false } = {}) {
   const remaining = [...candidates]
     .map((helper) => ({
       helper,
@@ -2161,7 +2210,11 @@ function rankHelpersWithFairness(candidates = []) {
     const leastAssigned = leastRecentlyOffered.filter(
       (entry) => entry.recentAssignmentsCount === smallestRecentAssignments,
     );
-    const picked = leastAssigned[randomIndex(leastAssigned.length)];
+    const picked = pickFairnessCandidateWithDebtTieBreak({
+      leastAssigned,
+      prioritizeNegativeWalletDebt,
+      randomIndex,
+    });
     ordered.push(picked.helper.uid);
 
     const removeIndex = remaining.findIndex((entry) => entry.helper.uid === picked.helper.uid);
@@ -2175,7 +2228,7 @@ function rankHelpersWithFairness(candidates = []) {
   return ordered;
 }
 
-function rankEligibleHelpersForRequest(eligibleHelpers = [], requestLocation = null) {
+function rankEligibleHelpersForRequest(eligibleHelpers = [], requestLocation = null, { prioritizeNegativeWalletDebt = false } = {}) {
   return rankEligibleHelpersWithTesterBypass({
     eligibleHelpers,
     requestLocation,
@@ -2184,7 +2237,7 @@ function rankEligibleHelpersForRequest(eligibleHelpers = [], requestLocation = n
     getLiveLocationSnapshot,
     computeDistanceKm,
     getDispatchDistanceBand,
-    rankHelpersWithFairness,
+    rankHelpersWithFairness: (list) => rankHelpersWithFairness(list, { prioritizeNegativeWalletDebt }),
   });
 }
 
@@ -2211,6 +2264,9 @@ async function getHelperDispatchPlanForServiceRequest(request = {}, { includeBus
   if (!catalogIndex.byCategoryId.has(categoryToken)) {
     return { freeQueue: [], busyQueue: [], busyActiveRequestIdsByHelper: {} };
   }
+
+  const cardPaymentAllowed = isServiceCardPaymentEnabled({ catalogEntries, request });
+  const requestPaymentMode = resolveRequestPaymentModeForDispatch(request, { cardPaymentAllowed });
 
   let requestLocation = getServiceRequestLocationSnapshot(request);
   if (!requestLocation) {
@@ -2249,22 +2305,41 @@ async function getHelperDispatchPlanForServiceRequest(request = {}, { includeBus
     .filter((helperId) => helperId && !busyHelperIds.has(helperId) && helperId !== customerId);
 
   const helperDocsWithOfferings = await Promise.all(candidateIds.map(async (helperId) => {
-    const [userSnap, helperOfferings] = await Promise.all([
+    const [userSnap, helperOfferings, walletSnap] = await Promise.all([
       db.collection('users').doc(helperId).get(),
       getHelperServiceOfferings(helperId),
+      helperWalletReference(db, helperId).get().catch(() => null),
     ]);
-    return { userSnap, helperOfferings };
+    return { userSnap, helperOfferings, walletSnap };
   }));
   const eligibleHelpers = helperDocsWithOfferings
     .filter(({ userSnap }) => userSnap.exists)
-    .map(({ userSnap, helperOfferings }) => ({ helper: { uid: userSnap.id, ...userSnap.data() }, helperOfferings }))
-    .filter(({ helper, helperOfferings }) => (
-      isVerificationJob
+    .map(({ userSnap, helperOfferings, walletSnap }) => {
+      const userData = userSnap.data() || {};
+      const walletBalanceMinor = resolveHelperWalletSignedBalanceMinor({
+        walletData: walletSnap?.exists ? walletSnap.data() : null,
+        helperProfile: userData,
+      });
+      return {
+        helper: { uid: userSnap.id, ...userData, walletBalanceMinor },
+        helperOfferings,
+      };
+    })
+    .filter(({ helper, helperOfferings }) => {
+      const baseEligible = isVerificationJob
         ? isUnverifiedDispatchEligible(helper, categoryId, requestServiceIds, catalogIndex, helperOfferings, requestOptionId)
-        : isHelperDispatchEligible(helper, categoryId, requestServiceIds, catalogIndex, helperOfferings, requestOptionId)
-    ))
+        : isHelperDispatchEligible(helper, categoryId, requestServiceIds, catalogIndex, helperOfferings, requestOptionId);
+      if (!baseEligible) return false;
+      return canHelperReceiveRequestWithWallet({
+        balanceMinor: helper.walletBalanceMinor,
+        request,
+        cardPaymentAllowed,
+      }).allowed;
+    })
     .map(({ helper }) => helper);
-  const freeQueue = rankEligibleHelpersForRequest(eligibleHelpers, requestLocation);
+  const freeQueue = rankEligibleHelpersForRequest(eligibleHelpers, requestLocation, {
+    prioritizeNegativeWalletDebt: requestPaymentMode.isCardPrioritized,
+  });
 
   let busyQueue = [];
   if (effectiveIncludeBusyFallback && busyHelperIds.size > 0) {
@@ -2276,23 +2351,42 @@ async function getHelperDispatchPlanForServiceRequest(request = {}, { includeBus
     );
     if (candidateBusyIds.length > 0) {
       const busyDocsWithOfferings = await Promise.all(candidateBusyIds.map(async (helperId) => {
-        const [userSnap, helperOfferings] = await Promise.all([
+        const [userSnap, helperOfferings, walletSnap] = await Promise.all([
           db.collection('users').doc(helperId).get(),
           getHelperServiceOfferings(helperId),
+          helperWalletReference(db, helperId).get().catch(() => null),
         ]);
-        return { userSnap, helperOfferings };
+        return { userSnap, helperOfferings, walletSnap };
       }));
       const eligibleBusyHelpers = busyDocsWithOfferings
         .filter(({ userSnap }) => userSnap.exists)
-        .map(({ userSnap, helperOfferings }) => ({ helper: { uid: userSnap.id, ...userSnap.data() }, helperOfferings }))
-        .filter(({ helper, helperOfferings }) => (
-          String(helper?.onlineStatus || '').trim().toLowerCase() === 'online'
-          && helper?.locationSharingEnabled !== false
-          && !String(helper?.queuedServiceRequestId || '').trim()
-          && isHelperDispatchEligible(helper, categoryId, requestServiceIds, catalogIndex, helperOfferings, requestOptionId)
-        ))
+        .map(({ userSnap, helperOfferings, walletSnap }) => {
+          const userData = userSnap.data() || {};
+          const walletBalanceMinor = resolveHelperWalletSignedBalanceMinor({
+            walletData: walletSnap?.exists ? walletSnap.data() : null,
+            helperProfile: userData,
+          });
+          return {
+            helper: { uid: userSnap.id, ...userData, walletBalanceMinor },
+            helperOfferings,
+          };
+        })
+        .filter(({ helper, helperOfferings }) => {
+          const baseEligible = String(helper?.onlineStatus || '').trim().toLowerCase() === 'online'
+            && helper?.locationSharingEnabled !== false
+            && !String(helper?.queuedServiceRequestId || '').trim()
+            && isHelperDispatchEligible(helper, categoryId, requestServiceIds, catalogIndex, helperOfferings, requestOptionId);
+          if (!baseEligible) return false;
+          return canHelperReceiveRequestWithWallet({
+            balanceMinor: helper.walletBalanceMinor,
+            request,
+            cardPaymentAllowed,
+          }).allowed;
+        })
         .map(({ helper }) => helper);
-      busyQueue = rankEligibleHelpersForRequest(eligibleBusyHelpers, requestLocation);
+      busyQueue = rankEligibleHelpersForRequest(eligibleBusyHelpers, requestLocation, {
+        prioritizeNegativeWalletDebt: requestPaymentMode.isCardPrioritized,
+      });
     }
   }
 
@@ -8351,6 +8445,8 @@ function buildWhatsAppAssistantToolRegistry({ identityId, conversationRef, event
         }
         const baseUrl = String(process.env.CUSTOMER_PAYMENT_URL || 'https://uncedo.bakayise.com/payment').trim().replace(/\/$/, '');
         const paymentUrl = `${baseUrl}?token=${encodeURIComponent(session.token)}`;
+        const serviceCardAllowed = selectedContext.isCanceled
+          || await isCardPaymentAllowedForBooking({ request: selectedContext.request });
         return {
           code: 'created',
           requestId: String(selectedContext.request.id),
@@ -8360,7 +8456,8 @@ function buildWhatsAppAssistantToolRegistry({ identityId, conversationRef, event
           currency: 'ZAR',
           paymentUrl,
           cashAllowed: !selectedContext.isCanceled,
-          savedCardCount: Array.isArray(selectedContext.cards) ? selectedContext.cards.length : 0,
+          cardAllowed: serviceCardAllowed,
+          savedCardCount: serviceCardAllowed && Array.isArray(selectedContext.cards) ? selectedContext.cards.length : 0,
         };
       },
       async rateServiceHelper(args = {}, execContext = {}) {
@@ -8582,7 +8679,7 @@ function buildWhatsAppAssistantToolRegistry({ identityId, conversationRef, event
           pendingCashConfirmationsCount,
           recentTransactions,
           recentPayouts,
-          workspaceUrl: `${getWhatsAppHelperWebBaseUrl()}/earnings`,
+          workspaceUrl: `${getWhatsAppHelperWebBaseUrl()}/payments`,
         };
       },
       async getHelperJobsAndOffers(_args = {}, execContext = {}) {
@@ -8782,12 +8879,14 @@ function buildWhatsAppAssistantToolRegistry({ identityId, conversationRef, event
           }).catch(() => null);
         }
         if (outcome.error) {
+          const cashPaused = outcome.error === 'cash-jobs-paused-negative-wallet';
           return {
             code: String(outcome.error),
             requestId: targetRequestId,
             publicRequestReference: String(targetData.publicRequestReference || ''),
             serviceSummary: String(targetData.serviceSummary || targetData.subject || 'Service request'),
-            workspaceUrl: `${getWhatsAppHelperWebBaseUrl()}/workspace`,
+            workspaceUrl: `${getWhatsAppHelperWebBaseUrl()}${cashPaused ? '/payments' : '/workspace'}`,
+            ...(outcome.message ? { error: outcome.message } : {}),
           };
         }
         if (action === 'accept' && outcome.busyFallbackAccepted) {
@@ -9017,8 +9116,12 @@ function buildWhatsAppAssistantToolRegistry({ identityId, conversationRef, event
                 reference: 'WhatsApp number',
               }
             : null;
+          const paymentsUrl = `${getWhatsAppHelperWebBaseUrl()}/payments`;
+          const cashPaused = isHelperCashJobsPaused(signedMinor);
           const settlementMessage = isNegative
-            ? `Your wallet balance is negative (-R${outstandingAmount.toFixed(2)} ZAR). Please send the outstanding amount of R${outstandingAmount.toFixed(2)} ZAR to:\n• Bank: Capitec\n• Account Number: 1569166828\n• Reference: WhatsApp number`
+            ? `${cashPaused
+              ? `Your wallet balance is -R${outstandingAmount.toFixed(2)} ZAR and cash jobs are paused until settled. `
+              : `Your wallet balance is negative (-R${outstandingAmount.toFixed(2)} ZAR). `}Settle instantly by Paystack card in Helpers Web: ${paymentsUrl}\n\nOr send the outstanding amount of R${outstandingAmount.toFixed(2)} ZAR via EFT to:\n• Bank: Capitec\n• Account Number: 1569166828\n• Reference: WhatsApp number`
             : '';
           return {
             code: 'found',
@@ -9029,12 +9132,13 @@ function buildWhatsAppAssistantToolRegistry({ identityId, conversationRef, event
             reservedBalance: 0,
             outstandingCommission,
             isNegative,
+            cashJobsPaused: cashPaused,
             outstandingAmount,
             settlementMessage,
-            paymentUrl: '',
+            paymentUrl: isNegative ? paymentsUrl : '',
             paymentLinks: [],
             bankDetails,
-            workspaceUrl: `${getWhatsAppHelperWebBaseUrl()}/earnings`,
+            workspaceUrl: paymentsUrl,
           };
         }
 
@@ -9964,7 +10068,7 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
     let identity = identitySnap.data() || {};
     let conversation = conversationSnap.data() || {};
     let inbound = inboundSnap.data() || {};
-    const originalUserText = String(inbound.text || inbound.media?.caption || '').slice(0, 1200);
+    let originalUserText = String(inbound.text || inbound.media?.caption || '').slice(0, 1200);
     if (conversation.humanHandoff !== true && String(conversation.lastInboundEventId || '') !== eventId) {
       await jobRef.set({ status: 'superseded', updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
       return;
@@ -10029,59 +10133,190 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
 
     if (conversation.humanHandoff === true) {
       const inboundMessageAtMs = Number(inbound.timestampMs || Date.now());
-      const clearanceStepActive = String(conversation.whatsappOnboarding?.stage || '')
-        .startsWith('awaiting_helper_police_clearance');
-      if (clearanceStepActive && inbound.media) {
-        await scrubWhatsAppPoliceClearanceInbound(eventId);
-        const safeInbound = { ...inbound, media: null, text: '' };
-        await createOrAppendWhatsAppSupportMessage({
+      const nowMs = Date.now();
+      const handoffButtonId = String(inbound.interactive?.buttonId || inbound.interactive?.listId || '').trim();
+      const activeTicketId = String(conversation.activeSupportTicketId || '').trim();
+      const activeTicketSnap = activeTicketId
+        ? await db.collection('supportTickets').doc(activeTicketId).get().catch(() => null)
+        : null;
+      const activeTicket = activeTicketSnap?.exists ? (activeTicketSnap.data() || {}) : null;
+
+      if (shouldAutoReleaseStaleHandoff({
+        activeSupportTicketId: activeTicketId,
+        ticketExists: Boolean(activeTicketSnap?.exists),
+        ticketStatus: activeTicket?.status || '',
+      })) {
+        const nextIntent = ['human_escalation', 'safety_incident'].includes(String(conversation.currentIntent || ''))
+          ? null
+          : (conversation.currentIntent || null);
+        await conversationRef.set({
+          humanHandoff: false,
+          currentMode: 'assistant',
+          currentIntent: nextIntent,
+          activeSupportTicketId: null,
+          lastHandoffReminderAtMs: admin.firestore.FieldValue.delete(),
+          pendingHandoffWebsiteBooking: admin.firestore.FieldValue.delete(),
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        }, { merge: true });
+        conversation = {
+          ...conversation,
+          humanHandoff: false,
+          currentMode: 'assistant',
+          currentIntent: nextIntent,
+          activeSupportTicketId: null,
+        };
+        if (String(conversation.lastInboundEventId || '') !== eventId) {
+          await jobRef.set({ status: 'superseded', updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
+          return;
+        }
+      } else if (isExplicitResumeAiRequest({
+        buttonId: handoffButtonId,
+        inboundType: inbound.type,
+        text: originalUserText,
+      })) {
+        const pendingBooking = conversation.pendingHandoffWebsiteBooking || null;
+        const canReplayPendingBooking = Boolean(
+          handoffButtonId === RESUME_AI_BUTTON_ID
+          && pendingBooking
+          && typeof pendingBooking.text === 'string'
+          && pendingBooking.text.trim()
+          && Number(pendingBooking.expiresAtMs || 0) > nowMs,
+        );
+        await conversationRef.set({
+          humanHandoff: false,
+          currentMode: 'assistant',
+          currentIntent: null,
+          activeSupportTicketId: null,
+          lastLoggedSupportTicketId: activeTicketId,
+          lastHandoffReminderAtMs: admin.firestore.FieldValue.delete(),
+          pendingHandoffWebsiteBooking: admin.firestore.FieldValue.delete(),
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        }, { merge: true });
+        conversation = {
+          ...conversation,
+          humanHandoff: false,
+          currentMode: 'assistant',
+          currentIntent: null,
+          activeSupportTicketId: null,
+          lastLoggedSupportTicketId: activeTicketId,
+        };
+        if (String(conversation.lastInboundEventId || '') !== eventId) {
+          await jobRef.set({ status: 'superseded', updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
+          return;
+        }
+        if (canReplayPendingBooking) {
+          inbound = {
+            ...inbound,
+            type: 'text',
+            text: pendingBooking.text.trim(),
+            interactive: null,
+          };
+          originalUserText = pendingBooking.text.trim().slice(0, 1200);
+        } else {
+          await reply('You’re back with the Uncedo assistant. How can I help you today?');
+          await jobRef.set({
+            status: 'completed',
+            intent: 'human_handoff_resumed_ai',
+            ticketId: activeTicketId || null,
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          }, { merge: true });
+          return;
+        }
+      } else {
+        const clearanceStepActive = String(conversation.whatsappOnboarding?.stage || '')
+          .startsWith('awaiting_helper_police_clearance');
+        if (clearanceStepActive && inbound.media) {
+          await scrubWhatsAppPoliceClearanceInbound(eventId);
+          const safeInbound = { ...inbound, media: null, text: '' };
+          await createOrAppendWhatsAppSupportMessage({
+            db, admin, identityId, conversationRef, eventId,
+            principalId: identity.linkedFirebaseUid || identity.guestPrincipalId || '',
+            linkedUid: identity.linkedFirebaseUid || '',
+            role: identity.role || 'unknown',
+            requestId: conversation.activeServiceRequestId || '',
+            inbound: safeInbound,
+            preserveActiveCategory: true,
+            allowNonLatestInbound: true,
+            now: inboundMessageAtMs,
+          }).catch((error) => logger.warn('whatsapp_support_message_append_failed', { eventId, errorCode: String(error?.code || 'ticket_write_failed').slice(0, 80) }));
+          if (String(conversation.lastInboundEventId || '') === eventId) {
+            await reply('A support person is currently handling this chat. I did not attach this file to the support conversation. Please wait for support to return the chat to onboarding, then resend your police-clearance document when asked.');
+          }
+          await jobRef.set({ status: 'completed', intent: 'helper_police_clearance', reason: 'human_handoff_active', updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
+          return;
+        }
+        if (inbound.media) {
+          try {
+            const mediaResult = await processWhatsAppInboundMedia({ identityId, eventId, identity, conversation, inbound });
+            if (mediaResult.code === 'stored') inbound = { ...inbound, media: { ...inbound.media, assetId: mediaResult.assetId, storagePath: mediaResult.storagePath || mediaResult.asset?.storagePath || '' } };
+          } catch (error) {
+            logger.warn('whatsapp_support_media_processing_failed', { eventId, errorCode: String(error?.code || 'media_processing_failed').slice(0, 80) });
+          }
+        }
+        const supportResult = await createOrAppendWhatsAppSupportMessage({
           db, admin, identityId, conversationRef, eventId,
           principalId: identity.linkedFirebaseUid || identity.guestPrincipalId || '',
           linkedUid: identity.linkedFirebaseUid || '',
-          role: identity.role || 'unknown',
+          role: identity.role || (identity.guestPrincipalId ? 'customer' : 'unknown'),
           requestId: conversation.activeServiceRequestId || '',
-          inbound: safeInbound,
+          inbound,
           preserveActiveCategory: true,
           allowNonLatestInbound: true,
           now: inboundMessageAtMs,
-        }).catch((error) => logger.warn('whatsapp_support_message_append_failed', { eventId, errorCode: String(error?.code || 'ticket_write_failed').slice(0, 80) }));
-        if (String(conversation.lastInboundEventId || '') === eventId) {
-          await reply('A support person is currently handling this chat. I did not attach this file to the support conversation. Please wait for support to return the chat to onboarding, then resend your police-clearance document when asked.');
+        }).catch((error) => {
+          logger.warn('whatsapp_support_message_append_failed', { eventId, errorCode: String(error?.code || 'ticket_write_failed').slice(0, 80) });
+          return null;
+        });
+        const previousTicketActivityAtMs = Number(
+          activeTicket?.lastMessageAtMs || normalizeTimestamp(activeTicket?.updatedAt) || 0,
+        );
+        const reminderDecision = shouldSendHandoffReminder({
+          text: originalUserText,
+          inboundType: inbound.type,
+          previousTicketActivityAtMs,
+          lastHandoffReminderAtMs: Number(conversation.lastHandoffReminderAtMs || 0),
+          nowMs,
+        });
+        if (reminderDecision.send && String(conversation.lastInboundEventId || '') === eventId) {
+          const reminder = buildHandoffReminderInteractive({
+            caseReference: String(activeTicket?.caseReference || '').trim(),
+            hasWebRef: reminderDecision.hasWebRef,
+          });
+          await conversationRef.set({
+            lastHandoffReminderAtMs: nowMs,
+            ...(reminderDecision.hasWebRef
+              ? {
+                  pendingHandoffWebsiteBooking: {
+                    text: originalUserText,
+                    eventId,
+                    expiresAtMs: nowMs + PENDING_WEBSITE_BOOKING_TTL_MS,
+                  },
+                }
+              : {}),
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          }, { merge: true });
+          await reply(reminder.text, reminder.interactive);
+          await jobRef.set({
+            status: 'completed',
+            intent: 'human_escalation',
+            reason: 'human_handoff_active',
+            silentHandoff: false,
+            handoffReminderReason: reminderDecision.reason,
+            ticketId: String(supportResult?.ticketId || activeTicketId || '') || null,
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          }, { merge: true });
+          return;
         }
-        await jobRef.set({ status: 'completed', intent: 'helper_police_clearance', reason: 'human_handoff_active', updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
+        await jobRef.set({
+          status: 'completed',
+          intent: 'human_escalation',
+          reason: 'human_handoff_active',
+          silentHandoff: true,
+          ticketId: String(supportResult?.ticketId || activeTicketId || '') || null,
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        }, { merge: true });
         return;
       }
-      if (inbound.media) {
-        try {
-          const mediaResult = await processWhatsAppInboundMedia({ identityId, eventId, identity, conversation, inbound });
-          if (mediaResult.code === 'stored') inbound = { ...inbound, media: { ...inbound.media, assetId: mediaResult.assetId, storagePath: mediaResult.storagePath || mediaResult.asset?.storagePath || '' } };
-        } catch (error) {
-          logger.warn('whatsapp_support_media_processing_failed', { eventId, errorCode: String(error?.code || 'media_processing_failed').slice(0, 80) });
-        }
-      }
-      const supportResult = await createOrAppendWhatsAppSupportMessage({
-        db, admin, identityId, conversationRef, eventId,
-        principalId: identity.linkedFirebaseUid || identity.guestPrincipalId || '',
-        linkedUid: identity.linkedFirebaseUid || '',
-        role: identity.role || (identity.guestPrincipalId ? 'customer' : 'unknown'),
-        requestId: conversation.activeServiceRequestId || '',
-        inbound,
-        preserveActiveCategory: true,
-        allowNonLatestInbound: true,
-        now: inboundMessageAtMs,
-      }).catch((error) => {
-        logger.warn('whatsapp_support_message_append_failed', { eventId, errorCode: String(error?.code || 'ticket_write_failed').slice(0, 80) });
-        return null;
-      });
-      await jobRef.set({
-        status: 'completed',
-        intent: 'human_escalation',
-        reason: 'human_handoff_active',
-        silentHandoff: true,
-        ticketId: String(supportResult?.ticketId || '') || null,
-        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-      }, { merge: true });
-      return;
     }
 
     if (whatsappOnboardingEnabled() && accountResolution.unverifiedCandidate && !identity.linkedFirebaseUid
@@ -11065,6 +11300,14 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
         await jobRef.set({ status: 'completed', intent: 'cash_switch_card_expired', updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
         return;
       }
+      const switchAccess = await getWhatsAppRequestForIdentity({ db, identity, requestId: pending.requestId }).catch(() => null);
+      const switchStatus = String(switchAccess?.request?.status || '').trim().toLowerCase();
+      const switchIsCanceled = switchStatus === 'canceled' || switchStatus === 'cancelled';
+      if (switchAccess?.code === 'found' && !switchIsCanceled && !(await isCardPaymentAllowedForBooking({ request: switchAccess.request }))) {
+        await reply('Card payment is disabled for this service. Please pay your helper in cash and tap “I have paid”.');
+        await jobRef.set({ status: 'completed', intent: 'cash_switch_card_disabled', updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
+        return;
+      }
       if (pending.attemptId) {
         await cancelCashPaymentSelection({
           db,
@@ -11110,6 +11353,18 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
       if (context.code !== 'available') {
         await reply(context.code === 'already-paid' ? 'This request is already paid.' : 'This request is no longer payable. Ask “payment status” or contact support.');
         await jobRef.set({ status: 'completed', intent: 'payment_selection', reason: context.code, updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
+        return;
+      }
+      const cardAllowed = context.isCanceled || await isCardPaymentAllowedForBooking({ request: context.request });
+      if (!cardAllowed && buttonId !== 'wa_payment_cash') {
+        await reply(`Card payment is disabled for this service. Please pay R${formatWholeRandDisplay(context.amount)} ZAR in cash.`, {
+          type: 'button',
+          body: { text: `Card payment is disabled for this service. Pay R${formatWholeRandDisplay(context.amount)} ZAR with Cash:` },
+          action: {
+            buttons: [{ type: 'reply', reply: { id: 'wa_payment_cash', title: 'Pay with Cash' } }],
+          },
+        });
+        await jobRef.set({ status: 'completed', intent: 'payment_selection', reason: 'card_payment_disabled', updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
         return;
       }
       const failedCardIds = new Set(
@@ -11168,13 +11423,17 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
         }, { merge: true });
         const fallbackButtons = context.isCanceled
           ? [{ type: 'reply', reply: { id: 'wa_payment_card', title: 'Add new card' } }]
-          : [
-              { type: 'reply', reply: { id: 'wa_payment_card', title: 'Add new card' } },
-              { type: 'reply', reply: { id: 'wa_payment_cash', title: 'Pay cash' } },
-            ];
-        await reply(`There are no other saved cards available for this request. How would you like to pay R${formatWholeRandDisplay(context.amount)} ZAR?`, {
+          : cardAllowed
+            ? [
+                { type: 'reply', reply: { id: 'wa_payment_card', title: 'Add new card' } },
+                { type: 'reply', reply: { id: 'wa_payment_cash', title: 'Pay cash' } },
+              ]
+            : [
+                { type: 'reply', reply: { id: 'wa_payment_cash', title: 'Pay cash' } },
+              ];
+        await reply(cardAllowed ? `There are no other saved cards available for this request. How would you like to pay R${formatWholeRandDisplay(context.amount)} ZAR?` : `Card payment is disabled for this service. Please pay R${formatWholeRandDisplay(context.amount)} ZAR in cash.`, {
           type: 'button',
-          body: { text: `No other saved cards available. Pay R${formatWholeRandDisplay(context.amount)} ZAR:` },
+          body: { text: cardAllowed ? `No other saved cards available. Pay R${formatWholeRandDisplay(context.amount)} ZAR:` : `Card payment is disabled. Pay R${formatWholeRandDisplay(context.amount)} ZAR in cash:` },
           action: {
             buttons: fallbackButtons,
           },
@@ -11250,6 +11509,23 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
         return;
       }
       const context = await getWhatsAppPaymentContext({ identityId, identity, requestId: pending.requestId });
+      const savedCardChoiceAllowed = context.isCanceled || await isCardPaymentAllowedForBooking({ request: context.request });
+      if (!savedCardChoiceAllowed) {
+        await conversationRef.set({
+          pendingSavedCardPayment: admin.firestore.FieldValue.delete(),
+          pendingPaymentSelection: { identityId, requestId: pending.requestId, amount: Number(context.amount || pending.amount || 0), expiresAtMs: Date.now() + 10 * 60 * 1000 },
+          currentMode: 'payment',
+          currentIntent: 'payment_method_selection',
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        }, { merge: true });
+        await reply(`Card payment is disabled for this service. Please pay R${formatWholeRandDisplay(context.amount || pending.amount || 0)} ZAR in cash:`, {
+          type: 'button',
+          body: { text: 'Card payment is disabled for this service. Pay with Cash:' },
+          action: { buttons: [{ type: 'reply', reply: { id: 'wa_payment_cash', title: 'Pay with Cash' } }] },
+        });
+        await jobRef.set({ status: 'completed', intent: 'card_payment_disabled', updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
+        return;
+      }
       const failedCardIdsForSelection = new Set(
         (Array.isArray(context.request?.failedCardIds) ? context.request.failedCardIds : [])
           .map((id) => String(id || '').trim())
@@ -11331,6 +11607,8 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
           ? await getWhatsAppPaymentContext({ identityId, identity, requestId: targetRequestId }).catch(() => null)
           : null;
         if (refreshedContext?.code === 'available' && Number(refreshedContext.amount || 0) > 0) {
+          const cardAllowed = refreshedContext.isCanceled
+            || await isCardPaymentAllowedForBooking({ request: refreshedContext.request });
           await conversationRef.set({
             pendingSavedCardPayment: admin.firestore.FieldValue.delete(),
             pendingCashPayment: admin.firestore.FieldValue.delete(),
@@ -11346,11 +11624,15 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
           }, { merge: true });
           const fallbackButtons = refreshedContext.isCanceled
             ? [{ type: 'reply', reply: { id: 'wa_payment_card', title: 'Pay with Card' } }]
-            : [
-                { type: 'reply', reply: { id: 'wa_payment_cash', title: 'Pay with Cash' } },
-                { type: 'reply', reply: { id: 'wa_payment_card', title: 'Pay with Card' } },
-              ];
-          await reply(`${introMessage}\n\nHow would you like to pay R${formatWholeRandDisplay(refreshedContext.amount)} ZAR?`, {
+            : cardAllowed
+              ? [
+                  { type: 'reply', reply: { id: 'wa_payment_cash', title: 'Pay with Cash' } },
+                  { type: 'reply', reply: { id: 'wa_payment_card', title: 'Pay with Card' } },
+                ]
+              : [
+                  { type: 'reply', reply: { id: 'wa_payment_cash', title: 'Pay with Cash' } },
+                ];
+          await reply(`${introMessage}\n\n${cardAllowed ? `How would you like to pay R${formatWholeRandDisplay(refreshedContext.amount)} ZAR?` : `Please pay R${formatWholeRandDisplay(refreshedContext.amount)} ZAR in cash.`}`, {
             type: 'button',
             body: { text: bodyText || `${introMessage}\n\nPay R${formatWholeRandDisplay(refreshedContext.amount)} ZAR:` },
             action: {
@@ -11433,15 +11715,8 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
           requestId: pending.requestId,
           allowAwaitingCustomerConfirmation: true,
         });
-        const selectedAttemptSnap = await db.collection(PAYMENT_OPERATIONS).doc(pending.requestId).collection('attempts').doc(pending.attemptId).get();
-        const selectedCardId = String(selectedAttemptSnap.data()?.selectedCardId || '');
-        const { methods: billingMethods } = context.request?.customerId
-          ? await getBillingMethodsForCustomer({ customerId: context.request.customerId, preferredUid: context.ownerUid }).catch(() => ({ methods: [] }))
-          : { methods: [] };
-        const card = billingMethods.find((method) => method.id === selectedCardId)
-          || (context.ownerUid ? await getServerPaymentMethod({ db, admin, uid: context.ownerUid, methodId: selectedCardId }) : null);
-        const allowedOwnerUid = String(identity.linkedFirebaseUid || (!identity.linkedFirebaseUid ? identity.guestPrincipalId : '') || '').trim();
-        if (!card || !context.ownerUid || !allowedOwnerUid || context.ownerUid !== allowedOwnerUid || !['available'].includes(context.code)) {
+        const confirmCardAllowed = context.isCanceled || await isCardPaymentAllowedForBooking({ request: context.request });
+        if (!confirmCardAllowed) {
           await cancelSavedCardPaymentConfirmation({
             db,
             admin,
@@ -11451,10 +11726,32 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
           }).catch(() => null);
           await offerAlternativePaymentPrompt({
             requestId: pending.requestId,
-            introMessage: 'I could not verify the linked saved card or current request. No charge was made.',
-            bodyText: 'I could not verify the linked saved card or current request. No charge was made. Try paying using another method:',
+            introMessage: 'Card payment is disabled for this service. No charge was made.',
+            bodyText: 'Card payment is disabled for this service. Please pay in cash:',
           });
         } else {
+          const selectedAttemptSnap = await db.collection(PAYMENT_OPERATIONS).doc(pending.requestId).collection('attempts').doc(pending.attemptId).get();
+          const selectedCardId = String(selectedAttemptSnap.data()?.selectedCardId || '');
+          const { methods: billingMethods } = context.request?.customerId
+            ? await getBillingMethodsForCustomer({ customerId: context.request.customerId, preferredUid: context.ownerUid }).catch(() => ({ methods: [] }))
+            : { methods: [] };
+          const card = billingMethods.find((method) => method.id === selectedCardId)
+            || (context.ownerUid ? await getServerPaymentMethod({ db, admin, uid: context.ownerUid, methodId: selectedCardId }) : null);
+          const allowedOwnerUid = String(identity.linkedFirebaseUid || (!identity.linkedFirebaseUid ? identity.guestPrincipalId : '') || '').trim();
+          if (!card || !context.ownerUid || !allowedOwnerUid || context.ownerUid !== allowedOwnerUid || !['available'].includes(context.code)) {
+            await cancelSavedCardPaymentConfirmation({
+              db,
+              admin,
+              requestId: pending.requestId,
+              customerId: String(context.request?.customerId || identity.linkedFirebaseUid || identity.guestPrincipalId || ''),
+              attemptId: pending.attemptId,
+            }).catch(() => null);
+            await offerAlternativePaymentPrompt({
+              requestId: pending.requestId,
+              introMessage: 'I could not verify the linked saved card or current request. No charge was made.',
+              bodyText: 'I could not verify the linked saved card or current request. No charge was made. Try paying using another method:',
+            });
+          } else {
           const ownerUserSnap = await db.collection('users').doc(context.ownerUid).get().catch(() => null);
           const ownerUserData = ownerUserSnap?.exists ? (ownerUserSnap.data() || {}) : {};
           const paymentEmail = isValidCustomerEmail(
@@ -11588,6 +11885,7 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
               });
             }
             }
+          }
           }
         }
       }
@@ -11771,11 +12069,13 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
         const replyText = outcome.error
           ? outcome.error === 'offer-expired'
             ? 'This helper offer has expired. Uncedo will continue matching the request.'
-            : outcome.error === 'helper-already-has-active-request'
-              ? 'You already have an active service request, so this offer was not accepted.'
-              : outcome.error === 'helper-already-has-queued-request'
-                ? 'You already have a queued next request waiting, so this offer was not accepted.'
-                : 'This helper offer is no longer available.'
+            : outcome.error === 'cash-jobs-paused-negative-wallet'
+              ? `Cash jobs are paused while your helper wallet balance is -R200.00 or lower. Settle your balance by card in Payments:\n${getWhatsAppHelperWebBaseUrl()}/payments`
+              : outcome.error === 'helper-already-has-active-request'
+                ? 'You already have an active service request, so this offer was not accepted.'
+                : outcome.error === 'helper-already-has-queued-request'
+                  ? 'You already have a queued next request waiting, so this offer was not accepted.'
+                  : 'This helper offer is no longer available.'
           : action === 'accept'
             ? `You accepted the service offer. The request is now assigned to you.\n\nOpen it in Uncedo Helpers to drive, update status, and message the customer:\n${getWhatsAppHelperWebBaseUrl()}/requests/${offerAction.requestId}`
             : 'You declined the service offer. Uncedo will look for the next eligible helper.';
@@ -12051,9 +12351,31 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
         }
       }
       if (candidates.length === 0 && conversation.currentMode === 'booking_payment_selection' && conversation.activeDraftId) {
-        const currentDraftSnap = await db.collection('serviceRequestDrafts').doc(String(conversation.activeDraftId)).get().catch(() => null);
+        const currentDraftRef = db.collection('serviceRequestDrafts').doc(String(conversation.activeDraftId));
+        const currentDraftSnap = await currentDraftRef.get().catch(() => null);
         const currentDraft = currentDraftSnap?.exists ? currentDraftSnap.data() || {} : null;
         if (currentDraft && currentDraft.status === 'quoted') {
+          const cardPaymentAllowed = await isCardPaymentAllowedForBooking({ draft: currentDraft });
+          if (!cardPaymentAllowed) {
+            const { confirmation } = await applyWhatsAppPreBookingCashAutoSelection({
+              draftRef: currentDraftRef,
+              draft: currentDraft,
+              conversationRef,
+              requestId: currentDraft.requestId,
+            });
+            await reply(confirmation.text, {
+              type: 'button',
+              body: { text: confirmation.buttonBody },
+              action: {
+                buttons: [
+                  { type: 'reply', reply: { id: 'wa_draft_confirm', title: 'Confirm' } },
+                  { type: 'reply', reply: { id: 'wa_draft_edit', title: 'Edit details' } },
+                ],
+              },
+            });
+            await jobRef.set({ status: 'completed', intent: 'prebooking_cash_auto_selected', updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
+            return;
+          }
           const preCardCtx = await resolveWhatsAppPreBookingCardContext({ identityId, identity, draft: currentDraft });
           const { draftService, draftOption } = await buildWhatsAppDraftConfirmationPromptData({ draft: currentDraft });
           const prompt = formatWhatsAppPreBookingPaymentPrompt({
@@ -12075,6 +12397,7 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
         return;
       }
       const context = candidates[0];
+      const cardAllowed = context.isCanceled || await isCardPaymentAllowedForBooking({ request: context.request });
       const failedCardIds = new Set(
         (Array.isArray(context.request?.failedCardIds) ? context.request.failedCardIds : [])
           .map((id) => String(id || '').trim())
@@ -12086,11 +12409,13 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
       await conversationRef.set({ pendingPaymentSelection, currentMode: 'payment', currentIntent: 'payment_method_selection', updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
       const methodButtons = [
         ...(context.isCanceled ? [] : [{ type: 'reply', reply: { id: 'wa_payment_cash', title: 'Pay with Cash' } }]),
-        { type: 'reply', reply: { id: 'wa_payment_card', title: 'Pay with Card' } },
-        ...(untriedCards.length ? [{ type: 'reply', reply: { id: 'wa_payment_saved', title: 'Saved card' } }] : []),
+        ...(cardAllowed ? [{ type: 'reply', reply: { id: 'wa_payment_card', title: 'Pay with Card' } }] : []),
+        ...(cardAllowed && untriedCards.length ? [{ type: 'reply', reply: { id: 'wa_payment_saved', title: 'Saved card' } }] : []),
       ];
-      await reply(`Choose how to pay for request ${context.request.publicRequestReference || context.request.id}. Amount due: R${formatWholeRandDisplay(context.amount)} ZAR.`, {
-        type: 'button', body: { text: context.isCanceled ? 'Cancellation fees must be paid by card.' : 'Choose Pay with Cash or Pay with Card.' }, action: { buttons: methodButtons },
+      await reply(`${cardAllowed ? 'Choose how to pay' : 'Card payment is disabled for this service. Pay in cash'} for request ${context.request.publicRequestReference || context.request.id}. Amount due: R${formatWholeRandDisplay(context.amount)} ZAR.`, {
+        type: 'button',
+        body: { text: context.isCanceled ? 'Cancellation fees must be paid by card.' : (cardAllowed ? 'Choose Pay with Cash or Pay with Card.' : 'Card payment is disabled for this service. Tap Pay with Cash.') },
+        action: { buttons: methodButtons },
       });
       await jobRef.set({ status: 'completed', intent: 'payment_method_selection', requestId: context.request.id, updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
       return;
@@ -12289,6 +12614,27 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
       if (!activeDraft || !activeDraftRef || !['quoted', 'collecting'].includes(String(activeDraft.status || '').toLowerCase())) {
         await reply('There is no active service quotation right now. Tell me which service you want to book.');
         await jobRef.set({ status: 'completed', intent: 'prebooking_payment_no_draft', updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
+        return;
+      }
+      const cardPaymentAllowed = await isCardPaymentAllowedForBooking({ draft: activeDraft });
+      if (!cardPaymentAllowed && effectivePreBookingActionId !== 'wa_book_pay_cash') {
+        const { confirmation } = await applyWhatsAppPreBookingCashAutoSelection({
+          draftRef: activeDraftRef,
+          draft: activeDraft,
+          conversationRef,
+          requestId: activeDraft.requestId,
+        });
+        await reply(`Card payment is disabled for this service, so your payment method is set to *Cash*.\n\n${confirmation.text}`, {
+          type: 'button',
+          body: { text: confirmation.buttonBody },
+          action: {
+            buttons: [
+              { type: 'reply', reply: { id: 'wa_draft_confirm', title: 'Confirm' } },
+              { type: 'reply', reply: { id: 'wa_draft_edit', title: 'Edit details' } },
+            ],
+          },
+        });
+        await jobRef.set({ status: 'completed', intent: 'prebooking_cash_auto_selected', updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
         return;
       }
       if (effectivePreBookingActionId === 'wa_book_pay_saved') {
@@ -12528,20 +12874,40 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
       if (!activeDraft || !activeDraftRef) {
         await reply('I could not find the current quotation. Please tell me which service you want to book.');
       } else if (activeDraft.paymentSelectionStatus !== 'selected' || !activeDraft.preSelectedPaymentType) {
-        const cardCtx = await resolveWhatsAppPreBookingCardContext({ identityId, identity, draft: activeDraft });
-        const { draftService, draftOption } = await buildWhatsAppDraftConfirmationPromptData({ draft: activeDraft });
-        const paymentPrompt = formatWhatsAppPreBookingPaymentPrompt({
-          service: draftService,
-          selectedOption: draftOption,
-          quote: activeDraft.quoteSnapshot || {},
-          cards: cardCtx.cards,
-        });
-        await conversationRef.set({
-          currentMode: 'booking_payment_selection',
-          currentIntent: 'service_booking',
-          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-        }, { merge: true });
-        await reply(paymentPrompt.text, paymentPrompt.interactive);
+        const cardPaymentAllowed = await isCardPaymentAllowedForBooking({ draft: activeDraft });
+        if (!cardPaymentAllowed) {
+          const { confirmation } = await applyWhatsAppPreBookingCashAutoSelection({
+            draftRef: activeDraftRef,
+            draft: activeDraft,
+            conversationRef,
+            requestId: activeDraft.requestId,
+          });
+          await reply(confirmation.text, {
+            type: 'button',
+            body: { text: confirmation.buttonBody },
+            action: {
+              buttons: [
+                { type: 'reply', reply: { id: 'wa_draft_confirm', title: 'Confirm' } },
+                { type: 'reply', reply: { id: 'wa_draft_edit', title: 'Edit details' } },
+              ],
+            },
+          });
+        } else {
+          const cardCtx = await resolveWhatsAppPreBookingCardContext({ identityId, identity, draft: activeDraft });
+          const { draftService, draftOption } = await buildWhatsAppDraftConfirmationPromptData({ draft: activeDraft });
+          const paymentPrompt = formatWhatsAppPreBookingPaymentPrompt({
+            service: draftService,
+            selectedOption: draftOption,
+            quote: activeDraft.quoteSnapshot || {},
+            cards: cardCtx.cards,
+          });
+          await conversationRef.set({
+            currentMode: 'booking_payment_selection',
+            currentIntent: 'service_booking',
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          }, { merge: true });
+          await reply(paymentPrompt.text, paymentPrompt.interactive);
+        }
       } else {
         const confirmation = await confirmWhatsAppServiceDraft({ identityId, identity, conversationRef, draftRef: activeDraftRef });
         if (confirmation.code === 'confirmed' || confirmation.code === 'already-confirmed') {
@@ -12696,6 +13062,29 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
         location: fallbackQuote.location || null,
         updatedAt: admin.firestore.FieldValue.serverTimestamp(),
       };
+      const fallbackCardPaymentAllowed = await isCardPaymentAllowedForBooking({ draft: fallbackDraftData });
+      if (!fallbackCardPaymentAllowed) {
+        await fallbackDraftRef.set(fallbackDraftData, { merge: true });
+        const { confirmation } = await applyWhatsAppPreBookingCashAutoSelection({
+          draftRef: fallbackDraftRef,
+          draft: fallbackDraftData,
+          conversationRef,
+          requestId: targetRequestId,
+          clearActiveServiceRequestId: true,
+        });
+        await reply(confirmation.text, {
+          type: 'button',
+          body: { text: confirmation.buttonBody },
+          action: {
+            buttons: [
+              { type: 'reply', reply: { id: 'wa_draft_confirm', title: 'Confirm' } },
+              { type: 'reply', reply: { id: 'wa_draft_edit', title: 'Edit details' } },
+            ],
+          },
+        });
+        await jobRef.set({ status: 'completed', intent: 'verification_fallback_paid_selected', requestId: targetRequestId, updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
+        return;
+      }
       await Promise.all([
         fallbackDraftRef.set(fallbackDraftData, { merge: true }),
         conversationRef.set({
@@ -12840,6 +13229,41 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
         questionnaireVersion: quotedPaid.quote?.questionnaireVersion || '',
         serviceCatalogVersion: quotedPaid.quote?.serviceCatalogVersion || '',
       };
+      const verifyPaidCardAllowed = isServiceCardPaymentEnabled({
+        service: draftService,
+        catalogEntries,
+        selectedPackageId: activeDraft.selectedPackageId || activeDraft.serviceId || '',
+        serviceIds: activeDraft.serviceIds || [],
+      });
+      if (!verifyPaidCardAllowed) {
+        await activeDraftRef.set({
+          status: 'quoted',
+          verificationChoice: 'paid',
+          quoteSnapshot: quotedPaid.quote,
+          quoteExpiresAtMs: quotedPaid.quoteExpiresAtMs,
+          questionnaireVersion: quotedPaid.quote?.questionnaireVersion || '',
+          serviceCatalogVersion: quotedPaid.quote?.serviceCatalogVersion || '',
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        }, { merge: true });
+        const { confirmation } = await applyWhatsAppPreBookingCashAutoSelection({
+          draftRef: activeDraftRef,
+          draft: nextDraftState,
+          conversationRef,
+          requestId: activeDraft.requestId,
+        });
+        await reply(confirmation.text, {
+          type: 'button',
+          body: { text: confirmation.buttonBody },
+          action: {
+            buttons: [
+              { type: 'reply', reply: { id: 'wa_draft_confirm', title: 'Confirm' } },
+              { type: 'reply', reply: { id: 'wa_draft_edit', title: 'Edit details' } },
+            ],
+          },
+        });
+        await jobRef.set({ status: 'completed', intent: 'booking_verification_paid_selected', updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
+        return;
+      }
       await Promise.all([
         activeDraftRef.set({
           status: 'quoted',
@@ -15526,8 +15950,27 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
         }
       }
     }
+    const cardPaymentAllowed = isBooking
+      ? isServiceCardPaymentEnabled({
+          service,
+          catalogEntries: catalog,
+          selectedPackageId,
+          serviceIds,
+        })
+      : true;
+    if (isBooking && !cardPaymentAllowed) {
+      bookingConfirmation = formatWhatsAppBookingConfirmation({
+        service,
+        selectedOption,
+        questions: applicableQuestions,
+        answers: validation.answers,
+        quote,
+        paymentSelection: { type: 'cash' },
+      });
+      replyText = bookingConfirmation.text;
+    }
     let preBookingPaymentPrompt = null;
-    if (isBooking) {
+    if (isBooking && cardPaymentAllowed) {
       const preBookingCardCtx = await resolveWhatsAppPreBookingCardContext({
         identityId,
         identity,
@@ -15568,13 +16011,19 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
         webFeedQuoteLock: webFeedLockCheck.matched
           ? candidateWebFeedLock
           : admin.firestore.FieldValue.delete(),
-        ...(isBooking ? {
+        ...(isBooking ? (cardPaymentAllowed ? {
           paymentSelectionStatus: 'pending',
           preSelectedPaymentType: null,
           preSelectedCardMode: null,
           preSelectedCardId: null,
           preSelectedCardSummary: null,
-        } : {}),
+        } : {
+          paymentSelectionStatus: 'selected',
+          preSelectedPaymentType: 'cash',
+          preSelectedCardMode: null,
+          preSelectedCardId: null,
+          preSelectedCardSummary: null,
+        }) : {}),
         ...(currentMediaAssetId ? { mediaAssetIds: admin.firestore.FieldValue.arrayUnion(currentMediaAssetId) } : {}),
         missingQuestionIds: [],
         locationPinRequired: false,
@@ -15598,15 +16047,46 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
         associatedAt: admin.firestore.FieldValue.serverTimestamp(),
       }, { merge: true });
       transaction.set(conversationRef, {
-        currentMode: isBooking ? 'booking_payment_selection' : 'public_information',
+        currentMode: isBooking ? (cardPaymentAllowed ? 'booking_payment_selection' : 'quote_pending') : 'public_information',
         currentIntent: intentResult.intent,
         activeDraftId: draftId,
         ...(isBooking ? { pendingServiceLocation: admin.firestore.FieldValue.delete() } : {}),
         updatedAt: admin.firestore.FieldValue.serverTimestamp(),
       }, { merge: true });
     });
+    if (isBooking && !cardPaymentAllowed && canonicalRequestId) {
+      await Promise.all([
+        db.collection('serviceRequests').doc(canonicalRequestId).set({
+          preSelectedPaymentType: 'cash',
+          preSelectedCardMode: null,
+          preSelectedCardId: null,
+          preSelectedCardSummary: null,
+          selectedCardId: null,
+          requestPayload: {
+            preSelectedPaymentType: 'cash',
+            preSelectedCardMode: null,
+            preSelectedCardId: null,
+            preSelectedCardSummary: null,
+            selectedCardId: null,
+          },
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        }, { merge: true }),
+        deleteTemporaryRequestPaymentAuthorization({ db, requestId: canonicalRequestId }).catch(() => null),
+      ]);
+    }
     if (isBooking && preBookingPaymentPrompt) {
       await reply(preBookingPaymentPrompt.text, preBookingPaymentPrompt.interactive);
+    } else if (isBooking && !cardPaymentAllowed && bookingConfirmation) {
+      await reply(replyText, {
+        type: 'button',
+        body: { text: bookingConfirmation.buttonBody },
+        action: {
+          buttons: [
+            { type: 'reply', reply: { id: 'wa_draft_confirm', title: 'Confirm' } },
+            { type: 'reply', reply: { id: 'wa_draft_edit', title: 'Edit details' } },
+          ],
+        },
+      });
     } else {
       await reply(replyText);
     }
@@ -17219,17 +17699,19 @@ exports.respondToServiceRequestOffer = onRequest({ cors: true, invoker: 'public'
         error: operation.error,
       });
       const status = operation.error === 'request-not-found' ? 404 : operation.error === 'helper-account-required' ? 403 : 409;
-      res.status(status).json({ success: false, message: operation.error === 'request-not-found'
+      res.status(status).json({ success: false, code: operation.error, message: operation.error === 'request-not-found'
         ? 'Service request not found.'
         : operation.error === 'helper-account-required'
           ? 'A helper account is required to respond to this offer.'
-          : operation.error === 'helper-already-has-active-request'
-            ? 'You already have an active service request.'
-            : operation.error === 'helper-already-has-queued-request'
-              ? 'You already have a queued next request waiting.'
-              : operation.error === 'offer-expired'
-                ? 'This helper offer has expired.'
-                : 'This helper offer is no longer current.' });
+          : operation.error === 'cash-jobs-paused-negative-wallet'
+            ? (operation.message || 'Cash jobs are paused while your helper wallet balance is -R200.00 or lower. Please settle your negative balance in Payments to accept cash jobs.')
+            : operation.error === 'helper-already-has-active-request'
+              ? 'You already have an active service request.'
+              : operation.error === 'helper-already-has-queued-request'
+                ? 'You already have a queued next request waiting.'
+                : operation.error === 'offer-expired'
+                  ? 'This helper offer has expired.'
+                  : 'This helper offer is no longer current.' });
       return;
     }
 
@@ -19284,9 +19766,16 @@ async function triggerPendingRequestsForAvailableHelper(helperId, helperData = n
 
   if (requestsSnap.empty) return;
 
-  const catalogEntries = await getLiveServiceCatalogEntries();
+  const [catalogEntries, helperOfferings, helperWalletSnap] = await Promise.all([
+    getLiveServiceCatalogEntries(),
+    getHelperServiceOfferings(safeHelperId),
+    helperWalletReference(db, safeHelperId).get().catch(() => null),
+  ]);
   const catalogIndex = buildActiveServiceCatalogIndex(catalogEntries);
-  const helperOfferings = await getHelperServiceOfferings(safeHelperId);
+  const helperWalletBalanceMinor = resolveHelperWalletSignedBalanceMinor({
+    walletData: helperWalletSnap?.exists ? helperWalletSnap.data() : null,
+    helperProfile: helper,
+  });
   const now = Date.now();
 
   const candidateRequests = requestsSnap.docs
@@ -19322,6 +19811,14 @@ async function triggerPendingRequestsForAvailableHelper(helperId, helperData = n
       ? isUnverifiedDispatchEligible(helper, categoryId, requestServiceIds, catalogIndex, helperOfferings, requestOptionId)
       : isHelperDispatchEligible(helper, categoryId, requestServiceIds, catalogIndex, helperOfferings, requestOptionId);
     if (!isEligibleForRequest) {
+      continue;
+    }
+    const cardPaymentAllowed = isServiceCardPaymentEnabled({ catalogEntries, request });
+    if (!canHelperReceiveRequestWithWallet({
+      balanceMinor: helperWalletBalanceMinor,
+      request,
+      cardPaymentAllowed,
+    }).allowed) {
       continue;
     }
 
@@ -21687,7 +22184,15 @@ exports.setWhatsAppSupportTicketState = onCall({ maxInstances: 2, ...HALF_CPU_OP
       } : { closedAtMs: null, retentionExpiresAtMs: null }),
     }, { merge: true });
     if (conversationRef && ['resolved', 'closed'].includes(status) && conversationSnap?.exists) {
-      transaction.set(conversationRef, { humanHandoff: false, currentMode: 'assistant', activeSupportTicketId: null, updatedAt: now }, { merge: true });
+      transaction.set(conversationRef, {
+        humanHandoff: false,
+        currentMode: 'assistant',
+        currentIntent: null,
+        activeSupportTicketId: null,
+        lastHandoffReminderAtMs: admin.firestore.FieldValue.delete(),
+        pendingHandoffWebsiteBooking: admin.firestore.FieldValue.delete(),
+        updatedAt: now,
+      }, { merge: true });
     }
     transaction.create(db.collection('auditEvents').doc(stableEventId(`support-ticket-state:${ticketId}:${status}:${adminUid}:${Date.now()}`)), {
       eventType: 'whatsapp_support_ticket_state_changed', ticketId, status, actorUid: adminUid, createdAt: now,
@@ -22575,6 +23080,11 @@ exports.notifyWhatsAppServiceRequestLifecycle = onDocumentWritten({
       && (beforeStatus !== status || paymentChanged)
       && totalDueAmount > 0;
 
+    const isCanceledLifecycle = status === 'canceled' || status === 'cancelled';
+    const serviceCardAllowed = (shouldCheckCompletedUnpaid && !isCanceledLifecycle)
+      ? await isCardPaymentAllowedForBooking({ request: after })
+      : true;
+
     let preCashAttemptId = '';
     let preCashInteractive = null;
     let effectiveMessageBody = messageBody;
@@ -22616,14 +23126,15 @@ exports.notifyWhatsAppServiceRequestLifecycle = onDocumentWritten({
         const refPrefix = refCode ? `[*${refCode}*] ` : '';
         const wholeTotalDisplay = formatWholeRandDisplay(totalDueAmount);
         effectiveMessageBody = `${refPrefix}🎉 Your *${serviceName}* service with *${helperName}* is complete!\n\nHave you paid *${helperName}* *R${wholeTotalDisplay} ZAR* in cash?`;
+        const preCashButtons = [
+          { type: 'reply', reply: { id: `wa_cash_paid_${preCashAttemptId}`, title: 'I have paid' } },
+          ...(serviceCardAllowed ? [{ type: 'reply', reply: { id: 'wa_cash_switch_card', title: 'Pay by card instead' } }] : []),
+        ];
         preCashInteractive = {
           type: 'button',
           body: { text: formatWhatsAppText(effectiveMessageBody).slice(0, 1024) },
           action: {
-            buttons: [
-              { type: 'reply', reply: { id: `wa_cash_paid_${preCashAttemptId}`, title: 'I have paid' } },
-              { type: 'reply', reply: { id: 'wa_cash_switch_card', title: 'Pay by card instead' } },
-            ],
+            buttons: preCashButtons,
           },
         };
       }
@@ -22681,16 +23192,17 @@ exports.notifyWhatsAppServiceRequestLifecycle = onDocumentWritten({
     }
 
     const shouldSendCompletedPaymentPrompt = shouldCheckCompletedUnpaid && !isPreCashCompletion;
+    const completedPaymentButtons = [
+      { type: 'reply', reply: { id: 'wa_payment_cash', title: 'Pay with Cash' } },
+      ...((serviceCardAllowed || isCanceledLifecycle) ? [{ type: 'reply', reply: { id: 'wa_payment_card', title: 'Pay with Card' } }] : []),
+    ];
     const completedPaymentInteractive = shouldSendCompletedPaymentPrompt ? {
       type: 'button',
       body: {
         text: formatWhatsAppText(effectiveMessageBody).slice(0, 1024),
       },
       action: {
-        buttons: [
-          { type: 'reply', reply: { id: 'wa_payment_cash', title: 'Pay with Cash' } },
-          { type: 'reply', reply: { id: 'wa_payment_card', title: 'Pay with Card' } },
-        ],
+        buttons: completedPaymentButtons,
       },
     } : null;
 
@@ -23720,12 +24232,13 @@ async function getOptionalPaymentCaller(req) {
   return admin.auth().verifyIdToken(token).catch(() => null);
 }
 
-function paymentSessionPublicPayload(resolved) {
+function paymentSessionPublicPayload(resolved, { cardPaymentAllowed = true } = {}) {
   const request = resolved.request || {};
   const operation = resolved.paymentOperation || {};
   const requestStatus = String(request.status || '').trim().toLowerCase();
   const isCanceled = requestStatus === 'canceled' || requestStatus === 'cancelled';
-  const methods = isCanceled ? ['paystack_checkout'] : ['cash', 'paystack_checkout'];
+  const effectiveCardAllowed = isCanceled || cardPaymentAllowed !== false;
+  const methods = isCanceled ? ['paystack_checkout'] : (effectiveCardAllowed ? ['cash', 'paystack_checkout'] : ['cash']);
   const paymentState = String(resolved.paymentStatus || '').toLowerCase();
   const helperId = String(request.helperAssignment?.helperId || '').trim();
   const customerRating = request.ratings?.customer || null;
@@ -23749,6 +24262,7 @@ function paymentSessionPublicPayload(resolved) {
     requestReference: String(request.publicRequestReference || request.requestReference || request.id || ''),
     requestStatus,
     isCancellationFee: isCanceled,
+    cardPaymentEnabled: effectiveCardAllowed,
     service: String(request.subject || request.serviceName || 'Uncedo service'),
     helperName: String(request.helperAssignment?.helperName || '').trim(),
     amount: Number(resolved.amount || 0),
@@ -23963,6 +24477,103 @@ async function buildWhatsAppDraftConfirmationPromptData({ draft = {}, paymentSel
     paymentSelection: resolvedSelection,
   });
   return { draftService, draftOption, confirmation };
+}
+
+async function isCardPaymentAllowedForBooking({
+  service = null,
+  catalogEntries = null,
+  selectedPackageId = '',
+  serviceIds = [],
+  draft = null,
+  request = null,
+} = {}) {
+  const entries = Array.isArray(catalogEntries)
+    ? catalogEntries
+    : await getLiveServiceCatalogEntries().catch(() => []);
+  const resolvedPackageId = String(
+    selectedPackageId
+    || draft?.selectedPackageId
+    || draft?.serviceId
+    || request?.selectedPackageId
+    || request?.requestPayload?.selectedPackageId
+    || request?.serviceId
+    || request?.requestPayload?.serviceId
+    || '',
+  ).trim();
+  const resolvedServiceIds = Array.isArray(serviceIds) && serviceIds.length
+    ? serviceIds
+    : (Array.isArray(draft?.serviceIds) && draft.serviceIds.length
+      ? draft.serviceIds
+      : (Array.isArray(request?.serviceIds) && request.serviceIds.length
+        ? request.serviceIds
+        : (Array.isArray(request?.requestPayload?.serviceIds) ? request.requestPayload.serviceIds : [])));
+  return isServiceCardPaymentEnabled({
+    service,
+    catalogEntries: entries,
+    selectedPackageId: resolvedPackageId,
+    serviceIds: resolvedServiceIds,
+    request,
+  });
+}
+
+async function applyWhatsAppPreBookingCashAutoSelection({
+  draftRef = null,
+  draft = {},
+  conversationRef = null,
+  requestId = '',
+  clearActiveServiceRequestId = false,
+} = {}) {
+  const safeRequestId = String(requestId || draft?.requestId || '').trim();
+  const updatedDraft = {
+    ...(draft || {}),
+    status: 'quoted',
+    paymentSelectionStatus: 'selected',
+    preSelectedPaymentType: 'cash',
+    preSelectedCardMode: null,
+    preSelectedCardId: null,
+    preSelectedCardSummary: null,
+  };
+  await Promise.all([
+    draftRef ? draftRef.set({
+      status: 'quoted',
+      paymentSelectionStatus: 'selected',
+      preSelectedPaymentType: 'cash',
+      preSelectedCardMode: null,
+      preSelectedCardId: null,
+      preSelectedCardSummary: null,
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    }, { merge: true }) : Promise.resolve(),
+    safeRequestId ? db.collection('serviceRequests').doc(safeRequestId).set({
+      preSelectedPaymentType: 'cash',
+      preSelectedCardMode: null,
+      preSelectedCardId: null,
+      preSelectedCardSummary: null,
+      selectedCardId: null,
+      requestPayload: {
+        preSelectedPaymentType: 'cash',
+        preSelectedCardMode: null,
+        preSelectedCardId: null,
+        preSelectedCardSummary: null,
+        selectedCardId: null,
+      },
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    }, { merge: true }) : Promise.resolve(),
+    conversationRef ? conversationRef.set({
+      currentMode: 'quote_pending',
+      currentIntent: 'service_booking',
+      ...(draftRef?.id ? { activeDraftId: draftRef.id } : {}),
+      ...(clearActiveServiceRequestId ? { activeServiceRequestId: null } : {}),
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    }, { merge: true }) : Promise.resolve(),
+  ]);
+  if (safeRequestId) {
+    await deleteTemporaryRequestPaymentAuthorization({ db, requestId: safeRequestId }).catch(() => null);
+  }
+  const { draftService, draftOption, confirmation } = await buildWhatsAppDraftConfirmationPromptData({
+    draft: updatedDraft,
+    paymentSelection: { type: 'cash' },
+  });
+  return { updatedDraft, draftService, draftOption, confirmation };
 }
 
 async function issueImmediateCardVerificationRefund({
@@ -24529,13 +25140,15 @@ exports.getServicePaymentSession = onRequest({ cors: true, invoker: 'public', ma
   const token = String(req.body?.token || '').trim();
   const result = await resolveServicePaymentSession({ db, token });
   if (result.code !== 'available') return res.status(result.code === 'expired' ? 410 : 404).json({ success: false, code: result.code, message: result.code === 'expired' ? 'This payment link has expired.' : 'This payment link is unavailable.' });
-  const payload = paymentSessionPublicPayload(result);
+  const serviceCardAllowed = await isCardPaymentAllowedForBooking({ request: result.request });
+  const payload = paymentSessionPublicPayload(result, { cardPaymentAllowed: serviceCardAllowed });
+  const cardAllowedForSession = payload.isCancellationFee || serviceCardAllowed;
   const caller = await getOptionalPaymentCaller(req);
   const verifiedOwner = Boolean(caller?.uid && await isCustomerRequestPrincipalOwnedByUid(caller.uid, result.session.customerId));
   const billingOwner = await resolveCustomerBillingOwner(result.session.customerId);
   const isUnlinkedGuestSession = !caller?.uid && billingOwner.targetUid.startsWith('guest_');
-  const canSaveCard = verifiedOwner || !caller?.uid;
-  const canUseSavedCards = verifiedOwner || isUnlinkedGuestSession;
+  const canSaveCard = cardAllowedForSession && (verifiedOwner || !caller?.uid);
+  const canUseSavedCards = cardAllowedForSession && (verifiedOwner || isUnlinkedGuestSession);
   payload.canSaveCard = canSaveCard;
   payload.canUseSavedCards = canUseSavedCards;
   payload.isGuestSession = billingOwner.targetUid.startsWith('guest_');
@@ -24610,6 +25223,15 @@ exports.startServicePaystackCheckout = onRequest({ cors: true, invoker: 'public'
   const token = String(req.body?.token || '').trim();
   const resolved = await resolveServicePaymentSession({ db, token });
   if (resolved.code !== 'available') return res.status(resolved.code === 'expired' ? 410 : 404).json({ success: false, code: resolved.code, message: 'This payment link is unavailable or expired.' });
+  const requestStatus = String(resolved.request?.status || '').trim().toLowerCase();
+  const isCanceledRequest = requestStatus === 'canceled' || requestStatus === 'cancelled';
+  if (!isCanceledRequest && !(await isCardPaymentAllowedForBooking({ request: resolved.request }))) {
+    return res.status(409).json({
+      success: false,
+      code: 'card-payment-disabled',
+      message: 'Card payment is disabled for this service. Please pay in cash.',
+    });
+  }
   const caller = await getOptionalPaymentCaller(req);
   const isOwnerAuthenticated = Boolean(caller?.uid && await isCustomerRequestPrincipalOwnedByUid(caller.uid, resolved.session.customerId));
   const billingOwner = await resolveCustomerBillingOwner(resolved.session.customerId);
@@ -24832,6 +25454,19 @@ exports.startPreBookingCardSetupCheckout = onRequest({ cors: true, invoker: 'pub
   const identityId = String(session.identityId || '').trim();
   const requestId = String(session.requestId || '').trim();
   const draftId = String(session.draftId || '').trim();
+  const [setupRequestSnap, setupDraftSnap] = await Promise.all([
+    requestId ? db.collection('serviceRequests').doc(requestId).get().catch(() => null) : Promise.resolve(null),
+    draftId ? db.collection('serviceRequestDrafts').doc(draftId).get().catch(() => null) : Promise.resolve(null),
+  ]);
+  const setupRequest = setupRequestSnap?.exists ? (setupRequestSnap.data() || {}) : null;
+  const setupDraft = setupDraftSnap?.exists ? (setupDraftSnap.data() || {}) : null;
+  if ((setupRequest || setupDraft) && !(await isCardPaymentAllowedForBooking({ request: setupRequest, draft: setupDraft }))) {
+    return res.status(409).json({
+      success: false,
+      code: 'card-payment-disabled',
+      message: 'Card payment is disabled for this service. Please pay in cash.',
+    });
+  }
   const userSnap = ownerUid ? await db.collection('users').doc(ownerUid).get().catch(() => null) : null;
   const email = isValidCustomerEmail(req.body?.email || session.email || userSnap?.data()?.email || caller?.email);
   if (!email) {
@@ -25048,21 +25683,105 @@ exports.getHelperCashPaymentConfirmations = onRequest({ cors: true, invoker: 'pu
   return res.status(200).json({ success: true, confirmations: pending });
 });
 
-async function authenticateHelperWalletCaller(req, res) {
+async function authenticateHelperWalletCallerWithUser(req, res) {
   const token = getBearerToken(req);
   const decoded = token ? await admin.auth().verifyIdToken(token).catch(() => null) : null;
   if (!decoded?.uid) {
     res.status(401).json({ success: false, message: 'Unauthorized request.' });
     return null;
   }
-  const profile = (await db.collection('users').doc(decoded.uid).get()).data() || {};
+  const userSnap = await db.collection('users').doc(decoded.uid).get();
+  const profile = userSnap.exists ? (userSnap.data() || {}) : {};
   const roles = [profile.role, profile.activeRole, ...(Array.isArray(profile.roles) ? profile.roles : [])]
     .map((value) => String(value || '').toLowerCase());
   if (!roles.some((role) => ['helper', 'provider'].includes(role))) {
     res.status(403).json({ success: false, message: 'Helper role required.' });
     return null;
   }
-  return decoded.uid;
+  return {
+    uid: decoded.uid,
+    email: isValidCustomerEmail(profile.email || decoded.email),
+    profile,
+  };
+}
+
+async function authenticateHelperWalletCaller(req, res) {
+  const caller = await authenticateHelperWalletCallerWithUser(req, res);
+  return caller?.uid || null;
+}
+
+async function getHelperReusableSavedCards(helperId) {
+  const methods = await getServerPaymentMethods({ db, admin, uid: helperId }).catch(() => []);
+  return (Array.isArray(methods) ? methods : [])
+    .filter((method) => method?.reusable === true && String(method.paystackAuthorizationCode || '').trim())
+    .map((method) => publicPaymentMethod(method))
+    .filter((method) => method.id);
+}
+
+async function verifyAndSettleHelperWalletPayment({ reference, mapped, paystackSecretKey }) {
+  const helperId = String(mapped?.helperId || '').trim();
+  const amountMinor = Number(mapped?.amountMinor || 0);
+  if (!helperId || !Number.isSafeInteger(amountMinor) || amountMinor <= 0) {
+    return { action: 'invalid' };
+  }
+  const verification = await verifyPaystackTransaction({
+    paystackSecretKey,
+    reference,
+    amountMinor,
+    currency: 'ZAR',
+  });
+  if (verification.outcome === 'pending' || verification.outcome === 'unknown') {
+    return { action: 'pending', verification };
+  }
+  if (verification.outcome !== 'success') {
+    return { action: 'failed', verification };
+  }
+  const txData = verification.transaction || {};
+  const txAuth = txData.authorization || {};
+  const cardSummary = mapped.cardSummary || (txAuth.last4 ? {
+    brand: String(txAuth.brand || 'Card').slice(0, 40),
+    last4: String(txAuth.last4 || '').slice(-4),
+  } : null);
+  const settled = await settleHelperWalletDebtPayment({
+    db,
+    admin,
+    helperId,
+    reference,
+    amountMinor,
+    method: mapped.method || 'card_checkout',
+    cardSummary,
+    gatewayTransactionId: txData.id ? String(txData.id) : '',
+    now: Date.now(),
+  });
+
+  let savedCard = null;
+  if (
+    mapped.saveCard === true
+    && ['settled', 'already-settled'].includes(settled.action)
+    && txAuth.authorization_code
+    && txAuth.reusable === true
+  ) {
+    const saved = await saveReusablePaystackAuthorization({
+      uid: helperId,
+      transaction: txData,
+      consentAtMs: Number(mapped.createdAtMs || Date.now()),
+      payerEmail: isValidCustomerEmail(txData.customer?.email || mapped.email),
+      allowCreateGuestProfile: false,
+    }).catch(() => null);
+    if (saved?.saved && saved.card) {
+      savedCard = publicPaymentMethod(saved.card);
+    }
+  }
+
+  if (settled.action === 'settled') {
+    await triggerPendingRequestsForAvailableHelper(helperId, null, { skipDispatchIndexSync: true }).catch(() => null);
+  }
+
+  return {
+    ...settled,
+    verification,
+    savedCard,
+  };
 }
 
 async function loadHelperLegacyResolutionState(helperId) {
@@ -25351,6 +26070,385 @@ exports.resolveLegacyCompletedJobsWallet = onRequest({ cors: true, invoker: 'pub
   }
 });
 
+exports.getHelperWalletSettlementState = onRequest({ cors: true, invoker: 'public', maxInstances: 2, ...MICRO_CPU_OPTIONS, timeoutSeconds: 15 }, async (req, res) => {
+  if (req.method !== 'GET') return res.status(405).json({ success: false, message: 'Method not allowed.' });
+  const caller = await authenticateHelperWalletCallerWithUser(req, res);
+  if (!caller) return;
+  const { uid: helperId, email, profile } = caller;
+  const [walletSnap, savedCards] = await Promise.all([
+    helperWalletReference(db, helperId).get(),
+    getHelperReusableSavedCards(helperId),
+  ]);
+  const walletData = walletSnap.exists ? walletSnap.data() : null;
+  const signedBalanceMinor = resolveHelperWalletSignedBalanceMinor({ walletData, helperProfile: profile });
+  return res.status(200).json({
+    success: true,
+    currency: 'ZAR',
+    balanceMinor: signedBalanceMinor,
+    settlementAmountMinor: signedBalanceMinor < 0 ? Math.abs(signedBalanceMinor) : 0,
+    cashJobsPaused: isHelperCashJobsPaused(signedBalanceMinor),
+    cashBlockThresholdMinor: HELPER_CASH_BLOCK_THRESHOLD_MINOR,
+    reconciliationBlocked: walletData?.reconciliationBlocked === true,
+    hasEmail: Boolean(email),
+    email: email || '',
+    savedCards,
+  });
+});
+
+exports.initializeHelperWalletCardSettlement = onRequest({ cors: true, invoker: 'public', maxInstances: 2, ...HALF_CPU_OPTIONS, timeoutSeconds: 30 }, async (req, res) => {
+  if (req.method !== 'POST') return res.status(405).json({ success: false, message: 'Method not allowed.' });
+  const caller = await authenticateHelperWalletCallerWithUser(req, res);
+  if (!caller) return;
+  const { uid: helperId, email: verifiedProfileEmail, profile } = caller;
+
+  let paystackSecretKey = '';
+  try {
+    paystackSecretKey = getPaymentsSecrets().PAYSTACK_SECRET_KEY;
+  } catch {
+    return res.status(503).json({ success: false, code: 'payments-unavailable', message: 'Card checkout is unavailable right now.' });
+  }
+
+  const walletSnap = await helperWalletReference(db, helperId).get();
+  const walletData = walletSnap.exists ? walletSnap.data() : null;
+  if (walletData?.reconciliationBlocked === true) {
+    return res.status(409).json({
+      success: false,
+      code: 'reconciliation-blocked',
+      message: 'Your wallet currently requires reconciliation before settling by card.',
+    });
+  }
+
+  const amountMinor = computeFullNegativeWalletSettlementMinor(walletData, profile);
+  if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0) {
+    return res.status(409).json({
+      success: false,
+      code: 'balance-not-negative',
+      message: 'Your helper wallet balance is not negative.',
+    });
+  }
+
+  const paymentEmail = verifiedProfileEmail || isValidCustomerEmail(req.body?.email);
+  if (!paymentEmail) {
+    return res.status(422).json({
+      success: false,
+      code: 'email-required',
+      message: 'Add a valid email address before paying by card.',
+    });
+  }
+
+  const saveCard = req.body?.saveCard === true;
+  const helperHash = createHash('sha256').update(helperId).digest('hex').slice(0, 14);
+  const reference = `hlp_wallet_${helperHash}_${Date.now().toString(36)}_${randomBytes(4).toString('hex')}`;
+  const nowMs = Date.now();
+  const baseUrl = getWhatsAppHelperWebBaseUrl();
+  const callbackUrl = `${baseUrl}/payments?walletSettlement=complete&reference=${encodeURIComponent(reference)}`;
+
+  await db.collection('paystackRequestPaymentReferences').doc(reference).set({
+    type: 'helper_wallet_settlement',
+    helperId,
+    amountMinor,
+    amount: toRandFromMinor(amountMinor),
+    currency: 'ZAR',
+    saveCard,
+    method: 'card_checkout',
+    email: paymentEmail,
+    status: 'processing',
+    createdAtMs: nowMs,
+    updatedAtMs: nowMs,
+  }, { merge: true });
+
+  try {
+    const payload = await callPaystackApi({
+      paystackSecretKey,
+      path: '/transaction/initialize',
+      method: 'POST',
+      body: {
+        email: paymentEmail,
+        amount: amountMinor,
+        currency: 'ZAR',
+        reference,
+        callback_url: callbackUrl,
+        channels: ['card'],
+        metadata: {
+          type: 'helper_wallet_settlement',
+          helper_id: helperId,
+          save_card: saveCard,
+        },
+      },
+    });
+    const authorizationUrl = String(payload?.data?.authorization_url || '');
+    const checkoutHost = (() => { try { return new URL(authorizationUrl).hostname; } catch { return ''; } })();
+    if (
+      !authorizationUrl.startsWith('https://')
+      || !['checkout.paystack.com', 'checkout.paystack.co'].includes(checkoutHost)
+      || String(payload?.data?.reference || '') !== reference
+    ) {
+      return res.status(502).json({
+        success: false,
+        code: 'checkout-response-invalid',
+        message: 'Paystack did not return a valid checkout URL.',
+      });
+    }
+    return res.status(200).json({
+      success: true,
+      authorizationUrl,
+      reference,
+      amountMinor,
+      amount: toRandFromMinor(amountMinor),
+      saveCard,
+    });
+  } catch (error) {
+    logger.warn('helper_wallet_paystack_init_failed', {
+      helperId,
+      error: String(error?.message || 'init_failed').slice(0, 120),
+    });
+    return res.status(502).json({
+      success: false,
+      code: 'checkout-init-failed',
+      message: 'Unable to open Paystack card checkout right now. Please try again.',
+    });
+  }
+});
+
+exports.chargeHelperWalletSavedCard = onRequest({ cors: true, invoker: 'public', maxInstances: 2, ...HALF_CPU_OPTIONS, timeoutSeconds: 30 }, async (req, res) => {
+  if (req.method !== 'POST') return res.status(405).json({ success: false, message: 'Method not allowed.' });
+  if (req.body?.confirmed !== true) {
+    return res.status(400).json({
+      success: false,
+      code: 'explicit-confirmation-required',
+      message: 'Confirm this saved-card settlement before charging your card.',
+    });
+  }
+  const caller = await authenticateHelperWalletCallerWithUser(req, res);
+  if (!caller) return;
+  const { uid: helperId, email: verifiedProfileEmail, profile } = caller;
+
+  const cardId = String(req.body?.cardId || '').trim();
+  if (!cardId) {
+    return res.status(400).json({ success: false, code: 'card-required', message: 'Select a saved card to continue.' });
+  }
+
+  let paystackSecretKey = '';
+  try {
+    paystackSecretKey = getPaymentsSecrets().PAYSTACK_SECRET_KEY;
+  } catch {
+    return res.status(503).json({ success: false, code: 'payments-unavailable', message: 'Card payments are unavailable right now.' });
+  }
+
+  const [walletSnap, card] = await Promise.all([
+    helperWalletReference(db, helperId).get(),
+    getServerPaymentMethod({ db, admin, uid: helperId, methodId: cardId }),
+  ]);
+  const walletData = walletSnap.exists ? walletSnap.data() : null;
+  if (walletData?.reconciliationBlocked === true) {
+    return res.status(409).json({
+      success: false,
+      code: 'reconciliation-blocked',
+      message: 'Your wallet currently requires reconciliation before settling by card.',
+    });
+  }
+
+  const amountMinor = computeFullNegativeWalletSettlementMinor(walletData, profile);
+  if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0) {
+    return res.status(409).json({
+      success: false,
+      code: 'balance-not-negative',
+      message: 'Your helper wallet balance is not negative.',
+    });
+  }
+
+  if (!card || card.reusable !== true || !String(card.paystackAuthorizationCode || '').trim()) {
+    return res.status(404).json({
+      success: false,
+      code: 'saved-card-unavailable',
+      message: 'That saved card is unavailable. Please add a new card.',
+    });
+  }
+
+  const paymentEmail = isValidCustomerEmail(card.payerEmail || verifiedProfileEmail || req.body?.email);
+  if (!paymentEmail) {
+    return res.status(422).json({
+      success: false,
+      code: 'email-required',
+      message: 'Add a valid email address before using a saved card.',
+    });
+  }
+
+  const helperHash = createHash('sha256').update(helperId).digest('hex').slice(0, 14);
+  const reference = `hlp_sc_${helperHash}_${Date.now().toString(36)}_${randomBytes(4).toString('hex')}`;
+  const nowMs = Date.now();
+  const cardSummary = {
+    cardId: String(card.id),
+    brand: String(card.brand || 'Card').slice(0, 40),
+    last4: String(card.last4 || '').slice(-4),
+  };
+
+  await db.collection('paystackRequestPaymentReferences').doc(reference).set({
+    type: 'helper_wallet_settlement',
+    helperId,
+    amountMinor,
+    amount: toRandFromMinor(amountMinor),
+    currency: 'ZAR',
+    saveCard: false,
+    method: 'saved_card',
+    cardSummary,
+    email: paymentEmail,
+    status: 'processing',
+    createdAtMs: nowMs,
+    updatedAtMs: nowMs,
+  }, { merge: true });
+
+  const chargeResult = await chargeAuthorizationWithPaystack({
+    paystackSecretKey,
+    email: paymentEmail,
+    amount: toRandFromMinor(amountMinor),
+    authorizationCode: card.paystackAuthorizationCode,
+    reference,
+    requestId: '',
+    operationId: `helper_wallet_${helperId}`,
+  });
+
+  if (!chargeResult.ok && !['pending', 'ongoing', 'success'].includes(chargeResult.gatewayStatus)) {
+    await db.collection('paystackRequestPaymentReferences').doc(reference).set({
+      status: 'failed',
+      failureReason: String(chargeResult.reason || 'gateway_declined').slice(0, 160),
+      updatedAtMs: Date.now(),
+    }, { merge: true });
+    return res.status(402).json({
+      success: false,
+      status: 'failed',
+      reference,
+      message: chargeResult.reason || 'Your saved card was declined. Try another card or add a new card.',
+    });
+  }
+
+  const settled = await verifyAndSettleHelperWalletPayment({
+    reference,
+    mapped: {
+      type: 'helper_wallet_settlement',
+      helperId,
+      amountMinor,
+      saveCard: false,
+      method: 'saved_card',
+      cardSummary,
+      email: paymentEmail,
+      createdAtMs: nowMs,
+    },
+    paystackSecretKey,
+  });
+
+  if (settled.action === 'pending') {
+    return res.status(202).json({
+      success: false,
+      status: 'pending',
+      reference,
+      message: 'Your card payment is processing with Paystack. Your wallet balance will update once confirmed.',
+    });
+  }
+  if (!['settled', 'already-settled'].includes(settled.action)) {
+    await db.collection('paystackRequestPaymentReferences').doc(reference).set({
+      status: 'failed',
+      failureReason: String(settled.verification?.reason || settled.action || 'settlement_failed').slice(0, 160),
+      updatedAtMs: Date.now(),
+    }, { merge: true });
+    return res.status(402).json({
+      success: false,
+      status: 'failed',
+      reference,
+      message: 'Unable to confirm saved card settlement. Please try adding a new card.',
+    });
+  }
+
+  return res.status(200).json({
+    success: true,
+    status: 'settled',
+    reference,
+    amountMinor,
+    wallet: settled.wallet,
+    cashJobsPaused: isHelperCashJobsPaused(settled.wallet?.balanceMinor ?? 0),
+  });
+});
+
+exports.verifyHelperWalletCardSettlement = onRequest({ cors: true, invoker: 'public', maxInstances: 2, ...HALF_CPU_OPTIONS, timeoutSeconds: 30 }, async (req, res) => {
+  if (!['POST', 'GET'].includes(req.method)) return res.status(405).json({ success: false, message: 'Method not allowed.' });
+  const caller = await authenticateHelperWalletCallerWithUser(req, res);
+  if (!caller) return;
+  const helperId = caller.uid;
+
+  const reference = String(req.body?.reference || req.query?.reference || '').trim();
+  if (!reference || reference.includes('/')) {
+    return res.status(400).json({ success: false, code: 'reference-required', message: 'A payment reference is required.' });
+  }
+
+  const refSnap = await db.collection('paystackRequestPaymentReferences').doc(reference).get();
+  if (!refSnap.exists) {
+    return res.status(404).json({ success: false, code: 'reference-not-found', message: 'Settlement payment reference not found.' });
+  }
+  const mapped = refSnap.data() || {};
+  if (String(mapped.type || '') !== 'helper_wallet_settlement' || String(mapped.helperId || '').trim() !== helperId) {
+    return res.status(403).json({ success: false, code: 'forbidden', message: 'This payment reference belongs to another account.' });
+  }
+
+  let paystackSecretKey = '';
+  try {
+    paystackSecretKey = getPaymentsSecrets().PAYSTACK_SECRET_KEY;
+  } catch {
+    return res.status(503).json({ success: false, code: 'payments-unavailable', message: 'Card verification is unavailable right now.' });
+  }
+
+  const result = await verifyAndSettleHelperWalletPayment({ reference, mapped, paystackSecretKey });
+  const savedCards = await getHelperReusableSavedCards(helperId);
+
+  if (result.action === 'pending') {
+    return res.status(200).json({
+      success: false,
+      status: 'pending',
+      reference,
+      savedCards,
+      message: 'Paystack is still confirming this payment. Refresh in a moment.',
+    });
+  }
+  if (!['settled', 'already-settled'].includes(result.action)) {
+    return res.status(402).json({
+      success: false,
+      status: 'failed',
+      reference,
+      savedCards,
+      message: 'The card payment did not succeed on Paystack. Your wallet balance has not changed.',
+    });
+  }
+
+  return res.status(200).json({
+    success: true,
+    status: 'settled',
+    reference,
+    amountMinor: Number(mapped.amountMinor || result.amountMinor || 0),
+    wallet: result.wallet,
+    cashJobsPaused: isHelperCashJobsPaused(result.wallet?.balanceMinor ?? 0),
+    savedCard: result.savedCard || null,
+    savedCards,
+  });
+});
+
+exports.manageHelperSavedCard = onRequest({ cors: true, invoker: 'public', maxInstances: 2, ...MICRO_CPU_OPTIONS, timeoutSeconds: 15 }, async (req, res) => {
+  if (req.method !== 'POST') return res.status(405).json({ success: false, message: 'Method not allowed.' });
+  const caller = await authenticateHelperWalletCallerWithUser(req, res);
+  if (!caller) return;
+
+  const action = String(req.body?.action || '').trim().toLowerCase();
+  const methodId = String(req.body?.methodId || '').trim();
+  if (!['set_default', 'remove'].includes(action) || !methodId) {
+    return res.status(400).json({ success: false, message: 'A valid card action and card ID are required.' });
+  }
+
+  const result = await updateSavedPaymentMethod({ db, admin, uid: caller.uid, methodId, action });
+  if (result.action === 'profile-not-found') return res.status(404).json({ success: false, message: 'Helper profile not found.' });
+  if (result.action === 'method-not-found') return res.status(404).json({ success: false, message: 'Saved card not found.' });
+  if (result.action !== 'updated') return res.status(400).json({ success: false, message: 'Unable to update saved card.' });
+  const savedCards = await getHelperReusableSavedCards(caller.uid);
+  return res.status(200).json({ success: true, savedCards });
+});
+
 exports.prepareSavedCardServicePayment = onRequest({ cors: true, invoker: 'public', maxInstances: 5, ...HALF_CPU_OPTIONS, timeoutSeconds: 30 }, async (req, res) => {
   if (req.method !== 'POST') return res.status(405).json({ success: false, message: 'Method not allowed.' });
   if (!requestPaymentsEnabled()) return paymentFeatureUnavailable(res);
@@ -25368,6 +26466,15 @@ exports.prepareSavedCardServicePayment = onRequest({ cors: true, invoker: 'publi
   }
   if (!requestSnap?.exists) return res.status(404).json({ success: false, message: 'Request not found.' });
   const request = requestSnap.data() || {};
+  const requestStatus = String(request.status || '').trim().toLowerCase();
+  const isCanceledRequest = requestStatus === 'canceled' || requestStatus === 'cancelled';
+  if (!isCanceledRequest && !(await isCardPaymentAllowedForBooking({ request }))) {
+    return res.status(409).json({
+      success: false,
+      code: 'card-payment-disabled',
+      message: 'Card payment is disabled for this service. Please pay in cash.',
+    });
+  }
   const verifiedOwner = Boolean(caller?.uid && await isCustomerRequestPrincipalOwnedByUid(caller.uid, request.customerId));
   const { billingOwner, methods } = await getBillingMethodsForCustomer({
     customerId: request.customerId,
@@ -25433,6 +26540,15 @@ exports.confirmSavedCardServicePayment = onRequest({ cors: true, invoker: 'publi
     ownerLookupUid ? db.collection('users').doc(ownerLookupUid).get().catch(() => null) : Promise.resolve(null),
     db.collection('serviceRequests').doc(requestId).get().catch(() => null),
   ]);
+  const reqDataForGuard = requestSnap?.exists ? (requestSnap.data() || {}) : null;
+  const reqStatusForGuard = String(reqDataForGuard?.status || '').trim().toLowerCase();
+  if (reqDataForGuard && !['canceled', 'cancelled'].includes(reqStatusForGuard) && !(await isCardPaymentAllowedForBooking({ request: reqDataForGuard }))) {
+    return res.status(409).json({
+      success: false,
+      code: 'card-payment-disabled',
+      message: 'Card payment is disabled for this service. Please pay in cash.',
+    });
+  }
   const paymentEmail = isValidCustomerEmail(
     card.payerEmail
     || userSnap?.data()?.email
@@ -25737,6 +26853,13 @@ exports.paystackServicePaymentWebhook = onRequest({ cors: false, invoker: 'publi
       const walletResult = await verifyAndSettleCustomerWalletPayment({ reference, mapped, paystackSecretKey: secret });
       if (walletResult?.action === 'pending') {
         const err = new Error('Customer wallet verification pending');
+        err.code = 'verification_pending';
+        throw err;
+      }
+    } else if (mapped.type === 'helper_wallet_settlement') {
+      const helperWalletResult = await verifyAndSettleHelperWalletPayment({ reference, mapped, paystackSecretKey: secret });
+      if (helperWalletResult?.action === 'pending') {
+        const err = new Error('Helper wallet verification pending');
         err.code = 'verification_pending';
         throw err;
       }
@@ -26630,7 +27753,12 @@ exports.finalizeServiceRequestBilling = onRequest({ cors: true, invoker: 'public
     const operationId = serviceFinancialOperationId(requestId);
     const operationRef = db.collection(FINANCIAL_OPERATIONS_COLLECTION).doc(operationId);
     const existingOperation = await operationRef.get();
-    const deferCompletionPayment = shouldDeferCompletionPayment(request, existingOperation.exists ? existingOperation.data() : null);
+    let deferCompletionPayment = shouldDeferCompletionPayment(request, existingOperation.exists ? existingOperation.data() : null);
+    const isVerificationJobPreCheck = request.isVerificationJob === true
+      || String(request.preSelectedPaymentType || request.requestPayload?.preSelectedPaymentType || '').trim().toLowerCase() === 'verification_free';
+    if (!deferCompletionPayment && !isVerificationJobPreCheck && !(await isCardPaymentAllowedForBooking({ request }))) {
+      deferCompletionPayment = true;
+    }
     if (['completed', 'canceled', 'cancelled'].includes(String(request.status || '').toLowerCase())
       && existingOperation.exists
       && existingOperation.data()?.operationType !== 'completion') {
@@ -30131,4 +31259,206 @@ exports.askServiceCatalogAi = onRequest({
     });
   }
 });
+
+async function runDailyHelperNegativeBalanceReminders({ nowMs = Date.now(), batchLimit = 500 } = {}) {
+  const walletSnap = await db.collection(HELPER_WALLETS)
+    .where('balanceMinor', '<', 0)
+    .limit(batchLimit)
+    .get();
+
+  let scanned = 0;
+  let webNotified = 0;
+  let whatsappNotified = 0;
+  let skipped = 0;
+  const helperWebBaseUrl = getWhatsAppHelperWebBaseUrl();
+  const canSendWhatsApp = whatsappMessagingEnabled() && whatsappNotificationsEnabled();
+
+  let waMeta = null;
+  if (canSendWhatsApp) {
+    try {
+      waMeta = getWhatsAppMetaClient();
+    } catch {
+      waMeta = null;
+    }
+  }
+
+  for (const docSnap of walletSnap.docs) {
+    scanned += 1;
+    const helperId = String(docSnap.id || '').trim();
+    const walletData = docSnap.data() || {};
+    if (!helperId || walletData.reconciliationBlocked === true) {
+      skipped += 1;
+      continue;
+    }
+
+    const signedBalanceMinor = resolveSignedBalanceMinor(walletData);
+    if (!Number.isSafeInteger(signedBalanceMinor) || signedBalanceMinor >= 0) {
+      skipped += 1;
+      continue;
+    }
+
+    const userSnap = await db.collection('users').doc(helperId).get().catch(() => null);
+    if (!userSnap?.exists) {
+      skipped += 1;
+      continue;
+    }
+    const helper = userSnap.data() || {};
+    const isBlockedOrDeleted = !isHelperUserRecord(helper)
+      || String(helper.accountStatus || '').trim().toLowerCase() === 'pending_deletion'
+      || isTruthyFlag(helper.suspended ?? helper.isSuspended ?? helper.blocked ?? helper.isBlocked)
+      || String(helper.adminStatus || '').trim().toLowerCase() === 'suspended';
+    if (isBlockedOrDeleted) {
+      skipped += 1;
+      continue;
+    }
+
+    const firstName = String(helper.firstName || '').trim()
+      || String(helper.fullName || helper.displayName || '').trim().split(/\s+/)[0]
+      || 'Partner';
+    const { dateKey, notificationId, whatsappEventId } = buildDailyHelperDebtReminderIds({ helperId, nowMs });
+    const content = buildHelperNegativeWalletReminderContent({
+      firstName,
+      balanceMinor: signedBalanceMinor,
+      helperWebBaseUrl,
+      dateKey,
+    });
+
+    const webResult = await createUserNotificationOnce({
+      notificationId,
+      userId: helperId,
+      title: content.title,
+      message: content.webMessage,
+      type: 'helper_negative_wallet_reminder',
+      targetPath: '/payments',
+      metadata: {
+        balanceMinor: signedBalanceMinor,
+        owedMinor: content.owedMinor,
+        cashJobsPaused: content.cashPaused,
+        dateKey,
+        paymentsUrl: content.paymentsUrl,
+      },
+    }).catch((err) => {
+      logger.warn('helper_negative_wallet_web_notification_failed', {
+        helperId,
+        error: String(err?.message || 'unknown').slice(0, 120),
+      });
+      return null;
+    });
+    if (webResult && !webResult.duplicate) {
+      webNotified += 1;
+    }
+
+    if (canSendWhatsApp) {
+      try {
+        const linkSnap = await db.collection('whatsappUserLinks').doc(helperId).get().catch(() => null);
+        const identityId = String(linkSnap?.data()?.identityId || '').trim();
+        if (identityId) {
+          const [identitySnap, convSnap] = await Promise.all([
+            db.collection('whatsappIdentities').doc(identityId).get().catch(() => null),
+            db.collection('whatsappConversations').doc(identityId).get().catch(() => null),
+          ]);
+          const identity = identitySnap?.exists ? (identitySnap.data() || {}) : null;
+          const conv = convSnap?.exists ? (convSnap.data() || {}) : {};
+          const lastInboundAtMs = Number(conv.lastInboundMessageAtMs || 0);
+          if (
+            identity?.waId
+            && String(identity.linkedFirebaseUid || '').trim() === helperId
+            && (!waMeta?.secrets?.phoneNumberId || String(identity.phoneNumberId || '') === waMeta.secrets.phoneNumberId)
+            && isWhatsAppRecipientAllowed(identity.waId, process.env)
+          ) {
+            if (isWithinCustomerServiceWindow(lastInboundAtMs)) {
+              const replyOutcome = await persistWhatsAppAssistantReply({
+                sourceEventId: whatsappEventId,
+                identityId,
+                identity,
+                conversationRef: convSnap?.ref || db.collection('whatsappConversations').doc(identityId),
+                text: content.whatsappText,
+                requireCurrentInbound: false,
+                purpose: 'helper_negative_wallet_reminder',
+              }).catch(() => null);
+              if (replyOutcome?.sent) {
+                whatsappNotified += 1;
+              }
+            } else if (waMeta) {
+              const templateSelection = selectHelperNegativeWalletTemplate({
+                approvedTemplateNames: waMeta.secrets.approvedTemplateNames,
+                env: process.env,
+                content,
+                dateKey,
+              });
+              const chosenTemplate = templateSelection?.selected;
+              if (
+                chosenTemplate?.templateName
+                && Array.isArray(chosenTemplate.components)
+                && waMeta.secrets.approvedTemplateNames.includes(chosenTemplate.templateName)
+                && String(identity.phoneNumberId || '') === waMeta.secrets.phoneNumberId
+              ) {
+                const outboundId = stableEventId(whatsappEventId);
+                const outboundRef = db.collection('whatsappMessages').doc(outboundId);
+                const existingOutbound = await outboundRef.get().catch(() => null);
+                if (!existingOutbound?.exists) {
+                  await outboundRef.create({
+                    eventId: outboundId,
+                    identityId,
+                    phoneNumberId: waMeta.secrets.phoneNumberId,
+                    to: identity.waId,
+                    direction: 'outbound',
+                    type: 'template',
+                    templateName: chosenTemplate.templateName,
+                    purpose: 'helper_negative_wallet_reminder',
+                    status: 'sending',
+                    createdAtMs: nowMs,
+                    retentionExpiresAtMs: nowMs + whatsappRetentionDays('WHATSAPP_MESSAGE_RETENTION_DAYS', 180) * 24 * 60 * 60 * 1000,
+                    createdAt: admin.firestore.FieldValue.serverTimestamp(),
+                  });
+                  try {
+                    const delivery = await waMeta.client.sendTemplate({
+                      to: identity.waId,
+                      name: chosenTemplate.templateName,
+                      languageCode: chosenTemplate.languageCode,
+                      components: chosenTemplate.components,
+                    });
+                    await outboundRef.set({
+                      status: 'sent',
+                      metaMessageId: delivery.messageId || null,
+                      sentAt: admin.firestore.FieldValue.serverTimestamp(),
+                      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+                    }, { merge: true });
+                    whatsappNotified += 1;
+                  } catch (sendErr) {
+                    await outboundRef.set({
+                      status: classifyMetaDeliveryError(sendErr),
+                      errorCode: String(sendErr?.code || 'send_failed').slice(0, 80),
+                      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+                    }, { merge: true });
+                  }
+                }
+              }
+            }
+          }
+        }
+      } catch (waErr) {
+        logger.warn('helper_negative_wallet_whatsapp_reminder_failed', {
+          helperId,
+          error: String(waErr?.message || 'unknown').slice(0, 120),
+        });
+      }
+    }
+  }
+
+  return { scanned, webNotified, whatsappNotified, skipped };
+}
+
+exports.sendDailyHelperNegativeBalanceReminders = onSchedule({
+  schedule: 'every day 09:00',
+  timeZone: 'Africa/Johannesburg',
+  maxInstances: 1,
+  ...HALF_CPU_OPTIONS,
+  memory: '256MiB',
+  timeoutSeconds: 300,
+}, async () => {
+  const summary = await runDailyHelperNegativeBalanceReminders({ nowMs: Date.now(), batchLimit: 500 });
+  logger.info('daily_helper_negative_balance_reminders_completed', summary);
+});
+
 

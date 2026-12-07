@@ -210,3 +210,46 @@ test('declining an offer moves the request back to matching and advances selecti
   assert.deepEqual(updated.declinedHelperIds, ['helper-1']);
   assert.deepEqual(updated.offerCycleExcludedHelperIds, ['helper-1']);
 });
+
+test('validateOfferAcceptance rejects accepting cash jobs when helper cash jobs are paused', async () => {
+  const store = createFakeStore({
+    'serviceRequests/request-cash-1': {
+      status: 'helper_found',
+      preSelectedPaymentType: 'cash',
+      currentOfferHelperId: 'helper-1',
+      offerToken: 'offer-token',
+      offerRevision: 1,
+      offerExpiresAt: Date.now() + 30_000,
+      helperQueue: ['helper-1'],
+    },
+    'users/helper-1': { role: 'helper', fullName: 'Helper One', activeServiceRequestId: '' },
+    'helperWallets/helper-1': { helperId: 'helper-1', balanceMinor: -20000 },
+  });
+  const operations = createServiceRequestOfferOperations({
+    ...store,
+    isHelperUserRecord: (user) => user.role === 'helper',
+    validateOfferAcceptance: async ({ transaction, db, helperId }) => {
+      const walletSnap = await transaction.get(db.collection('helperWallets').doc(helperId));
+      const balanceMinor = Number(walletSnap.data()?.balanceMinor || 0);
+      if (balanceMinor <= -20000) {
+        return {
+          ok: false,
+          error: 'cash-jobs-paused-negative-wallet',
+          message: 'Cash jobs are paused while your helper wallet balance is -R200.00 or lower.',
+        };
+      }
+      return { ok: true };
+    },
+  });
+
+  const blocked = await operations.respond({
+    requestId: 'request-cash-1',
+    helperId: 'helper-1',
+    offerToken: 'offer-token',
+    offerRevision: 1,
+    action: 'accept',
+  });
+  assert.equal(blocked.error, 'cash-jobs-paused-negative-wallet');
+  assert.equal(store.data.get('serviceRequests/request-cash-1').helperAssignment, undefined);
+});
+
