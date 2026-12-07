@@ -5,6 +5,7 @@ import { StepBasics } from '../components/steps/StepBasics';
 import { StepPayoutDetails } from '../components/steps/StepPayoutDetails';
 import { StepPoliceClearance } from '../components/steps/StepPoliceClearance';
 import { StepProfilePhoto } from '../components/steps/StepProfilePhoto';
+import { HelperWalletSettlementPanel } from '../components/HelperWalletSettlementPanel';
 import { useHelperSession } from '../context/HelperSessionContext';
 import {
   reactivateHelperAccount,
@@ -46,6 +47,8 @@ export function ProfileSectionPage({ section = 'details', isTopLevel = false, on
     evaluation,
     walletSnapshot,
     cashConfirmations = [],
+    walletNotifications = [],
+    dismissWalletNotification,
     refreshCashConfirmations,
     walletLoading,
     walletError,
@@ -307,10 +310,19 @@ export function ProfileSectionPage({ section = 'details', isTopLevel = false, on
                     </div>
                     <div className="text-xs font-semibold text-ink-500 mt-0.5">
                       {signedBalanceMinor < 0
-                        ? 'Wallet balance (negative — platform share owed from cash jobs, offset by upcoming card earnings)'
+                        ? 'Wallet balance (negative — settle anytime by Paystack card or offset via card job earnings)'
                         : 'Wallet balance'}
                     </div>
                   </div>
+
+                  <HelperWalletSettlementPanel
+                    signedBalanceMinor={signedBalanceMinor}
+                    reconciliationBlocked={wallet?.reconciliationBlocked === true}
+                    profileEmail={String(profile?.email || user?.email || '').trim()}
+                    walletNotifications={walletNotifications}
+                    onDismissNotification={dismissWalletNotification}
+                    onRefreshWallet={() => refreshWallet()}
+                  />
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div className="rounded-2xl border border-border bg-surface p-3.5">

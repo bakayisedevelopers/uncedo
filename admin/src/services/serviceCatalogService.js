@@ -158,6 +158,9 @@ export function normalizeServiceCatalogEntry(entry = {}, fallback = null) {
       ? 'unified'
       : (fallbackItem?.optionApplicationMode === 'unified' && !entry.optionApplicationMode ? 'unified' : 'per_option'),
     inheritBundleImages: entry.inheritBundleImages !== false,
+    cardPaymentEnabled: entry.cardPaymentEnabled !== undefined
+      ? entry.cardPaymentEnabled !== false
+      : fallbackItem?.cardPaymentEnabled !== false,
     createdAt: entry.createdAt || null,
     updatedAt: entry.updatedAt || null,
     createdBy: String(entry.createdBy || '').trim(),

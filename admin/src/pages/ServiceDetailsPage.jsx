@@ -2780,6 +2780,7 @@ export default function ServiceDetailsPage() {
   const [draftRequiresPortfolioSelection, setDraftRequiresPortfolioSelection] = useState(false);
   const [draftOptionApplicationMode, setDraftOptionApplicationMode] = useState('per_option');
   const [draftInheritBundleImages, setDraftInheritBundleImages] = useState(true);
+  const [draftCardPaymentEnabled, setDraftCardPaymentEnabled] = useState(true);
   const [draftQuestions, setDraftQuestions] = useState([]);
   const [draftOptions, setDraftOptions] = useState([]);
   const [expandedOptionIndex, setExpandedOptionIndex] = useState(-1);
@@ -2873,6 +2874,7 @@ export default function ServiceDetailsPage() {
         requiresPortfolioSelection: false,
         optionApplicationMode: 'per_option',
         inheritBundleImages: true,
+        cardPaymentEnabled: true,
       };
     }
     return catalogEntries.find((item) => item.id === serviceId) || null;
@@ -2965,6 +2967,7 @@ export default function ServiceDetailsPage() {
     setDraftRequiresPortfolioSelection(Boolean(selectedService.requiresPortfolioSelection));
     setDraftOptionApplicationMode(selectedService.optionApplicationMode === 'unified' ? 'unified' : 'per_option');
     setDraftInheritBundleImages(selectedService.inheritBundleImages !== false);
+    setDraftCardPaymentEnabled(selectedService.cardPaymentEnabled !== false);
     const mergedLoadedQuestions = mergeQuestionDrafts(
       mapQuestionDrafts(selectedService.questionnaire?.required || [], true),
       selectedService.questionnaire?.optional || [],
@@ -3097,6 +3100,7 @@ export default function ServiceDetailsPage() {
     draftRequiresPortfolioSelection,
     draftOptionApplicationMode,
     draftInheritBundleImages,
+    draftCardPaymentEnabled,
     draftOptions: JSON.parse(JSON.stringify(draftOptions)),
     draftQuestions: JSON.parse(JSON.stringify(draftQuestions)),
     aiResultSummary,
@@ -3121,6 +3125,7 @@ export default function ServiceDetailsPage() {
     setDraftRequiresPortfolioSelection(Boolean(snapshot.draftRequiresPortfolioSelection));
     setDraftOptionApplicationMode(snapshot.draftOptionApplicationMode === 'unified' ? 'unified' : 'per_option');
     setDraftInheritBundleImages(snapshot.draftInheritBundleImages !== false);
+    setDraftCardPaymentEnabled(snapshot.draftCardPaymentEnabled !== false);
     setDraftOptions(Array.isArray(snapshot.draftOptions) ? snapshot.draftOptions : []);
     setDraftQuestions(Array.isArray(snapshot.draftQuestions) ? snapshot.draftQuestions : []);
     setExpandedOptionIndex(-1);
@@ -3146,10 +3151,12 @@ export default function ServiceDetailsPage() {
     if (Number(draftMaximumTotal || 0) !== Number(aiBaselineSnapshot.draftMaximumTotal || 0)) changed.add('maximumTotal');
     if (Boolean(draftRequiresPortfolioSelection) !== Boolean(aiBaselineSnapshot.draftRequiresPortfolioSelection)) changed.add('requiresPortfolioSelection');
     if (String(draftOptionApplicationMode || 'per_option') !== String(aiBaselineSnapshot.draftOptionApplicationMode || 'per_option')) changed.add('optionApplicationMode');
+    if (Boolean(draftCardPaymentEnabled) !== Boolean(aiBaselineSnapshot.draftCardPaymentEnabled)) changed.add('cardPaymentEnabled');
     return changed;
   }, [
     aiBaselineSnapshot,
     draftActive,
+    draftCardPaymentEnabled,
     draftCategoryId,
     draftDescription,
     draftIncludedServiceIds,
@@ -3206,6 +3213,7 @@ export default function ServiceDetailsPage() {
         optionApplicationMode: draftOptionApplicationMode,
         includedServiceIds: draftType === 'bundle' ? draftIncludedServiceIds : [],
         inheritBundleImages: draftInheritBundleImages,
+        cardPaymentEnabled: draftCardPaymentEnabled,
         pricing: {
           travelFee: Number(draftTravelFee ?? 35),
           minimumTotal: Number(draftMinimumTotal ?? 80),
@@ -3322,6 +3330,9 @@ export default function ServiceDetailsPage() {
       setDraftMaximumTotal(coerceSliderValue(aiDraft.pricing?.maximumTotal ?? 500, 50, 3000, 5));
       setDraftRequiresPortfolioSelection(Boolean(aiDraft.requiresPortfolioSelection));
       setDraftOptionApplicationMode(aiDraft.optionApplicationMode === 'unified' ? 'unified' : 'per_option');
+      if (typeof aiDraft.cardPaymentEnabled === 'boolean') {
+        setDraftCardPaymentEnabled(aiDraft.cardPaymentEnabled);
+      }
 
       const aiQuestions = Array.isArray(aiDraft.questions)
         ? aiDraft.questions
@@ -3473,6 +3484,7 @@ export default function ServiceDetailsPage() {
     requiresPortfolioSelection: draftRequiresPortfolioSelection,
     optionApplicationMode: draftOptionApplicationMode === 'unified' ? 'unified' : 'per_option',
     inheritBundleImages: draftInheritBundleImages,
+    cardPaymentEnabled: draftCardPaymentEnabled !== false,
     pricing: {
       ...(selectedService?.pricing || {}),
       basePrice: resolvedOptions.length ? 0 : Number(selectedService?.pricing?.basePrice || 0),
@@ -4298,7 +4310,7 @@ export default function ServiceDetailsPage() {
                 </div>
               </div>
 
-              <div className="mt-5 grid grid-cols-1 gap-4 md:grid-cols-2">
+              <div className="mt-5 grid grid-cols-1 gap-4 md:grid-cols-3">
                 <div className={`rounded-[24px] border p-4 ${
                   aiFieldChanges.has('requiresPortfolioSelection') ? AI_CARD_HIGHLIGHT_CLASS : 'border-white/10 bg-white/5'
                 }`}>
@@ -4315,6 +4327,26 @@ export default function ServiceDetailsPage() {
                       </div>
                       <p className="mt-1 text-sm leading-6 text-ink-200">
                         Turn this on for services like braids, makeup, lashes, or nails where customers should browse helper photos before booking.
+                      </p>
+                    </div>
+                  </label>
+                </div>
+                <div className={`rounded-[24px] border p-4 ${
+                  aiFieldChanges.has('cardPaymentEnabled') ? AI_CARD_HIGHLIGHT_CLASS : 'border-white/10 bg-white/5'
+                }`}>
+                  <label className="flex items-start gap-3">
+                    <input
+                      type="checkbox"
+                      checked={draftCardPaymentEnabled}
+                      onChange={(event) => setDraftCardPaymentEnabled(event.target.checked)}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="font-bold text-white">Allow card payment</p>
+                        {aiFieldChanges.has('cardPaymentEnabled') ? <AiChangeBadge status="updated" /> : null}
+                      </div>
+                      <p className="mt-1 text-sm leading-6 text-ink-200">
+                        When enabled, customers can choose card or cash. Turn this off to disable card payment for this service so bookings default to cash and skip straight to price confirmation.
                       </p>
                     </div>
                   </label>

@@ -16,6 +16,7 @@ function createServiceRequestOfferOperations({
   db,
   admin,
   isHelperUserRecord,
+  validateOfferAcceptance = null,
   acceptedStatus = 'accepted',
   matchingStatus = 'matching',
   busyConfirmationStatus = 'busy_helper_confirmation',
@@ -64,6 +65,22 @@ function createServiceRequestOfferOperations({
       };
 
       if (normalizedAction === 'accept') {
+        if (typeof validateOfferAcceptance === 'function') {
+          const acceptanceCheck = await validateOfferAcceptance({
+            transaction,
+            db,
+            requestId: normalizedRequestId,
+            request,
+            helperId: normalizedHelperId,
+            helper,
+          });
+          if (acceptanceCheck && acceptanceCheck.ok === false) {
+            return {
+              error: String(acceptanceCheck.error || 'offer-acceptance-blocked'),
+              ...(acceptanceCheck.message ? { message: acceptanceCheck.message } : {}),
+            };
+          }
+        }
         const activeRequestId = String(helper.activeServiceRequestId || '').trim();
         let stillActiveForHelper = false;
         if (activeRequestId && activeRequestId !== normalizedRequestId) {

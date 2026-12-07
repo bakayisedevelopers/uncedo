@@ -1692,3 +1692,114 @@ export async function submitHelperServiceAdjustmentApi({
   );
 }
 
+export const HELPER_CASH_BLOCK_THRESHOLD_MINOR = -20000;
+
+export function isHelperWalletCashPaused(balanceMinor = 0) {
+  const numeric = Number(balanceMinor);
+  return Number.isFinite(numeric) && numeric <= HELPER_CASH_BLOCK_THRESHOLD_MINOR;
+}
+
+export function subscribeToHelperNotifications(helperId, onData, onError, maxItems = 25) {
+  if (!helperId) {
+    onData?.([]);
+    return () => {};
+  }
+  const { db, firestoreModule } = getFirebaseClients();
+  const q = firestoreModule.query(
+    firestoreModule.collection(db, 'notifications'),
+    firestoreModule.where('userId', '==', helperId),
+    firestoreModule.limit(maxItems),
+  );
+  return firestoreModule.onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs
+        .map((d) => ({ id: d.id, ...(d.data() || {}) }))
+        .sort((a, b) => toTimestampMillis(b.createdAtMs || b.createdAt) - toTimestampMillis(a.createdAtMs || a.createdAt));
+      onData?.(items);
+    },
+    (err) => onError?.(err),
+  );
+}
+
+export async function markHelperNotificationRead(notificationId) {
+  const safeId = String(notificationId || '').trim();
+  if (!safeId) return;
+  const { db, firestoreModule } = getFirebaseClients();
+  await firestoreModule.updateDoc(firestoreModule.doc(db, 'notifications', safeId), {
+    read: true,
+    readAtMs: Date.now(),
+    readAt: firestoreModule.serverTimestamp(),
+  });
+}
+
+async function callAuthenticatedSettlementEndpoint(functionName, { method = 'POST', body = null, defaultErrorMessage = 'Request failed.' } = {}) {
+  const { auth } = getFirebaseClients();
+  const token = await auth.currentUser?.getIdToken();
+  if (!token) throw new Error('You must be signed in as a helper.');
+  return fetchJsonWithRetry(
+    getFunctionEndpoint(functionName),
+    {
+      method,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        ...(body !== null ? { 'Content-Type': 'application/json' } : {}),
+      },
+      ...(body !== null ? { body: JSON.stringify(body) } : {}),
+    },
+    { defaultErrorMessage },
+  );
+}
+
+export async function getHelperWalletSettlementStateApi() {
+  return callAuthenticatedSettlementEndpoint('getHelperWalletSettlementState', {
+    method: 'GET',
+    defaultErrorMessage: 'Unable to load card settlement options right now.',
+  });
+}
+
+export async function initializeHelperWalletCardSettlementApi({ saveCard = false, email = '' } = {}) {
+  const cleanEmail = String(email || '').trim();
+  return callAuthenticatedSettlementEndpoint('initializeHelperWalletCardSettlement', {
+    method: 'POST',
+    body: {
+      saveCard: saveCard === true,
+      ...(cleanEmail ? { email: cleanEmail } : {}),
+    },
+    defaultErrorMessage: 'Unable to start Paystack card checkout right now.',
+  });
+}
+
+export async function chargeHelperWalletSavedCardApi({ cardId }) {
+  const safeCardId = String(cardId || '').trim();
+  if (!safeCardId) throw new Error('Select a saved card to continue.');
+  return callAuthenticatedSettlementEndpoint('chargeHelperWalletSavedCard', {
+    method: 'POST',
+    body: { cardId: safeCardId, confirmed: true },
+    defaultErrorMessage: 'Unable to complete payment with your saved card.',
+  });
+}
+
+export async function verifyHelperWalletCardSettlementApi({ reference }) {
+  const safeRef = String(reference || '').trim();
+  if (!safeRef) throw new Error('A payment reference is required.');
+  return callAuthenticatedSettlementEndpoint('verifyHelperWalletCardSettlement', {
+    method: 'POST',
+    body: { reference: safeRef },
+    defaultErrorMessage: 'Unable to confirm Paystack payment status right now.',
+  });
+}
+
+export async function manageHelperSavedCardApi({ methodId, action }) {
+  const safeId = String(methodId || '').trim();
+  const safeAction = String(action || '').trim().toLowerCase();
+  if (!safeId || !['set_default', 'remove'].includes(safeAction)) {
+    throw new Error('A valid card and action are required.');
+  }
+  return callAuthenticatedSettlementEndpoint('manageHelperSavedCard', {
+    method: 'POST',
+    body: { methodId: safeId, action: safeAction },
+    defaultErrorMessage: 'Unable to update saved card right now.',
+  });
+}
+

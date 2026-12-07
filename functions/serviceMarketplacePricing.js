@@ -258,6 +258,7 @@ function normalizeServiceCatalogEntry(entry = {}) {
     requiresPortfolioSelection: normalizeBoolean(entry.requiresPortfolioSelection, false),
     requiresHelperPortfolio: normalizeBoolean(entry.requiresHelperPortfolio, true),
     inheritBundleImages: normalizeBoolean(entry.inheritBundleImages, true),
+    cardPaymentEnabled: normalizeBoolean(entry.cardPaymentEnabled, true),
     createdAt: entry.createdAt || null,
     updatedAt: entry.updatedAt || null,
     createdBy: String(entry.createdBy || '').trim(),
@@ -778,6 +779,54 @@ function computeMarketplaceQuote({
   };
 }
 
+function isServiceCardPaymentEnabled({
+  service = null,
+  catalogEntries = [],
+  selectedPackageId = '',
+  serviceIds = [],
+  request = null,
+} = {}) {
+  const entries = Array.isArray(catalogEntries) ? catalogEntries : [];
+  const findEntry = (id) => {
+    const target = String(id || '').trim().toLowerCase();
+    if (!target) return null;
+    return entries.find((item) => String(item?.id || item?.serviceId || '').trim().toLowerCase() === target) || null;
+  };
+  if (service && typeof service === 'object') {
+    if (typeof service.cardPaymentEnabled === 'boolean') {
+      return service.cardPaymentEnabled !== false;
+    }
+    const matched = findEntry(service.id || service.serviceId);
+    if (matched) return matched.cardPaymentEnabled !== false;
+  }
+  const req = request && typeof request === 'object' ? request : {};
+  const resolvedPackageId = String(
+    selectedPackageId || req.selectedPackageId || req.requestPayload?.selectedPackageId || req.serviceId || req.requestPayload?.serviceId || '',
+  ).trim().toLowerCase();
+  if (resolvedPackageId) {
+    const pkg = findEntry(resolvedPackageId);
+    if (pkg) return pkg.cardPaymentEnabled !== false;
+  }
+  const resolvedServiceIds = (
+    Array.isArray(serviceIds) && serviceIds.length
+      ? serviceIds
+      : (Array.isArray(req.serviceIds) && req.serviceIds.length
+        ? req.serviceIds
+        : (Array.isArray(req.requestPayload?.serviceIds) ? req.requestPayload.serviceIds : []))
+  )
+    .map((id) => String(id || '').trim().toLowerCase())
+    .filter(Boolean);
+  if (resolvedServiceIds.length) {
+    for (const id of resolvedServiceIds) {
+      const matched = findEntry(id);
+      if (matched && matched.cardPaymentEnabled === false) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 module.exports = {
   DEFAULT_BOOKING_FEE,
   BOOKING_FEE_CAP,
@@ -787,6 +836,7 @@ module.exports = {
   computeMarketplaceQuote,
   inferSignalLevels,
   isQuestionIncludedForOption,
+  isServiceCardPaymentEnabled,
   normalizeKitItemList,
   normalizeServiceCatalogEntry,
   normalizeServiceOption,

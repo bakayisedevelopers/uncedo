@@ -411,6 +411,11 @@ export default function ServicesPage() {
                             <p className="mt-1 font-mono text-[11px] text-slate-500 tabular-nums">
                               {formatCount(imageCount)} image{imageCount === 1 ? '' : 's'}
                             </p>
+                            {item.persisted && item.cardPaymentEnabled === false ? (
+                              <p className="mt-1 text-[11px] font-medium text-amber-300">
+                                Cash only · Card disabled
+                              </p>
+                            ) : null}
                           </td>
 
                           <td className="px-4 py-4 align-top whitespace-nowrap font-mono tabular-nums">
