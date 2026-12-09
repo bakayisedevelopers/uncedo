@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, BadgeCheck, Check, ChevronDown, ChevronRight, Copy, CornerDownRight, GitBranch, Image as ImageIcon, ListPlus, Loader2, Package, Pencil, Plus, RotateCcw, Sparkles, Trash2, Wrench, X, ZoomIn } from 'lucide-react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
+import { getBlob, ref as storageRef } from 'firebase/storage';
+import { getFirebaseClients } from '../firebase/config';
 import { Badge, Card, ConfirmDialog, EmptyState, LoadingState, SectionTitle } from '../components/ui';
 import { getAdminCatalogCategories } from '../constants/serviceCatalog';
 import { getAdminQuestionPreset } from '../constants/serviceQuestionPresets';
@@ -2749,6 +2751,9 @@ export default function ServiceDetailsPage() {
   const [isMutating, setIsMutating] = useState(false);
   const [message, setMessage] = useState('');
   const [draftServiceId, setDraftServiceId] = useState('');
+  const [isImageDownloadOpen, setIsImageDownloadOpen] = useState(false);
+  const [selectedDownloadImages, setSelectedDownloadImages] = useState([]);
+  const [isDownloadingImages, setIsDownloadingImages] = useState(false);
   const [draftLabel, setDraftLabel] = useState('');
   const [draftPromptLabel, setDraftPromptLabel] = useState('');
   const [draftDescription, setDraftDescription] = useState('');
@@ -3053,6 +3058,52 @@ export default function ServiceDetailsPage() {
   );
 
   const remainingUploads = Math.max(0, 10 - effectiveImages.length - draftFiles.length - draftAiServiceImages.length);
+
+  const downloadableImages = useMemo(() => {
+    const images = [];
+    const addImage = (label, url) => {
+      const source = String(url || '').trim();
+      if (source && !source.startsWith('data:')) images.push({ id: `${images.length}`, label, url: source });
+    };
+    effectiveImages.forEach((image, index) => addImage(`Service image ${index + 1}`, image?.url || image?.uri));
+    draftOptions.forEach((option) => addImage(`Service option · ${option.title || option.id}`, option.imageUrl));
+    const visitQuestions = (questions, parent = '') => (Array.isArray(questions) ? questions : []).forEach((question) => {
+      const title = question.prompt || question.id || 'Question';
+      const scope = parent ? `${parent} · ${title}` : title;
+      (Array.isArray(question.options) ? question.options : []).forEach((option) => {
+        addImage(`Question · ${scope} · ${option.label || option.value || 'answer'}`, option.imageUrl);
+      });
+      visitQuestions(question.questions, scope);
+    });
+    visitQuestions(draftQuestions);
+    return images;
+  }, [effectiveImages, draftOptions, draftQuestions]);
+
+  const handleDownloadSelectedImages = async () => {
+    const selected = downloadableImages.filter((image) => selectedDownloadImages.includes(image.id));
+    if (!selected.length) return;
+    setIsDownloadingImages(true);
+    try {
+      const clients = await getFirebaseClients();
+      if (!clients?.storage) throw new Error('Firebase Storage is unavailable.');
+      for (const image of selected) {
+        const blob = await getBlob(storageRef(clients.storage, image.url));
+        const objectUrl = URL.createObjectURL(blob);
+        const anchor = document.createElement('a');
+        anchor.href = objectUrl;
+        anchor.download = `${slugify(image.label) || 'service-image'}.${blob.type.includes('png') ? 'png' : blob.type.includes('webp') ? 'webp' : 'jpg'}`;
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+        window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+      }
+      setIsImageDownloadOpen(false);
+    } catch (error) {
+      window.alert(error?.message || 'Unable to download the selected images.');
+    } finally {
+      setIsDownloadingImages(false);
+    }
+  };
 
   const applyServiceSuggestion = (suggestion, { replaceQuestions = true } = {}) => {
     if (!suggestion) return;
@@ -3838,6 +3889,15 @@ export default function ServiceDetailsPage() {
 
   return (
     <div className="min-w-0 w-full space-y-6">
+      {isImageDownloadOpen ? (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 p-4" role="dialog" aria-modal="true" aria-labelledby="service-image-download-title">
+          <div className="max-h-[85vh] w-full max-w-2xl overflow-hidden rounded-3xl border border-white/10 bg-ink-950 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-white/10 p-5"><div><h2 id="service-image-download-title" className="text-lg font-bold text-white">Download service images</h2><p className="mt-1 text-sm text-ink-300">Choose images to save from Firebase Storage.</p></div><button type="button" onClick={() => setIsImageDownloadOpen(false)} aria-label="Close"><X className="h-5 w-5" /></button></div>
+            <div className="max-h-[55vh] space-y-2 overflow-y-auto p-5">{downloadableImages.map((image) => <label key={image.id} className="flex cursor-pointer items-center gap-3 rounded-2xl border border-white/10 bg-white/5 p-3 text-sm text-white"><input type="checkbox" checked={selectedDownloadImages.includes(image.id)} onChange={(event) => setSelectedDownloadImages((current) => event.target.checked ? [...current, image.id] : current.filter((id) => id !== image.id))} className="h-4 w-4 accent-amber-400" /><img src={image.url} alt="" className="h-12 w-12 rounded-lg object-cover" /><span className="truncate">{image.label}</span></label>)}</div>
+            <div className="flex justify-end gap-3 border-t border-white/10 p-5"><button type="button" onClick={() => setIsImageDownloadOpen(false)} className="rounded-2xl border border-white/10 px-4 py-3 text-sm font-bold text-white">Cancel</button><button type="button" onClick={handleDownloadSelectedImages} disabled={!selectedDownloadImages.length || isDownloadingImages} className="rounded-2xl bg-brand px-4 py-3 text-sm font-bold text-white disabled:opacity-50">{isDownloadingImages ? 'Downloading…' : `Download selected (${selectedDownloadImages.length})`}</button></div>
+          </div>
+        </div>
+      ) : null}
       <Card>
         <SectionTitle
           eyebrow="Service details"
@@ -3845,6 +3905,9 @@ export default function ServiceDetailsPage() {
           description="Manage catalog content, bundle composition, question pricing, images, and helper approvals in one place."
           action={(
             <div className="flex flex-wrap items-center gap-3">
+              {!isNewService && selectedService?.persisted ? (
+                <button type="button" onClick={() => { setSelectedDownloadImages([]); setIsImageDownloadOpen(true); }} disabled={!downloadableImages.length} className="inline-flex items-center gap-2 rounded-2xl border border-brand/40 bg-brand/20 px-4 py-3 text-sm font-bold text-white disabled:opacity-50"><ImageIcon className="h-4 w-4" />Download images</button>
+              ) : null}
               {!isNewService && selectedService?.persisted ? (
                 <button
                   type="button"
