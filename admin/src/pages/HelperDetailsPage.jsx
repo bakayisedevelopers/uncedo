@@ -22,9 +22,6 @@ import {
   getHelperPoliceClearanceReview,
   getHelperPoliceClearanceViewUrl,
   listHelperProfiles,
-  listHelperWalletSummaries,
-  listRatingAccountSummaries,
-  listRewardAccountSummaries,
   removeHelperServiceOffering,
   reviewHelperPoliceClearance,
   updateHelperModeration,
@@ -32,7 +29,6 @@ import {
 } from '../services/adminService';
 import {
   formatCount,
-  formatCurrencyZar,
   formatDateTime,
   formatRelativeTime,
   formatShortDate,
@@ -40,10 +36,7 @@ import {
   resolveHelperAgreementMeta,
   resolveHelperClearanceMeta,
 } from '../utils/adminFormat';
-import {
-  groupRowsByService,
-  isPendingServiceOfferingStatus,
-} from '../utils/moderationView';
+import { groupRowsByService } from '../utils/moderationView';
 
 function offeringStatusClass(status = '') {
   const normalized = String(status || '').trim().toLowerCase();
@@ -63,12 +56,7 @@ function HelperDetailsSkeleton() {
   return (
     <div className="space-y-6" aria-busy="true" aria-label="Loading helper details">
       <div className="h-[144px] animate-pulse rounded-2xl border border-white/10 bg-ink-800/70" />
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        {[0, 1, 2, 3].map((slot) => (
-          <div key={slot} className="h-[98px] animate-pulse rounded-2xl border border-white/10 bg-ink-800/70" />
-        ))}
-      </div>
-      <div className="grid gap-6 xl:grid-cols-[0.95fr_1.35fr]">
+      <div className="grid w-full min-w-0 grid-cols-1 gap-6 xl:grid-cols-[minmax(0,0.95fr)_minmax(0,1.35fr)]">
         <div className="h-[520px] animate-pulse rounded-2xl border border-white/10 bg-ink-800/70" />
         <div className="h-[520px] animate-pulse rounded-2xl border border-white/10 bg-ink-800/70" />
       </div>
@@ -119,9 +107,6 @@ export default function HelperDetailsPage() {
   const focusedServiceId = searchParams.get('serviceId') || '';
 
   const [helpers, setHelpers] = useState([]);
-  const [walletSummary, setWalletSummary] = useState(null);
-  const [ratingSummary, setRatingSummary] = useState(null);
-  const [rewardSummary, setRewardSummary] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isMutating, setIsMutating] = useState(false);
   const [loadError, setLoadError] = useState('');
@@ -141,28 +126,8 @@ export default function HelperDetailsPage() {
     setIsLoading(true);
     setLoadError('');
     try {
-      const [helpersRes, walletRes, ratingRes, rewardRes] = await Promise.allSettled([
-        listHelperProfiles(),
-        listHelperWalletSummaries(),
-        listRatingAccountSummaries(),
-        listRewardAccountSummaries(),
-      ]);
-
-      if (helpersRes.status === 'rejected') {
-        throw helpersRes.reason || new Error('Unable to load helper details.');
-      }
-
-      const list = helpersRes.value || [];
+      const list = await listHelperProfiles();
       setHelpers(list);
-      const matched = list.find((item) => item.uid === helperId) || null;
-      if (matched) {
-        const walletMap = walletRes.status === 'fulfilled' ? walletRes.value : new Map();
-        const ratingMap = ratingRes.status === 'fulfilled' ? ratingRes.value : new Map();
-        const rewardMap = rewardRes.status === 'fulfilled' ? rewardRes.value : new Map();
-        setWalletSummary(walletMap.get(matched.uid) || { balance: Number(matched.wallet?.balance || 0) || 0, reconciliationBlocked: false });
-        setRatingSummary(ratingMap.get(matched.uid) || null);
-        setRewardSummary(rewardMap.get(matched.uid) || null);
-      }
     } catch (error) {
       setLoadError(error?.message || 'Unable to load helper profile.');
     } finally {
@@ -210,14 +175,6 @@ export default function HelperDetailsPage() {
 
   const serviceRows = useMemo(() => flattenProviderServices(selected ? [selected] : []), [selected]);
   const serviceGroups = useMemo(() => groupRowsByService(serviceRows), [serviceRows]);
-  const pendingCount = useMemo(
-    () => serviceRows.filter((row) => isPendingServiceOfferingStatus(row.offeringStatus)).length,
-    [serviceRows],
-  );
-  const approvedCount = useMemo(
-    () => serviceRows.filter((row) => row.offeringStatus === 'approved' && row.offeringActive !== false).length,
-    [serviceRows],
-  );
 
   const handleCopyUid = async () => {
     if (!selected?.uid || !navigator?.clipboard?.writeText) return;
@@ -383,12 +340,10 @@ export default function HelperDetailsPage() {
   const clearanceDisplayLabel = rawClearanceStatus === 'missing' && clearanceReview?.required === false
     ? 'Not required'
     : clearanceMeta.label;
-  const walletBalance = Number(walletSummary?.balance ?? selected.wallet?.balance ?? 0) || 0;
-
   return (
-    <div className="space-y-6">
+    <div className="min-w-0 w-full max-w-full space-y-6">
       {/* Top Bar: Breadcrumb & Primary Navigation */}
-      <section className="flex flex-col gap-4 border-b border-white/10 pb-5 lg:flex-row lg:items-end lg:justify-between">
+      <section className="relative flex flex-col gap-5 overflow-hidden rounded-[28px] border border-white/10 bg-gradient-to-br from-[#173a34] via-[#122a31] to-[#182238] p-5 shadow-[0_22px_60px_rgba(0,0,0,0.2)] sm:p-7 lg:flex-row lg:items-end lg:justify-between">
         <div className="min-w-0 space-y-1.5">
           <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-xs text-slate-400">
             <Link to="/helpers" className="text-teal-300 hover:underline">
@@ -422,7 +377,7 @@ export default function HelperDetailsPage() {
             ) : null}
           </div>
 
-          <h1 className="truncate text-2xl font-semibold tracking-tight text-white sm:text-3xl">
+          <h1 className="truncate text-3xl font-bold tracking-tight text-white sm:text-4xl">
             {displayName}
           </h1>
 
@@ -441,7 +396,7 @@ export default function HelperDetailsPage() {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+        <div className="flex w-full min-w-0 flex-wrap items-center gap-2.5 sm:w-auto lg:shrink-0">
           <Link
             to="/helpers"
             className="inline-flex min-h-[40px] shrink-0 items-center gap-2 whitespace-nowrap rounded-xl border border-white/10 bg-white/5 px-3.5 py-2 text-xs font-medium text-white transition hover:bg-white/10"
@@ -495,58 +450,8 @@ export default function HelperDetailsPage() {
         </div>
       ) : null}
 
-      {/* 4-Column Metric Strip */}
-      <section aria-label="Helper performance and wallet metrics" className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <div className="rounded-2xl border border-white/10 bg-ink-800/80 p-4">
-          <p className="text-xs font-medium text-slate-400">Helper wallet</p>
-          <p className={`mt-2 font-mono text-2xl font-semibold tabular-nums ${walletBalance < 0 ? 'text-rose-400' : 'text-white'}`}>
-            {formatCurrencyZar(walletBalance)}
-          </p>
-          <p className="mt-1.5 text-xs text-slate-400">
-            {walletSummary?.reconciliationBlocked ? 'Reconciliation hold active' : 'Wallet standing normal'}
-          </p>
-        </div>
-
-        <div className="rounded-2xl border border-white/10 bg-ink-800/80 p-4">
-          <p className="text-xs font-medium text-slate-400">Helper rating</p>
-          <p className="mt-2 font-mono text-2xl font-semibold text-white tabular-nums">
-            {ratingSummary?.overallCount ? `${ratingSummary.overallAverage.toFixed(1)} ★` : '—'}
-          </p>
-          <p className="mt-1.5 text-xs text-slate-400 tabular-nums">
-            {ratingSummary?.overallCount
-              ? `${formatCount(ratingSummary.overallCount)} review${ratingSummary.overallCount === 1 ? '' : 's'}`
-              : 'No ratings yet'}
-          </p>
-        </div>
-
-        <div className="rounded-2xl border border-white/10 bg-ink-800/80 p-4">
-          <p className="text-xs font-medium text-slate-400">Paid jobs & rewards</p>
-          <p className="mt-2 font-mono text-2xl font-semibold text-white tabular-nums">
-            {formatCount(rewardSummary?.eligibleCompletedPaidJobs || 0)}
-          </p>
-          <p className="mt-1.5 text-xs text-slate-400 tabular-nums">
-            {formatCount(rewardSummary?.pointsBalance || 0)} pts
-            {rewardSummary?.membershipLevel ? ` · ${rewardSummary.membershipLevel}` : ''}
-          </p>
-        </div>
-
-        <div className="rounded-2xl border border-white/10 bg-ink-800/80 p-4">
-          <p className="text-xs font-medium text-slate-400">Service offerings</p>
-          <p className="mt-2 font-mono text-2xl font-semibold text-white tabular-nums">
-            {formatCount(approvedCount)} / {formatCount(serviceRows.length)}
-          </p>
-          <p className="mt-1.5 text-xs text-slate-400 tabular-nums">
-            {pendingCount > 0 ? (
-              <span className="text-amber-400">{formatCount(pendingCount)} pending review</span>
-            ) : (
-              <span>Across {formatCount(serviceGroups.length)} service{serviceGroups.length === 1 ? '' : 's'}</span>
-            )}
-          </p>
-        </div>
-      </section>
-
       {/* Main Workspace Grid */}
-      <section className="grid gap-6 xl:grid-cols-[0.95fr_1.35fr] xl:items-start">
+      <section className="grid w-full min-w-0 grid-cols-1 gap-6 xl:grid-cols-[minmax(0,0.95fr)_minmax(0,1.35fr)] xl:items-start">
         {/* Left Column: Profile, Moderation & Police Clearance */}
         <div className="space-y-6">
           <div className="divide-y divide-white/8 rounded-2xl border border-white/10 bg-ink-800/75">

@@ -19,7 +19,7 @@ const AUDIENCE_TABS = [
 
 function MessagesDirectorySkeleton() {
   return (
-    <div className="grid gap-6 xl:grid-cols-[380px_minmax(0,1fr)]" aria-busy="true" aria-label="Loading WhatsApp messages directory">
+    <div className="grid w-full min-w-0 grid-cols-1 gap-6 xl:grid-cols-[minmax(0,380px)_minmax(0,1fr)]" aria-busy="true" aria-label="Loading WhatsApp messages directory">
       <div className="h-[640px] animate-pulse rounded-2xl border border-white/10 bg-ink-800/70" />
       <div className="h-[640px] animate-pulse rounded-2xl border border-white/10 bg-ink-800/70" />
     </div>
@@ -182,7 +182,7 @@ export default function WhatsAppMessagesPage() {
       {isLoading && !threads.length ? (
         <MessagesDirectorySkeleton />
       ) : (
-        <div className="grid gap-6 xl:grid-cols-[380px_minmax(0,1fr)] xl:items-start">
+        <div className="grid w-full min-w-0 grid-cols-1 gap-6 xl:grid-cols-[minmax(0,380px)_minmax(0,1fr)] xl:items-start">
           {/* Left Pane: Thread Directory */}
           <aside className="overflow-hidden rounded-2xl border border-white/10 bg-ink-800/75">
             <div className="space-y-3 border-b border-white/10 p-4">

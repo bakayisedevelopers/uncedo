@@ -50,7 +50,7 @@ const WORKSPACE_SHORTCUTS = [
 function DashboardSkeleton() {
   return (
     <div className="space-y-6" aria-busy="true" aria-label="Loading operations overview">
-      <div className="grid gap-6 xl:grid-cols-[1.45fr_0.95fr]">
+      <div className="grid w-full min-w-0 grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1.45fr)_minmax(0,0.95fr)]">
         <div className="h-[420px] animate-pulse rounded-2xl border border-white/10 bg-ink-800/70" />
         <div className="h-[420px] animate-pulse rounded-2xl border border-white/10 bg-ink-800/70" />
       </div>
@@ -167,14 +167,14 @@ export default function DashboardPage() {
 
   return (
     <div className="space-y-6">
-      <section className="flex flex-col gap-4 border-b border-white/10 pb-5 md:flex-row md:items-end md:justify-between">
-        <div className="max-w-2xl space-y-1.5">
-          <p className="text-xs font-medium text-teal-300">Marketplace operations</p>
-          <h1 className="text-balance text-2xl font-semibold tracking-tight text-white sm:text-3xl">
-            Platform overview & moderation queues
-          </h1>
-          <p className="text-sm leading-6 text-slate-300">
-            Live supply readiness, customer footprint, pending offering approvals, and recent booking activity across Firestore.
+      <section className="relative isolate flex flex-col gap-5 overflow-hidden rounded-[30px] border border-white/10 bg-gradient-to-br from-[#123a3c] via-[#10272f] to-[#182138] p-6 shadow-[0_24px_70px_rgba(0,0,0,0.24)] sm:p-8 md:flex-row md:items-end md:justify-between">
+        <div className="pointer-events-none absolute -right-10 -top-28 -z-10 h-72 w-72 rounded-full bg-teal-400/15 blur-3xl" />
+        <div className="pointer-events-none absolute bottom-[-8rem] left-[36%] -z-10 h-64 w-64 rounded-full bg-amber-400/10 blur-3xl" />
+        <div className="max-w-2xl space-y-2">
+          <p className="inline-flex items-center gap-2 rounded-full border border-teal-200/15 bg-teal-300/10 px-3 py-1.5 text-[11px] font-bold uppercase tracking-[0.16em] text-teal-100"><span className="h-1.5 w-1.5 rounded-full bg-emerald-300" />Marketplace operations</p>
+          <h1 className="text-balance text-3xl font-bold tracking-tight text-white sm:text-4xl">Good to see you.</h1>
+          <p className="max-w-xl text-sm leading-6 text-slate-300">
+            Your live operations snapshot, review queue, and recent marketplace activity.
           </p>
         </div>
 
@@ -216,7 +216,7 @@ export default function DashboardPage() {
       ) : (
         <>
           {/* Main Operational Workspace */}
-          <section className="grid gap-6 xl:grid-cols-[1.45fr_0.95fr]">
+          <section className="grid w-full min-w-0 grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1.45fr)_minmax(0,0.95fr)]">
             {/* Left: Actionable Moderation & Request Queue */}
             <div className="rounded-2xl border border-white/10 bg-ink-800/75">
               <div className="flex flex-col gap-3 border-b border-white/10 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
@@ -367,7 +367,7 @@ export default function DashboardPage() {
               {queueTab === 'requests' ? (
                 requests.length ? (
                   <div className="overflow-x-auto">
-                    <table className="w-full text-left text-xs">
+                    <table className="w-full min-w-[720px] text-left text-xs">
                       <thead className="border-b border-white/10 text-slate-400">
                         <tr>
                           <th className="px-5 py-3 font-medium">Service</th>
@@ -420,7 +420,7 @@ export default function DashboardPage() {
             </div>
 
             {/* Right: Supply Readiness & Compliance Breakdown */}
-            <div className="rounded-2xl border border-white/10 bg-ink-800/75 p-5">
+            <div className="min-w-0 rounded-2xl border border-white/10 bg-ink-800/75 p-5">
               <div className="flex items-start justify-between gap-3">
                 <div>
                   <h2 className="text-base font-semibold text-white">Supply & compliance readiness</h2>
@@ -525,8 +525,8 @@ export default function DashboardPage() {
           </section>
 
           {/* Bottom Footprint & Workspace Directory */}
-          <section className="grid gap-6 lg:grid-cols-2">
-            <div className="rounded-2xl border border-white/10 bg-ink-800/75 p-5">
+          <section className="grid w-full min-w-0 grid-cols-1 gap-6 lg:grid-cols-2">
+            <div className="min-w-0 rounded-2xl border border-white/10 bg-ink-800/75 p-5">
               <div className="flex items-center justify-between border-b border-white/10 pb-3">
                 <div>
                   <h2 className="text-base font-semibold text-white">City coverage & demand</h2>
@@ -538,28 +538,30 @@ export default function DashboardPage() {
               </div>
 
               {metrics.topCities.length ? (
-                <table className="mt-2 w-full text-left text-xs">
-                  <thead className="text-slate-400">
-                    <tr>
-                      <th className="py-2 font-medium">City</th>
-                      <th className="py-2 text-right font-medium">Helpers</th>
-                      <th className="py-2 text-right font-medium">Customers</th>
-                      <th className="py-2 text-right font-medium">Total users</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-white/8">
-                    {metrics.topCities.map((row) => (
-                      <tr key={row.city}>
-                        <td className="py-2.5 font-medium text-white">{row.city}</td>
-                        <td className="py-2.5 text-right font-mono text-slate-300 tabular-nums">{formatCount(row.helpers)}</td>
-                        <td className="py-2.5 text-right font-mono text-slate-300 tabular-nums">{formatCount(row.customers)}</td>
-                        <td className="py-2.5 text-right font-mono font-medium text-white tabular-nums">
-                          {formatCount(row.helpers + row.customers)}
-                        </td>
+                <div className="mt-2 overflow-x-auto">
+                  <table className="w-full min-w-[520px] text-left text-xs">
+                    <thead className="text-slate-400">
+                      <tr>
+                        <th className="py-2 font-medium">City</th>
+                        <th className="whitespace-nowrap py-2 text-right font-medium">Helpers</th>
+                        <th className="whitespace-nowrap py-2 text-right font-medium">Customers</th>
+                        <th className="whitespace-nowrap py-2 text-right font-medium">Total users</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody className="divide-y divide-white/8">
+                      {metrics.topCities.map((row) => (
+                        <tr key={row.city}>
+                          <td className="py-2.5 font-medium text-white">{row.city}</td>
+                          <td className="whitespace-nowrap py-2.5 text-right font-mono text-slate-300 tabular-nums">{formatCount(row.helpers)}</td>
+                          <td className="whitespace-nowrap py-2.5 text-right font-mono text-slate-300 tabular-nums">{formatCount(row.customers)}</td>
+                          <td className="whitespace-nowrap py-2.5 text-right font-mono font-medium text-white tabular-nums">
+                            {formatCount(row.helpers + row.customers)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               ) : (
                 <p className="py-8 text-center text-xs text-slate-400">
                   City distribution appears once helper or customer profiles include a city field.
@@ -567,7 +569,7 @@ export default function DashboardPage() {
               )}
             </div>
 
-            <div className="rounded-2xl border border-white/10 bg-ink-800/75 p-5">
+            <div className="min-w-0 rounded-2xl border border-white/10 bg-ink-800/75 p-5">
               <div className="flex items-center justify-between border-b border-white/10 pb-3">
                 <div>
                   <h2 className="text-base font-semibold text-white">Top offered services</h2>
@@ -579,28 +581,30 @@ export default function DashboardPage() {
               </div>
 
               {metrics.topServices.length ? (
-                <table className="mt-2 w-full text-left text-xs">
-                  <thead className="text-slate-400">
-                    <tr>
-                      <th className="py-2 font-medium">Service</th>
-                      <th className="py-2 text-right font-medium">Approved</th>
-                      <th className="py-2 text-right font-medium">Pending</th>
-                      <th className="py-2 text-right font-medium">Offerings</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-white/8">
-                    {metrics.topServices.map((row) => (
-                      <tr key={row.serviceId || row.serviceName}>
-                        <td className="py-2.5 font-medium text-white">{row.serviceName}</td>
-                        <td className="py-2.5 text-right font-mono text-emerald-400 tabular-nums">{formatCount(row.approved)}</td>
-                        <td className={`py-2.5 text-right font-mono tabular-nums ${row.pending ? 'text-amber-400' : 'text-slate-500'}`}>
-                          {formatCount(row.pending)}
-                        </td>
-                        <td className="py-2.5 text-right font-mono font-medium text-white tabular-nums">{formatCount(row.total)}</td>
+                <div className="mt-2 overflow-x-auto">
+                  <table className="w-full min-w-[520px] text-left text-xs">
+                    <thead className="text-slate-400">
+                      <tr>
+                        <th className="py-2 font-medium">Service</th>
+                        <th className="whitespace-nowrap py-2 text-right font-medium">Approved</th>
+                        <th className="whitespace-nowrap py-2 text-right font-medium">Pending</th>
+                        <th className="whitespace-nowrap py-2 text-right font-medium">Offerings</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody className="divide-y divide-white/8">
+                      {metrics.topServices.map((row) => (
+                        <tr key={row.serviceId || row.serviceName}>
+                          <td className="py-2.5 font-medium text-white">{row.serviceName}</td>
+                          <td className="whitespace-nowrap py-2.5 text-right font-mono text-emerald-400 tabular-nums">{formatCount(row.approved)}</td>
+                          <td className={`whitespace-nowrap py-2.5 text-right font-mono tabular-nums ${row.pending ? 'text-amber-400' : 'text-slate-500'}`}>
+                            {formatCount(row.pending)}
+                          </td>
+                          <td className="whitespace-nowrap py-2.5 text-right font-mono font-medium text-white tabular-nums">{formatCount(row.total)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               ) : (
                 <p className="py-8 text-center text-xs text-slate-400">
                   No helper service offerings recorded yet.

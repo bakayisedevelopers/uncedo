@@ -85,25 +85,30 @@ export default function HelperAgreementsPage() {
   };
 
   return (
-    <div className="space-y-6">
-      <Card>
-        <SectionTitle
-          eyebrow="Contracts"
-          title="Helper agreement management"
-          description="Publish the active helper contract version. A new publish invalidates profile completion for every helper until they accept the latest version."
-        />
+    <div className="min-w-0 w-full max-w-full space-y-6">
+      <section className="relative isolate overflow-hidden rounded-[28px] border border-white/10 bg-gradient-to-br from-[#12363a] via-[#11252e] to-[#182238] p-5 shadow-[0_22px_60px_rgba(0,0,0,0.2)] sm:p-7">
+        <div className="pointer-events-none absolute -right-10 -top-28 -z-10 h-72 w-72 rounded-full bg-teal-400/15 blur-3xl" />
+        <div className="pointer-events-none absolute -bottom-32 left-[34%] -z-10 h-64 w-64 rounded-full bg-sky-400/10 blur-3xl" />
+        <div className="relative">
+          <SectionTitle
+            eyebrow="Contracts"
+            title="Helper agreement management"
+            description="Publish the active helper contract version. A new publish invalidates profile completion for every helper until they accept the latest version."
+          />
+        </div>
+      </section>
 
-        {message ? (
-          <div className="rounded-[20px] border border-brand/20 bg-brand/10 px-4 py-3 text-sm font-semibold text-brand-soft">
-            {message}
-          </div>
-        ) : null}
+      {message ? (
+        <div className="rounded-[20px] border border-brand/20 bg-brand/10 px-4 py-3 text-sm font-semibold text-brand-soft">
+          {message}
+        </div>
+      ) : null}
 
-        {isLoading ? <LoadingState label="Loading helper agreement versions..." /> : null}
+      {isLoading ? <LoadingState label="Loading helper agreement versions..." /> : null}
 
-        {!isLoading ? (
-          <div className="grid gap-4 xl:grid-cols-[1.15fr_0.85fr]">
-            <Card className="bg-white/7">
+      {!isLoading ? (
+        <div className="grid w-full min-w-0 grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1.15fr)_minmax(0,0.85fr)]">
+            <Card className="!bg-ink-800/80">
               <SectionTitle
                 eyebrow="Current version"
                 title={activeVersion?.title || 'Helper Agreement'}
@@ -118,14 +123,14 @@ export default function HelperAgreementsPage() {
                   ['Reviewed at', formatDate(activeVersion?.reviewedAt)],
                   ['Next review', formatDate(activeVersion?.nextReviewAt)],
                 ].map(([label, value]) => (
-                  <div key={label} className="rounded-[20px] border border-white/10 bg-white/5 p-4">
+                  <div key={label} className="rounded-[20px] border border-white/10 bg-ink-900/60 p-4">
                     <p className="text-[11px] font-bold uppercase tracking-[0.16em] text-ink-300">{label}</p>
                     <p className="mt-2 text-sm text-white">{value}</p>
                   </div>
                 ))}
               </div>
 
-              <div className="mt-4 rounded-[20px] border border-white/10 bg-white/5 p-4">
+              <div className="mt-4 rounded-[20px] border border-white/10 bg-ink-900/60 p-4">
                 <p className="text-[11px] font-bold uppercase tracking-[0.16em] text-ink-300">Change summary</p>
                 <p className="mt-2 text-sm leading-6 text-ink-200">{activeVersion?.changeSummary || 'No change summary provided.'}</p>
               </div>
@@ -244,7 +249,7 @@ export default function HelperAgreementsPage() {
               </form>
             </Card>
 
-            <Card>
+            <Card className="!bg-ink-800/80">
               <SectionTitle
                 eyebrow="History"
                 title="Published versions"
@@ -253,7 +258,7 @@ export default function HelperAgreementsPage() {
 
               <div className="space-y-3">
                 {versionHistory.length ? versionHistory.map((version) => (
-                  <div key={version.id} className="rounded-[22px] border border-white/10 bg-white/5 p-4">
+                  <div key={version.id} className="rounded-[22px] border border-white/10 bg-ink-900/60 p-4">
                     <div className="flex items-start justify-between gap-3">
                       <div>
                         <p className="text-base font-bold text-white">Version {version.version}</p>
@@ -268,9 +273,8 @@ export default function HelperAgreementsPage() {
                 )}
               </div>
             </Card>
-          </div>
-        ) : null}
-      </Card>
+        </div>
+      ) : null}
     </div>
   );
 }

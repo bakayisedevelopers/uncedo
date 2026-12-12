@@ -195,7 +195,7 @@ export default function PaystackDemoUploadPage() {
         {isLoading ? <LoadingState label="Loading Firebase walkthrough video state..." /> : null}
 
         {!isLoading ? (
-          <div className="grid gap-6 xl:grid-cols-[1.05fr_0.95fr]">
+          <div className="grid w-full min-w-0 grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1.05fr)_minmax(0,0.95fr)]">
             {/* Left: Upload & Metadata Form */}
             <Card className="bg-white/5">
               <div className="flex items-center justify-between gap-3">

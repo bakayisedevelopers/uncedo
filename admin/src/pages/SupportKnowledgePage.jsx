@@ -53,7 +53,7 @@ export default function SupportKnowledgePage() {
     finally { setBusy(false); }
   }
 
-  return <section className="grid gap-5 xl:grid-cols-[360px_minmax(0,1fr)]">
+  return <section className="grid w-full min-w-0 grid-cols-1 gap-5 xl:grid-cols-[minmax(0,360px)_minmax(0,1fr)]">
     <div className="rounded-[28px] border border-white/10 bg-white/5 p-5 shadow-glow">
       <div className="mb-5 flex items-center gap-3"><span className="rounded-2xl bg-brand/20 p-3 text-brand-soft"><BookOpen className="h-5 w-5" /></span><div><h1 className="font-bold">Support knowledge</h1><p className="text-xs text-ink-300">Approved answers used by WhatsApp AI</p></div></div>
       <button type="button" onClick={() => setForm(EMPTY_ARTICLE)} className="mb-3 w-full rounded-xl border border-white/15 px-4 py-3 text-sm font-bold">New article</button>

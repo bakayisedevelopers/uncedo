@@ -4,9 +4,7 @@ import { Link, useParams } from 'react-router-dom';
 import { ConfirmDialog } from '../components/ui';
 import {
   getCustomerProfileDetails,
-  listRatingAccountSummaries,
   listRecentServiceRequests,
-  listRewardAccountSummaries,
   updateCustomerModeration,
   updateCustomerVerifyingStatus,
 } from '../services/adminService';
@@ -27,12 +25,7 @@ function CustomerDetailsSkeleton() {
   return (
     <div className="space-y-6" aria-busy="true" aria-label="Loading customer details">
       <div className="h-[136px] animate-pulse rounded-2xl border border-white/10 bg-ink-800/70" />
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        {[0, 1, 2, 3].map((slot) => (
-          <div key={slot} className="h-[98px] animate-pulse rounded-2xl border border-white/10 bg-ink-800/70" />
-        ))}
-      </div>
-      <div className="grid gap-6 xl:grid-cols-[1.05fr_0.95fr]">
+      <div className="grid w-full min-w-0 grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1.05fr)_minmax(0,0.95fr)]">
         <div className="h-[420px] animate-pulse rounded-2xl border border-white/10 bg-ink-800/70" />
         <div className="h-[420px] animate-pulse rounded-2xl border border-white/10 bg-ink-800/70" />
       </div>
@@ -52,8 +45,6 @@ export default function CustomerDetailsPage() {
 
   const [customer, setCustomer] = useState(null);
   const [requests, setRequests] = useState([]);
-  const [rewardAccount, setRewardAccount] = useState(null);
-  const [ratingAccount, setRatingAccount] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isMutating, setIsMutating] = useState(false);
   const [loadError, setLoadError] = useState('');
@@ -65,11 +56,9 @@ export default function CustomerDetailsPage() {
     setIsLoading(true);
     setLoadError('');
     try {
-      const [profileRes, requestsRes, rewardRes, ratingRes] = await Promise.allSettled([
+      const [profileRes, requestsRes] = await Promise.allSettled([
         getCustomerProfileDetails(decodedCustomerId),
         listRecentServiceRequests(250),
-        listRewardAccountSummaries(),
-        listRatingAccountSummaries(),
       ]);
 
       if (profileRes.status === 'rejected') {
@@ -79,16 +68,6 @@ export default function CustomerDetailsPage() {
       const profile = profileRes.value || null;
       setCustomer(profile);
       setRequests(requestsRes.status === 'fulfilled' ? requestsRes.value : []);
-
-      if (profile) {
-        const rewardMap = rewardRes.status === 'fulfilled' ? rewardRes.value : new Map();
-        const ratingMap = ratingRes.status === 'fulfilled' ? ratingRes.value : new Map();
-        setRewardAccount(rewardMap.get(profile.uid) || null);
-        setRatingAccount(ratingMap.get(profile.uid) || null);
-      } else {
-        setRewardAccount(null);
-        setRatingAccount(null);
-      }
     } catch (error) {
       setLoadError(error?.message || 'Unable to load customer details.');
     } finally {
@@ -198,15 +177,14 @@ export default function CustomerDetailsPage() {
     || customer.phoneNumber
     || 'Unnamed customer'
   );
-  const walletBalance = Number(customer.wallet?.balance || 0) || 0;
   const lastActivitySource = customer.whatsappLastSeenAtMs || customer.updatedAt || customer.lastActiveAt || customer.createdAt;
   const coordinates = extractCoordinatesLabel(customer);
   const primaryAddress = customerPrimaryAddress(customer);
 
   return (
-    <div className="space-y-6">
+    <div className="min-w-0 w-full max-w-full space-y-6">
       {/* Top Bar: Breadcrumb + Actions */}
-      <section className="flex flex-col gap-4 border-b border-white/10 pb-5 lg:flex-row lg:items-end lg:justify-between">
+      <section className="relative flex flex-col gap-5 overflow-hidden rounded-[28px] border border-white/10 bg-gradient-to-br from-[#12363a] via-[#11252e] to-[#182238] p-5 shadow-[0_22px_60px_rgba(0,0,0,0.2)] sm:p-7 lg:flex-row lg:items-end lg:justify-between">
         <div className="min-w-0 space-y-1.5">
           <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-xs text-slate-400">
             <Link to="/customers" className="text-teal-300 hover:underline">
@@ -247,7 +225,7 @@ export default function CustomerDetailsPage() {
             ) : null}
           </div>
 
-          <h1 className="truncate text-2xl font-semibold tracking-tight text-white sm:text-3xl">
+          <h1 className="truncate text-3xl font-bold tracking-tight text-white sm:text-4xl">
             {displayName}
           </h1>
 
@@ -260,7 +238,7 @@ export default function CustomerDetailsPage() {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+        <div className="flex w-full min-w-0 flex-wrap items-center gap-2.5 sm:w-auto lg:shrink-0">
           <Link
             to="/customers"
             className="inline-flex min-h-[40px] shrink-0 items-center gap-2 whitespace-nowrap rounded-xl border border-white/10 bg-white/5 px-3.5 py-2 text-xs font-medium text-white transition hover:bg-white/10"
@@ -342,53 +320,8 @@ export default function CustomerDetailsPage() {
         </div>
       ) : null}
 
-      {/* 4-Column Metric Strip */}
-      <section aria-label="Customer financial and engagement metrics" className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <div className="rounded-2xl border border-white/10 bg-ink-800/80 p-4">
-          <p className="text-xs font-medium text-slate-400">Wallet balance</p>
-          <p className={`mt-2 font-mono text-2xl font-semibold tabular-nums ${walletBalance < 0 ? 'text-rose-400' : 'text-white'}`}>
-            {formatCurrencyZar(walletBalance)}
-          </p>
-          <p className="mt-1.5 text-xs text-slate-400 tabular-nums">
-            Free minutes: {formatCount(customer.freeMinutesRemaining || 0)}
-          </p>
-        </div>
-
-        <div className="rounded-2xl border border-white/10 bg-ink-800/80 p-4">
-          <p className="text-xs font-medium text-slate-400">Service requests</p>
-          <p className="mt-2 font-mono text-2xl font-semibold text-white tabular-nums">
-            {formatCount(matchedRequests.length)}
-          </p>
-          <p className="mt-1.5 text-xs text-slate-400 tabular-nums">
-            {formatCount(rewardAccount?.eligibleCompletedPaidBookings || 0)} eligible paid bookings
-          </p>
-        </div>
-
-        <div className="rounded-2xl border border-white/10 bg-ink-800/80 p-4">
-          <p className="text-xs font-medium text-slate-400">Reward points</p>
-          <p className="mt-2 font-mono text-2xl font-semibold text-white tabular-nums">
-            {formatCount(rewardAccount?.pointsBalance ?? customer.rewards?.points ?? 0)}
-          </p>
-          <p className="mt-1.5 text-xs text-slate-400">
-            Tier: {rewardAccount?.membershipLevel || 'Standard'}
-          </p>
-        </div>
-
-        <div className="rounded-2xl border border-white/10 bg-ink-800/80 p-4">
-          <p className="text-xs font-medium text-slate-400">Customer rating</p>
-          <p className="mt-2 font-mono text-2xl font-semibold text-white tabular-nums">
-            {ratingAccount?.overallCount ? ratingAccount.overallAverage.toFixed(1) : '—'}
-          </p>
-          <p className="mt-1.5 text-xs text-slate-400 tabular-nums">
-            {ratingAccount?.overallCount
-              ? `Based on ${formatCount(ratingAccount.overallCount)} review${ratingAccount.overallCount === 1 ? '' : 's'}`
-              : 'No customer ratings yet'}
-          </p>
-        </div>
-      </section>
-
       {/* Main Two-Column Profile & Activity Workspace */}
-      <section className="grid gap-6 xl:grid-cols-[1.05fr_0.95fr] xl:items-start">
+      <section className="grid w-full min-w-0 grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1.05fr)_minmax(0,0.95fr)] xl:items-start">
         {/* Left: Single-Elevation Profile Panel divided by Hairlines */}
         <div className="divide-y divide-white/8 rounded-2xl border border-white/10 bg-ink-800/75">
           <div className="p-6">
@@ -615,7 +548,7 @@ export default function CustomerDetailsPage() {
 
           {matchedRequests.length ? (
             <div className="mt-2 overflow-x-auto">
-              <table className="w-full text-left text-xs">
+              <table className="w-full min-w-[680px] text-left text-xs">
                 <thead className="border-b border-white/10 text-slate-400">
                   <tr>
                     <th className="py-2.5 pr-3 font-medium">Service</th>

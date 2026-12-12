@@ -3888,7 +3888,7 @@ export default function ServiceDetailsPage() {
   }
 
   return (
-    <div className="min-w-0 w-full space-y-6">
+    <div className="min-w-0 w-full max-w-full space-y-6">
       {isImageDownloadOpen ? (
         <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 p-4" role="dialog" aria-modal="true" aria-labelledby="service-image-download-title">
           <div className="max-h-[85vh] w-full max-w-2xl overflow-hidden rounded-3xl border border-white/10 bg-ink-950 shadow-2xl">
@@ -3898,13 +3898,16 @@ export default function ServiceDetailsPage() {
           </div>
         </div>
       ) : null}
-      <Card>
-        <SectionTitle
-          eyebrow="Service details"
-          title={isNewService ? 'Create service' : (selectedService.label || 'Service details')}
-          description="Manage catalog content, bundle composition, question pricing, images, and helper approvals in one place."
-          action={(
-            <div className="flex flex-wrap items-center gap-3">
+      <Card className="relative isolate overflow-hidden border-white/10 !bg-gradient-to-br from-[#12363a] via-[#11252e] to-[#182238] p-5 shadow-[0_22px_60px_rgba(0,0,0,0.2)] sm:p-7">
+        <div className="pointer-events-none absolute -right-10 -top-28 -z-10 h-72 w-72 rounded-full bg-teal-400/15 blur-3xl" />
+        <div className="pointer-events-none absolute -bottom-32 left-[34%] -z-10 h-64 w-64 rounded-full bg-sky-400/10 blur-3xl" />
+        <div className="relative">
+          <SectionTitle
+            eyebrow="Service details"
+            title={isNewService ? 'Create service' : (selectedService.label || 'Service details')}
+            description="Manage catalog content, bundle composition, question pricing, images, and helper approvals in one place."
+            action={(
+              <div className="flex flex-wrap items-center gap-3">
               {!isNewService && selectedService?.persisted ? (
                 <button type="button" onClick={() => { setSelectedDownloadImages([]); setIsImageDownloadOpen(true); }} disabled={!downloadableImages.length} className="inline-flex items-center gap-2 rounded-2xl border border-brand/40 bg-brand/20 px-4 py-3 text-sm font-bold text-white disabled:opacity-50"><ImageIcon className="h-4 w-4" />Download images</button>
               ) : null}
@@ -3926,13 +3929,15 @@ export default function ServiceDetailsPage() {
                 <ArrowLeft className="h-4 w-4" />
                 Back to services
               </Link>
-            </div>
-          )}
-        />
+              </div>
+            )}
+          />
+        </div>
+      </Card>
 
-        <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1.25fr)_minmax(0,0.85fr)]">
+      <div className="grid min-w-0 grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1.25fr)_minmax(0,0.85fr)]">
           <div className="min-w-0 w-full space-y-6">
-            <Card className="border border-brand/30 bg-gradient-to-br from-brand/10 via-white/5 to-ink-950/40">
+            <Card className="border border-teal-300/20 !bg-ink-800/90">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
@@ -4072,7 +4077,7 @@ export default function ServiceDetailsPage() {
               ) : null}
             </Card>
 
-            <Card className="bg-white/7">
+            <Card className="!bg-ink-800/80">
               <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                 <label className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
@@ -4870,7 +4875,7 @@ export default function ServiceDetailsPage() {
             </Card>
           </div>
 
-          <Card>
+          <Card className="!bg-ink-800/80">
             <SectionTitle
               eyebrow="Helper approvals"
               title="Helpers offering this service"
@@ -4924,8 +4929,7 @@ export default function ServiceDetailsPage() {
               </>
             )}
           </Card>
-        </div>
-      </Card>
+      </div>
 
       <ConfirmDialog
         open={isDeleteDialogOpen}

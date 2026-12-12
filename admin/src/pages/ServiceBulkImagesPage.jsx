@@ -298,7 +298,7 @@ export default function ServiceBulkImagesPage() {
           )}
         />
 
-        <div className="grid gap-4 lg:grid-cols-[0.8fr_1.2fr]">
+        <div className="grid w-full min-w-0 grid-cols-1 gap-4 lg:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)]">
           <Card className="bg-white/7">
             <div className="space-y-4">
               <div className="rounded-[24px] border border-dashed border-white/10 bg-white/5 p-5">
@@ -365,7 +365,7 @@ export default function ServiceBulkImagesPage() {
             {stagedImages.length ? (
               <div className="space-y-4">
                 {stagedImages.map((item, index) => (
-                  <div key={item.id} className="grid gap-4 rounded-[24px] border border-white/10 bg-ink-950/30 p-4 xl:grid-cols-[280px_1fr]">
+                  <div key={item.id} className="grid min-w-0 grid-cols-1 gap-4 rounded-[24px] border border-white/10 bg-ink-950/30 p-4 xl:grid-cols-[minmax(0,280px)_minmax(0,1fr)]">
                     <div className="space-y-3">
                       <div className="overflow-hidden rounded-[20px] border border-white/10 bg-white/5">
                         <img src={item.previewUrl} alt={item.file.name || `Upload ${index + 1}`} className="h-56 w-full object-cover" />

@@ -434,8 +434,8 @@ export default function SupportTicketsPage() {
   const keepAiActive = Boolean(ticketDetails?.keepAiActive ?? selected?.keepAiActive);
 
   return (
-    <section className="grid gap-5 xl:grid-cols-[380px_minmax(0,1fr)]">
-      <div className="rounded-[28px] border border-white/10 bg-white/5 p-5 shadow-glow">
+    <section className="grid w-full min-w-0 grid-cols-1 gap-5 xl:grid-cols-[minmax(0,380px)_minmax(0,1fr)]">
+      <div className="w-full min-w-0 rounded-[28px] border border-white/10 bg-white/5 p-4 shadow-glow sm:p-5">
         <div className="mb-4 flex items-center gap-3">
           <span className="rounded-2xl bg-brand/20 p-3 text-brand-soft"><Headphones className="h-5 w-5" /></span>
           <div>
@@ -552,12 +552,12 @@ export default function SupportTicketsPage() {
         </div>
       </div>
 
-      <div className="flex min-h-[70vh] flex-col rounded-[28px] border border-white/10 bg-white/5 p-5 shadow-glow">
+      <div className="flex min-h-[70vh] w-full min-w-0 flex-col rounded-[28px] border border-white/10 bg-white/5 p-4 shadow-glow sm:p-5">
         {selected ? <>
           <div className="flex flex-wrap items-start justify-between gap-4 border-b border-white/10 pb-4">
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
-                <p className="text-[11px] font-bold uppercase tracking-[0.2em] text-brand-soft">Ticket {selected.id}</p>
+              <p className="break-all text-[11px] font-bold uppercase tracking-[0.2em] text-brand-soft">Ticket {selected.id}</p>
                 <span className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${selectedCategoryMeta.badgeClass}`}>
                   {selectedCategoryMeta.label}
                 </span>
@@ -577,8 +577,8 @@ export default function SupportTicketsPage() {
                   </span>
                 ) : null}
               </div>
-              <h2 className="mt-1.5 text-xl font-bold">{selected.subject || 'Support request'}</h2>
-              <p className="mt-1 text-xs text-ink-300">
+              <h2 className="mt-1.5 break-words text-xl font-bold">{selected.subject || 'Support request'}</h2>
+              <p className="mt-1 break-words text-xs text-ink-300">
                 {selected.requestId ? `Request ${selected.requestId}` : 'General support'} · {selected.role || 'customer'}
                 {selected.assignedAdminUid ? ` · Assigned to ${selected.assignedAdminUid}` : ''}
               </p>
