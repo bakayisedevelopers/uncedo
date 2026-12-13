@@ -223,6 +223,8 @@ function createEmptyMlProfile(nowMs = Date.now()) {
     categoryScores: {},
     serviceScores: {},
     optionScores: {},
+    explicitFeedbackByService: {},
+    explicitFeedbackByOption: {},
     tagWeights: {},
     seasonCategoryScores: {},
     paydayCategoryScores: {},
@@ -260,6 +262,61 @@ function normalizeNestedScoreMap(nested = {}, outerLimit = 6, innerLimit = 25) {
     }
   }
   return out;
+}
+
+function normalizeExplicitFeedbackMap(raw = {}, limit = 80) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const safeCount = (value) => {
+    const number = Number(value || 0);
+    return Number.isFinite(number) ? Math.max(0, Math.min(100000, Math.round(number))) : 0;
+  };
+  const safeTimestamp = (value) => {
+    const number = Number(value || 0);
+    return Number.isFinite(number) ? Math.max(0, number) : 0;
+  };
+  return Object.fromEntries(Object.entries(raw)
+    .filter(([key, entry]) => /^[a-z0-9_-]{1,180}$/i.test(key) && entry && typeof entry === 'object')
+    .map(([key, entry]) => [key.toLowerCase(), {
+      likes: safeCount(entry.likes),
+      unlikes: safeCount(entry.unlikes),
+      lastLikeAtMs: safeTimestamp(entry.lastLikeAtMs),
+      lastUnlikeAtMs: safeTimestamp(entry.lastUnlikeAtMs),
+      lastFeedbackAtMs: safeTimestamp(entry.lastFeedbackAtMs),
+      lastFeedbackType: ['like', 'unlike'].includes(entry.lastFeedbackType) ? entry.lastFeedbackType : '',
+    }])
+    .sort((a, b) => b[1].lastFeedbackAtMs - a[1].lastFeedbackAtMs)
+    .slice(0, limit));
+}
+
+function recordExplicitFeedback(map, key, type, nowMs) {
+  if (!key || !['like', 'unlike'].includes(type)) return;
+  const previous = map[key] || { likes: 0, unlikes: 0, lastLikeAtMs: 0, lastUnlikeAtMs: 0 };
+  map[key] = {
+    ...previous,
+    likes: previous.likes + (type === 'like' ? 1 : 0),
+    unlikes: previous.unlikes + (type === 'unlike' ? 1 : 0),
+    lastLikeAtMs: type === 'like' ? nowMs : previous.lastLikeAtMs,
+    lastUnlikeAtMs: type === 'unlike' ? nowMs : previous.lastUnlikeAtMs,
+    lastFeedbackAtMs: nowMs,
+    lastFeedbackType: type,
+  };
+}
+
+function mergeExplicitFeedbackMaps(left = {}, right = {}) {
+  const merged = { ...left };
+  for (const [key, incoming] of Object.entries(right || {})) {
+    const current = merged[key] || { likes: 0, unlikes: 0, lastLikeAtMs: 0, lastUnlikeAtMs: 0, lastFeedbackAtMs: 0, lastFeedbackType: '' };
+    const incomingIsLatest = incoming.lastFeedbackAtMs > current.lastFeedbackAtMs;
+    merged[key] = {
+      likes: current.likes + incoming.likes,
+      unlikes: current.unlikes + incoming.unlikes,
+      lastLikeAtMs: Math.max(current.lastLikeAtMs, incoming.lastLikeAtMs),
+      lastUnlikeAtMs: Math.max(current.lastUnlikeAtMs, incoming.lastUnlikeAtMs),
+      lastFeedbackAtMs: Math.max(current.lastFeedbackAtMs, incoming.lastFeedbackAtMs),
+      lastFeedbackType: incomingIsLatest ? incoming.lastFeedbackType : current.lastFeedbackType,
+    };
+  }
+  return merged;
 }
 
 function normalizeMlProfile(raw = null, nowMs = Date.now()) {
@@ -330,6 +387,8 @@ function normalizeMlProfile(raw = null, nowMs = Date.now()) {
     categoryScores: pruneScoreMap(raw.categoryScores, 30),
     serviceScores: pruneScoreMap(raw.serviceScores, 50),
     optionScores: pruneScoreMap(raw.optionScores, 80),
+    explicitFeedbackByService: normalizeExplicitFeedbackMap(raw.explicitFeedbackByService, 50),
+    explicitFeedbackByOption: normalizeExplicitFeedbackMap(raw.explicitFeedbackByOption, 80),
     tagWeights: pruneScoreMap(raw.tagWeights, 90),
     seasonCategoryScores: normalizeNestedScoreMap(raw.seasonCategoryScores, 4, 25),
     paydayCategoryScores: normalizeNestedScoreMap(raw.paydayCategoryScores, 4, 25),
@@ -550,6 +609,18 @@ function recordMlInteraction(rawProfile, event = {}) {
       ...prevEng,
       skipCount: prevEng.skipCount + 1,
     };
+  }
+
+  if ((type === 'like' || type === 'unlike') && serviceId) {
+    if (!optionId && !variationKey) {
+      recordExplicitFeedback(profile.explicitFeedbackByService, serviceId, type, nowMs);
+    }
+    recordExplicitFeedback(
+      profile.explicitFeedbackByOption,
+      optionKey || buildOptionStatKey(serviceId, optionId || 'default', variationKey),
+      type,
+      nowMs,
+    );
   }
 
   if (type === 'ask') {
@@ -986,46 +1057,156 @@ function buildWhatsAppMlContextDigest(rawProfile = null, rankedServices = [], no
   const saContext = getSouthAfricanContext(nowMs);
   const profile = applyProfileDecay(normalizeMlProfile(rawProfile, nowMs), nowMs);
 
-  const topRecommendedServices = (Array.isArray(rankedServices) ? rankedServices : [])
-    .slice(0, 4)
-    .map((svc) => ({
-      id: String(svc.id || ''),
-      label: String(svc.label || svc.id || ''),
-      categoryId: String(svc.categoryId || ''),
+  const catalog = (Array.isArray(rankedServices) ? rankedServices : [])
+    .filter((service) => service && typeof service === 'object')
+    .map((service) => [sanitizeKeySegment(service.id || '', ''), service])
+    .filter(([id]) => id);
+  const catalogById = new Map(catalog);
+  const humanize = (value = '') => String(value || '')
+    .replace(/[_-]+/g, ' ')
+    .trim()
+    .replace(/\b\w/g, (char) => char.toUpperCase())
+    .slice(0, 120);
+  const serviceLabel = (serviceId) => {
+    const service = catalogById.get(serviceId);
+    return String(service?.label || humanize(serviceId)).trim().slice(0, 120);
+  };
+  const categoryLabel = (categoryId) => {
+    const service = catalog.find(([, entry]) => sanitizeKeySegment(entry.categoryId || '', '') === categoryId)?.[1];
+    return String(service?.categoryName || humanize(categoryId)).trim().slice(0, 100);
+  };
+  const optionLabel = (serviceId, optionId) => {
+    const service = catalogById.get(serviceId);
+    const option = (Array.isArray(service?.options) ? service.options : [])
+      .find((entry) => sanitizeKeySegment(entry?.id || '', '') === optionId);
+    return String(option?.title || humanize(optionId)).trim().slice(0, 120);
+  };
+  const safeDaysAgo = (timestamp) => {
+    const value = Number(timestamp || 0);
+    if (!value || value > nowMs) return null;
+    return Math.max(0, Math.floor((nowMs - value) / DAY_MS));
+  };
+
+  const topRecommendedServices = catalog.slice(0, 4)
+    .map(([id, service]) => ({
+      id,
+      label: String(service.label || humanize(id)).trim().slice(0, 120),
+      categoryId: sanitizeKeySegment(service.categoryId || '', ''),
+      categoryName: String(service.categoryName || '').trim().slice(0, 100),
     }))
     .filter((entry) => entry.id && entry.label);
 
-  let recentAbandonedService = null;
-  for (const [svcId, info] of Object.entries(profile.abandonmentByService || {})) {
+  const recentExplicitAbandonments = [];
+  const unfinishedBookingInterests = [];
+  for (const [serviceId, info] of Object.entries(profile.abandonmentByService || {})) {
     const hoursAgo = (nowMs - Number(info.lastAtMs || 0)) / HOUR_MS;
-    if (hoursAgo >= 0 && hoursAgo <= 72) {
-      if (!recentAbandonedService || hoursAgo < recentAbandonedService.hoursAgo) {
-        recentAbandonedService = {
-          id: svcId,
-          label: info.lastLabel || svcId,
-          hoursAgo: Math.round(hoursAgo),
-        };
-      }
+    const lastBookedAtMs = Number(profile.bookingsByService?.[serviceId]?.lastBookedAtMs || 0);
+    if (hoursAgo < 0 || hoursAgo > 72 || Number(info.lastAtMs || 0) <= lastBookedAtMs) continue;
+    const candidate = { id: serviceId, label: serviceLabel(serviceId), hoursAgo: Math.round(hoursAgo) };
+    if (info.pendingConversion === true) {
+      if (hoursAgo >= 0.5) unfinishedBookingInterests.push(candidate);
+    } else if (Number(info.count || 0) > 0) {
+      recentExplicitAbandonments.push(candidate);
     }
   }
+  const recentAbandonedService = recentExplicitAbandonments.sort((a, b) => a.hoursAgo - b.hoursAgo)[0] || null;
+  const unfinishedBookingInterest = unfinishedBookingInterests.sort((a, b) => a.hoursAgo - b.hoursAgo)[0] || null;
 
-  let repeatDueService = null;
-  for (const [svcId, info] of Object.entries(profile.bookingsByService || {})) {
-    const lastMs = Math.max(Number(info.lastCompletedAtMs || 0), Number(info.lastBookedAtMs || 0));
-    if (!lastMs) continue;
-    const daysAgo = (nowMs - lastMs) / DAY_MS;
-    const interval = info.intervalDays || 14;
+  const bookingEntries = Object.entries(profile.bookingsByService || {})
+    .map(([serviceId, info]) => ({
+      serviceId,
+      serviceName: serviceLabel(serviceId),
+      bookingCount: Math.max(0, Number(info.count || 0)),
+      completedCount: Math.max(0, Number(info.completedCount || 0)),
+      lastBookedDaysAgo: safeDaysAgo(info.lastBookedAtMs),
+      lastCompletedDaysAgo: safeDaysAgo(info.lastCompletedAtMs),
+      lastOptionName: info.lastOptionId ? optionLabel(serviceId, info.lastOptionId) : '',
+      lastActivityAtMs: Math.max(Number(info.lastBookedAtMs || 0), Number(info.lastCompletedAtMs || 0)),
+    }))
+    .filter((entry) => entry.bookingCount > 0 || entry.completedCount > 0);
+  const recentBookings = [...bookingEntries]
+    .sort((a, b) => b.lastActivityAtMs - a.lastActivityAtMs)
+    .slice(0, 5)
+    .map(({ lastActivityAtMs, ...entry }) => entry);
+  const mostBookedServices = [...bookingEntries]
+    .sort((a, b) => b.bookingCount - a.bookingCount || b.completedCount - a.completedCount || b.lastActivityAtMs - a.lastActivityAtMs)
+    .slice(0, 5)
+    .map(({ lastActivityAtMs, ...entry }) => entry);
+  const bookingSummary = {
+    totalBookings: bookingEntries.reduce((sum, entry) => sum + entry.bookingCount, 0),
+    totalCompleted: bookingEntries.reduce((sum, entry) => sum + entry.completedCount, 0),
+    mostBookedServices,
+    recentBookings,
+  };
+
+  const repeatDueCandidates = [];
+  for (const [serviceId, info] of Object.entries(profile.bookingsByService || {})) {
+    const completedAtMs = Number(info.lastCompletedAtMs || 0);
+    if (!completedAtMs || !Number(info.completedCount || 0)) continue;
+    const daysAgo = (nowMs - completedAtMs) / DAY_MS;
+    const interval = Number(info.intervalDays || 14);
     if (daysAgo >= interval * 0.5 && daysAgo <= interval * 2.5) {
-      if (!repeatDueService || daysAgo < repeatDueService.daysAgo) {
-        repeatDueService = {
-          id: svcId,
-          label: info.lastLabel || svcId,
-          daysAgo: Math.round(daysAgo),
-        };
-      }
+      repeatDueCandidates.push({ id: serviceId, label: serviceLabel(serviceId), daysAgo: Math.round(daysAgo) });
     }
   }
+  const repeatDueService = repeatDueCandidates.sort((a, b) => a.daysAgo - b.daysAgo)[0] || null;
 
+  const explicitPreferences = { likedServices: [], dislikedServices: [], likedOptions: [], dislikedOptions: [] };
+  const feedbackCutoffMs = nowMs - (180 * DAY_MS);
+  for (const [serviceId, feedback] of Object.entries(profile.explicitFeedbackByService || {})) {
+    if (feedback.lastFeedbackAtMs < feedbackCutoffMs || !feedback.lastFeedbackType) continue;
+    const target = feedback.lastFeedbackType === 'like' ? explicitPreferences.likedServices : explicitPreferences.dislikedServices;
+    target.push({ serviceId, serviceName: serviceLabel(serviceId) });
+  }
+  const optionFeedback = profile.explicitFeedbackByOption || {};
+  for (const [serviceId, service] of catalog) {
+    for (const option of Array.isArray(service.options) ? service.options : []) {
+      const optionId = sanitizeKeySegment(option?.id || '', '');
+      if (!optionId) continue;
+      const baseKey = buildOptionStatKey(serviceId, optionId);
+      const related = Object.entries(optionFeedback)
+        .filter(([key, feedback]) => (key === baseKey || key.startsWith(`${baseKey}__`)) && feedback.lastFeedbackAtMs >= feedbackCutoffMs)
+        .map(([key, feedback]) => ({ key, feedback }));
+      if (!related.length) continue;
+      const directions = [...new Set(related.map((row) => row.feedback.lastFeedbackType).filter((type) => ['like', 'unlike'].includes(type)))];
+      if (directions.length !== 1) continue;
+      const target = directions[0] === 'like' ? explicitPreferences.likedOptions : explicitPreferences.dislikedOptions;
+      target.push({
+        serviceName: serviceLabel(serviceId),
+        optionName: String(option.title || humanize(optionId)).trim().slice(0, 120),
+        variationSpecificSignals: related.some((row) => row.key !== baseKey),
+      });
+    }
+  }
+  for (const key of ['likedServices', 'dislikedServices', 'likedOptions', 'dislikedOptions']) {
+    explicitPreferences[key] = explicitPreferences[key].slice(0, 5);
+  }
+
+  const preferredCategories = Object.entries(profile.categoryScores || {})
+    .filter(([categoryId, score]) => {
+      const evidence = evidenceAt(profile.evidence[`cat:${categoryId}`], nowMs);
+      return score >= 1.2 && evidence.pos > 0 && evidence.pos >= evidence.neg;
+    })
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 4)
+    .map(([categoryId, score]) => ({
+      categoryName: categoryLabel(categoryId),
+      strength: score >= 3 ? 'strong' : 'emerging',
+    }));
+  const strongServiceInterests = Object.entries(profile.serviceScores || {})
+    .filter(([serviceId, score]) => {
+      const evidence = evidenceAt(profile.evidence[`svc:${serviceId}`], nowMs);
+      return score >= 1.5 && evidence.pos > 0 && evidence.pos >= evidence.neg;
+    })
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 5)
+    .map(([serviceId, score]) => ({
+      serviceName: serviceLabel(serviceId),
+      strength: score >= 3 ? 'strong' : 'emerging',
+    }));
+
+  const totalSignals = profile.totalSignals;
+  const hasHistory = totalSignals > 0 || bookingEntries.length > 0 || Object.keys(profile.explicitFeedbackByService || {}).length > 0;
   return {
     southAfricaContext: {
       season: saContext.season,
@@ -1033,10 +1214,14 @@ function buildWhatsAppMlContextDigest(rawProfile = null, rankedServices = [], no
       dayPart: saContext.dayPart,
       isWeekend: saContext.isWeekend,
     },
-    hasHistory: profile.totalSignals > 0,
-    lifecycle: serviceLifecycle(profile, nowMs),
+    hasHistory,
     topRecommendedServices,
+    strongServiceInterests,
+    preferredCategories,
+    explicitPreferences,
+    bookingSummary,
     recentAbandonedService,
+    unfinishedBookingInterest,
     repeatDueService,
   };
 }
@@ -1071,6 +1256,8 @@ function combineChannelProfiles(whatsApp, web, now = Date.now()) {
     combined[field] = { ...a[field] };
     for (const [id, value] of Object.entries(b[field])) addScore(combined[field], id, value);
   }
+  combined.explicitFeedbackByService = mergeExplicitFeedbackMaps(a.explicitFeedbackByService, b.explicitFeedbackByService);
+  combined.explicitFeedbackByOption = mergeExplicitFeedbackMaps(a.explicitFeedbackByOption, b.explicitFeedbackByOption);
   for (const field of ['seasonCategoryScores', 'paydayCategoryScores', 'paydayServiceScores']) {
     for (const [bucket, scores] of Object.entries(b[field])) {
       const merged = { ...combined[field][bucket] };
