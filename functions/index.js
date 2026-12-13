@@ -21613,13 +21613,15 @@ exports.ensureCustomerUserProfileV2 = onCall({
   if (!uid) throw new HttpsError('unauthenticated', 'Sign in to finish setting up your Uncedo account.');
   const actorHash = whatsappDiagnosticHash(uid);
   try {
-    // Read identity fields from Firebase Auth, never from callable input.
+    // Read identity defaults from Firebase Auth and verified token claims, never callable input.
     const authUser = await admin.auth().getUser(uid);
+    const brokerEmail = String(request.auth?.token?.bakayiseEmail || '').trim().slice(0, 254);
+    const brokerDisplayName = String(request.auth?.token?.bakayiseDisplayName || '').trim().slice(0, 120);
     const result = await ensureCustomerProfileRecord({
       db,
       uid,
-      email: authUser.email || '',
-      displayName: authUser.displayName || '',
+      email: authUser.email || brokerEmail,
+      displayName: authUser.displayName || brokerDisplayName,
       serverTimestamp: () => admin.firestore.FieldValue.serverTimestamp(),
     });
     logger.info('customer_profile_bootstrap_completed', { actorHash, ...result });

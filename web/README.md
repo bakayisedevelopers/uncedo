@@ -5,7 +5,7 @@ This folder contains the React + Vite customer website for Uncedo.
 ## Purpose
 
 - Public WhatsApp-focused landing page explaining that Uncedo bookings happen directly in WhatsApp without requiring an account, with a top-right `Book` button linking to `+27 60 523 9926`
-- Customer email/password sign-in and optional account linking (`/sign-in`, `/sign-up`, `/whatsapp-link`)
+- Customer email/password, Google, and Bakayise central-account sign-in/account creation, plus safe existing-account linking (`/sign-in`, `/sign-up`, `/auth/bakayise/callback`, `/whatsapp-link`)
 - Required international WhatsApp contact number during account creation; an existing account with a matching number is linked from WhatsApp only after its one-time, 24-hour link is opened
 - Google sign-in and sign-up
 - Authenticated customer profile completion using the shared `users/{uid}` profile
@@ -33,7 +33,9 @@ npm run preview
 ## Environment
 
 - Firebase client values are read from `VITE_FIREBASE_*` settings in `.env`.
+- Bakayise broker calls use the separate central Firebase app configured with public `VITE_BAKAYISE_FIREBASE_*` values for `bakayise-company`; no client secret is used in the browser.
 - The standalone admin console lives in `/admin` and uses a separate Firebase Hosting site.
+- See [`../docs/BAKAYISE_UNCEDO_BROKER_SETUP.md`](../docs/BAKAYISE_UNCEDO_BROKER_SETUP.md) for project/origin mapping, central integration and IAM setup, callback routes, and account-link recovery behavior.
 
 ## Agent Notes
 

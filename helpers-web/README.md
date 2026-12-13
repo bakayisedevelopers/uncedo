@@ -22,6 +22,7 @@ Dedicated Vite + React + Tailwind Progressive Web App (PWA) for Uncedo Helpers, 
   7. **Verification Status**: Live readiness checklist and account activation status.
 - **PWA Home-Screen Installation & Offline Support**: `vite-plugin-pwa` manifest and service worker, 192/512/maskable/Apple touch icons, offline banner, and an in-app install popup (`beforeinstallprompt` + iOS Add to Home Screen instructions).
 - **Public Policies & POPIA Notices (`/privacy-policy`, `/terms`, `/payment-pricing-policy`, `/refund-policy`, `/data-voice-policy`)**: Accessible signed-out (from landing/auth) and signed-in (from `/profile/legal`).
+- **Bakayise central account access**: Broker sign-in, explicit helper account creation with the existing onboarding, and existing-account linking after email/password or server-verified WhatsApp OTP authentication. Broker sign-in alone does not create helper membership.
 
 ## Commands
 
@@ -32,3 +33,5 @@ npm run build
 ```
 
 `npm run build` outputs directly to `../helpers/dist` (including `manifest.webmanifest`, `sw.js`, and PWA icons) and copies `index.html` to `app.html` plus `/helpers/assets/bakayise-helpers-icon.jpg` to `/helpers/dist/helpers-mark.jpg`.
+
+Set the public `VITE_BAKAYISE_FIREBASE_*` values for the separate `bakayise-company` broker app. See [`../docs/BAKAYISE_UNCEDO_BROKER_SETUP.md`](../docs/BAKAYISE_UNCEDO_BROKER_SETUP.md) for project/origin mapping, central integration and IAM setup, callbacks, and account-link recovery.

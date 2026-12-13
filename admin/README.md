@@ -10,7 +10,7 @@ This folder contains the standalone React + Vite admin application for Uncedo.
 - Inspect service photos and helper profiles
 - Suspend, restore, or remove service access
 - View customer profiles and location data that is stored in Firestore
-- Sign in with Firebase Authentication
+- Sign in with Firebase email/password or the Bakayise central account broker; link an existing account only after fresh local authentication and an existing server-issued admin claim
 
 ## Stack
 
@@ -31,11 +31,12 @@ npm run preview
 
 ## Environment
 
-The app expects the usual `VITE_FIREBASE_*` environment variables that point at the shared Uncedo Firebase project.
+The app expects the usual `VITE_FIREBASE_*` environment variables that point at the shared Uncedo Firebase project. The separate broker app uses public `VITE_BAKAYISE_FIREBASE_*` values for `bakayise-company`.
 
 ## Notes
 
 - `admin/` is deployed as a separate Firebase Hosting site.
+- See [`../docs/BAKAYISE_UNCEDO_BROKER_SETUP.md`](../docs/BAKAYISE_UNCEDO_BROKER_SETUP.md) for Firebase project/origin mapping, callback routes, central integration and IAM setup, and linking recovery.
 - The app reads helper and customer records from the shared `users` collection.
 - Service catalog data is stored in the shared `serviceCatalog` collection, with service images uploaded to Firebase Storage.
 - The services area includes both per-service image uploads and a bulk uploader that stages multiple pictures locally, then assigns each uploaded image to one or more services before saving.

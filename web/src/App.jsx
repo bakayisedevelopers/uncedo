@@ -8,6 +8,7 @@ import PaymentPricingPolicyPage from './pages/PaymentPricingPolicyPage';
 import RefundPolicyPage from './pages/RefundPolicyPage';
 import DataVoicePolicyPage from './pages/DataVoicePolicyPage';
 import AuthPage from './pages/AuthPage';
+import BakayiseCallbackPage from './pages/BakayiseCallbackPage';
 import CustomerAccountPage from './pages/CustomerAccountPage';
 import PaymentPage from './pages/PaymentPage';
 import BrowseServicesPage from './pages/BrowseServicesPage';
@@ -39,6 +40,7 @@ export default function App() {
           <Route path="/browse" element={<Navigate to="/services" replace />} />
           <Route path="/sign-in" element={<AuthPage mode="login" />} />
           <Route path="/sign-up" element={<AuthPage mode="signup" />} />
+          <Route path="/auth/bakayise/callback" element={<BakayiseCallbackPage />} />
           <Route path="/account" element={<CustomerAccountPage />} />
           <Route path="/payment" element={<PaymentPage />} />
           <Route path="/whatsapp-link" element={<WhatsAppAccountLinkPage />} />

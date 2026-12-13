@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
 import { auth, firebaseConfigured } from '../firebase/config';
 import {
@@ -9,6 +9,8 @@ import {
   signInWithGoogle,
   signOutCustomer,
   signUpWithEmail,
+  reauthenticateCustomerForBakayiseLink,
+  requireExistingCustomerProfile,
   updateCustomerProfile,
 } from '../services/authService';
 
@@ -30,8 +32,10 @@ export function AuthProvider({ children }) {
         setInitializing(false);
         return;
       }
+      setUser(null);
       try {
-        const profile = await ensureCustomerProfile(firebaseUser);
+        const profile = await requireExistingCustomerProfile(firebaseUser);
+        if (auth.currentUser?.uid !== firebaseUser.uid) return;
         const token = await firebaseUser.getIdTokenResult();
         setUser({
           firebaseUser,
@@ -41,12 +45,34 @@ export function AuthProvider({ children }) {
         });
         setAuthError('');
       } catch (error) {
-        setUser(null);
+        if (auth.currentUser?.uid !== firebaseUser.uid) return;
+        if (error?.code === 'uncedo/helper-account') await signOutCustomer().catch(() => null);
         setAuthError(error.message || 'Unable to load your account.');
       } finally {
         setInitializing(false);
       }
     });
+  }, []);
+
+  const refreshCustomerSession = useCallback(async ({ createProfile = false } = {}) => {
+    const firebaseUser = auth?.currentUser;
+    if (!firebaseUser) {
+      setUser(null);
+      return null;
+    }
+    const profile = createProfile
+      ? await ensureCustomerProfile(firebaseUser)
+      : await requireExistingCustomerProfile(firebaseUser);
+    const token = await firebaseUser.getIdTokenResult();
+    const session = {
+      firebaseUser,
+      profile,
+      whatsappAuthenticated: token.claims.whatsappAuthenticated === true
+        || Boolean(profile?.whatsappVerifiedAt && profile?.whatsappPhoneNumber),
+    };
+    setUser(session);
+    setAuthError('');
+    return session;
   }, []);
 
   const value = useMemo(() => ({
@@ -57,6 +83,8 @@ export function AuthProvider({ children }) {
     signInWithEmail,
     signInWithGoogle,
     signUpWithEmail,
+    reauthenticateCustomerForBakayiseLink,
+    refreshCustomerSession,
     signOut: signOutCustomer,
     requestAccountDeletion: async ({ reason = '' } = {}) => {
       const result = await requestCustomerAccountDeletion({ reason });
@@ -83,7 +111,7 @@ export function AuthProvider({ children }) {
       setUser((current) => current ? { ...current, profile } : current);
       return profile;
     },
-  }), [authError, initializing, user]);
+  }), [authError, initializing, refreshCustomerSession, user]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

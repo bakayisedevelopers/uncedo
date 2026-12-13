@@ -13,6 +13,7 @@ import {
 import { mapPathnameToStepId } from './utils/onboardingSteps';
 import { LandingPage } from './pages/LandingPage';
 import { AuthPage } from './pages/AuthPage';
+import { BakayiseCallbackPage } from './pages/BakayiseCallbackPage';
 import { WhatsAppLinkPage } from './pages/WhatsAppLinkPage';
 import { WhatsAppAccountDeletionPage } from './pages/WhatsAppAccountDeletionPage';
 import { OnboardingPage } from './pages/OnboardingPage';
@@ -71,8 +72,9 @@ function AppContent() {
   const pwa = usePWAInstall();
 
   useEffect(() => {
+    let unsubscribe = null;
     try {
-      const unsub = subscribeToAuthSession(
+      unsubscribe = subscribeToAuthSession(
         (sessionUser) => {
           setUser(sessionUser);
           setAuthReady(true);
@@ -82,12 +84,11 @@ function AppContent() {
           setAuthReady(true);
         },
       );
-      return () => unsub?.();
     } catch (err) {
       setAuthError(err?.message || 'Authentication initialization failed.');
       setAuthReady(true);
-      return undefined;
     }
+    return () => unsubscribe?.();
   }, []);
 
   useEffect(() => {
@@ -111,6 +112,16 @@ function AppContent() {
     window.scrollTo({ top: 0, behavior: 'auto' });
   }, []);
 
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('bakayiseAccountAction') !== 'link' || ['/sign-in', '/sign-up'].includes(pathname)) return;
+    const retainedSearch = new URLSearchParams(window.location.search);
+    retainedSearch.delete('bakayiseAccountAction');
+    const target = `${pathname}${retainedSearch.size ? `?${retainedSearch.toString()}` : ''}${window.location.hash}`;
+    setPostAuthRedirect(target === '/sign-in' ? '/home' : target);
+    navigate('/sign-in?bakayiseAccountAction=link');
+  }, [navigate, pathname]);
+
   const isOnboardingRoute = pathname === '/onboarding' || Boolean(mapPathnameToStepId(pathname));
   const profileSectionMatch = pathname.match(/^\/profile\/(details|payouts|security|legal)$/);
   const isProtectedAppRoute =
@@ -120,11 +131,15 @@ function AppContent() {
 
   useEffect(() => {
     if (authReady && (isOnboardingRoute || isProtectedAppRoute || requestMatch) && !user) {
+      const currentParams = new URLSearchParams(window.location.search);
+      const linkingBakayise = currentParams.get('bakayiseAccountAction') === 'link';
+      if (linkingBakayise && normalizePath(window.location.pathname) === '/sign-in') return;
+      currentParams.delete('bakayiseAccountAction');
       const fullIntended = typeof window !== 'undefined'
-        ? `${normalizePath(window.location.pathname)}${window.location.search}${window.location.hash}`
+        ? `${normalizePath(window.location.pathname)}${currentParams.toString() ? `?${currentParams.toString()}` : ''}${window.location.hash}`
         : pathname;
       setPostAuthRedirect(fullIntended);
-      navigate('/sign-in');
+      navigate(linkingBakayise ? '/sign-in?bakayiseAccountAction=link' : '/sign-in');
     }
   }, [authReady, isOnboardingRoute, isProtectedAppRoute, pathname, requestMatch, navigate, user]);
 
@@ -149,6 +164,13 @@ function AppContent() {
         </div>
       </div>
     );
+  } else if (pathname === '/auth/bakayise/callback') {
+    content = (
+      <BakayiseCallbackPage
+        onNavigate={navigate}
+        onAuthenticated={(sessionUser) => { setUser(sessionUser); setAuthError(''); }}
+      />
+    );
   } else if (policyKey) {
     content = <PolicyPage policyKey={policyKey} user={user} onNavigate={navigate} />;
   } else if (pathname === '/whatsapp-link') {
@@ -171,7 +193,9 @@ function AppContent() {
       <AuthPage
         initialMode={pathname === '/sign-in' ? 'signin' : 'signup'}
         user={user}
+        onAuthenticated={(sessionUser) => { setUser(sessionUser); setAuthError(''); }}
         redirectTarget={postAuthRedirect}
+        authError={authError}
         onClearRedirect={() => setPostAuthRedirect('')}
         onNavigate={navigate}
         onWhatsAppLinked={setBannerNotice}

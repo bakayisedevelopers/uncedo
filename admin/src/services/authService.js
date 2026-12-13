@@ -1,6 +1,34 @@
 import { getFirebaseClients } from '../firebase/config';
+import { reauthenticateWithCredential } from 'firebase/auth';
+import { EmailAuthProvider } from 'firebase/auth';
+import { isUserAdmin } from '../utils/admin';
 
 const REMEMBER_ME_KEY = 'uncedo_admin_remember_me';
+
+async function requireAdminClaim(user) {
+  const token = await user.getIdTokenResult(true);
+  if (!isUserAdmin(user, token?.claims || {})) throw new Error('This Firebase account does not have the existing server-issued Uncedo admin permission. Bakayise was not linked.');
+  return token.claims || {};
+}
+
+export async function reauthenticateAdminForBakayiseLink({ email, password, rememberMe = true } = {}) {
+  const clients = await getFirebaseClients();
+  if (!clients) throw new Error('Firebase is not configured for the admin app.');
+  const { auth, authModule } = clients;
+  let user = auth.currentUser;
+  if (!user) {
+    const { browserLocalPersistence, browserSessionPersistence, setPersistence, signInWithEmailAndPassword } = authModule;
+    await setPersistence(auth, rememberMe ? browserLocalPersistence : browserSessionPersistence);
+    user = (await signInWithEmailAndPassword(auth, String(email || '').trim(), String(password || ''))).user;
+  } else {
+    const normalizedEmail = String(email || '').trim().toLowerCase();
+    if (!normalizedEmail || normalizedEmail !== String(user.email || '').trim().toLowerCase()) throw new Error('Enter the email address for the currently signed-in admin account.');
+    if (!user.providerData.some((provider) => provider.providerId === 'password')) throw new Error('This admin account does not use email and password. Authenticate with its current method or contact an administrator.');
+    await reauthenticateWithCredential(user, EmailAuthProvider.credential(normalizedEmail, String(password || '')));
+  }
+  await requireAdminClaim(user);
+  return user;
+}
 
 export function getRememberMePreference() {
   try {

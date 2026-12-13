@@ -1,8 +1,69 @@
 import { firebaseConfigured, getFirebaseClients, getFunctionEndpoint } from '../firebase/config';
 import { unregisterHelperWebPushToken } from '../utils/fcmPush';
+import {
+  EmailAuthProvider,
+  reauthenticateWithCredential,
+  signInWithEmailAndPassword,
+  signInWithCustomToken,
+} from 'firebase/auth';
 
 export const HELPER_AGREEMENT_DOCUMENT_ID = 'helper_agreement';
 export const WHATSAPP_CHAT_URL = 'https://wa.me/27605239926';
+
+export async function reauthenticateHelperForBakayiseLink({ email, password } = {}) {
+  const { auth, db, firestoreModule, authModule } = await getFirebaseClients();
+  let firebaseUser = auth.currentUser;
+  const signedInForLink = !firebaseUser;
+  if (!firebaseUser) {
+    const credential = await signInWithEmailAndPassword(auth, String(email || '').trim(), String(password || ''));
+    firebaseUser = credential.user;
+  } else {
+    const normalizedEmail = String(email || '').trim().toLowerCase();
+    if (!normalizedEmail || normalizedEmail !== String(firebaseUser.email || '').trim().toLowerCase()) {
+      throw new Error('Enter the email address for the currently signed-in helper account.');
+    }
+    if (!firebaseUser.providerData.some((provider) => provider.providerId === 'password')) {
+      throw new Error('This helper account does not use email and password. Sign in with its current method or contact Uncedo support.');
+    }
+    await reauthenticateWithCredential(firebaseUser, EmailAuthProvider.credential(normalizedEmail, String(password || '')));
+  }
+  const profileSnap = await firestoreModule.getDoc(firestoreModule.doc(db, 'users', firebaseUser.uid));
+  const profile = profileSnap.exists() ? profileSnap.data() || {} : null;
+  if (!profile || !shouldTreatAsHelper(profile) || shouldBlockAsCustomer(profile)) {
+    if (signedInForLink) await authModule.signOut(auth).catch(() => null);
+    throw new Error('No existing helper profile was confirmed for this account. No identity was linked. Contact Uncedo support for account recovery.');
+  }
+  return firebaseUser;
+}
+
+export async function startHelperWhatsAppReauthentication(phoneNumber) {
+  const { functions, httpsCallable } = await getFirebaseClients();
+  const result = await httpsCallable(functions, 'startWhatsAppAuthChallenge')({
+    mode: 'login', role: 'helper', phoneNumber: requireE164PhoneNumber(phoneNumber),
+  });
+  return String(result.data?.challengeId || '');
+}
+
+export async function completeHelperWhatsAppReauthentication({ challengeId, code } = {}) {
+  const { auth, functions, httpsCallable, db, firestoreModule, authModule } = await getFirebaseClients();
+  const previousUid = auth.currentUser?.uid || '';
+  const result = await httpsCallable(functions, 'completeWhatsAppAuthChallenge')({
+    challengeId: String(challengeId || ''), code: String(code || '').trim(),
+  });
+  if (!result.data?.customToken) throw new Error('The WhatsApp verification did not return a valid account session.');
+  const credential = await signInWithCustomToken(auth, result.data.customToken);
+  if (previousUid && credential.user.uid !== previousUid) {
+    await authModule.signOut(auth).catch(() => null);
+    throw new Error('The verified WhatsApp account is a different Uncedo account. No records were merged or linked. Sign in to the intended helper account and retry.');
+  }
+  const snap = await firestoreModule.getDoc(firestoreModule.doc(db, 'users', credential.user.uid));
+  const profile = snap.exists() ? snap.data() || {} : null;
+  if (!profile || !shouldTreatAsHelper(profile) || shouldBlockAsCustomer(profile)) {
+    await authModule.signOut(auth).catch(() => null);
+    throw new Error('The verified WhatsApp account does not have an existing helper profile. Helper membership was not added. Contact Uncedo support for recovery.');
+  }
+  return credential.user;
+}
 
 function normalizeId(value = '') {
   return String(value || '')
@@ -97,56 +158,10 @@ function buildDefaultHelperProfile({ uid, email, fullName }) {
   };
 }
 
-const AUTH_PROFILE_CACHE_KEY = 'uncedo_helper_auth_profile_v1';
-
-function readCachedHelperProfile(uid) {
-  if (typeof window === 'undefined' || !uid) return null;
-  try {
-    const raw = window.localStorage.getItem(AUTH_PROFILE_CACHE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (!parsed || parsed.uid !== uid || !parsed.profile) return null;
-    if (shouldBlockAsCustomer(parsed.profile)) return null;
-    return parsed.profile;
-  } catch {
-    return null;
-  }
-}
-
-function writeCachedHelperProfile(uid, profile) {
-  if (typeof window === 'undefined' || !uid || !profile) return;
-  try {
-    window.localStorage.setItem(
-      AUTH_PROFILE_CACHE_KEY,
-      JSON.stringify({
-        uid,
-        cachedAtMs: Date.now(),
-        profile: {
-          uid,
-          email: String(profile.email || ''),
-          fullName: String(profile.fullName || ''),
-          displayName: String(profile.displayName || ''),
-          role: String(profile.role || 'helper'),
-          activeRole: String(profile.activeRole || 'helper'),
-          roles: Array.isArray(profile.roles) ? profile.roles : ['helper'],
-          providerType: String(profile.providerType || ''),
-          businessName: String(profile.businessName || ''),
-          verificationStatus: String(profile.verificationStatus || ''),
-          onlineStatus: String(profile.onlineStatus || 'offline'),
-          accountStatus: String(profile.accountStatus || ''),
-          locationSharingEnabled: Boolean(profile.locationSharingEnabled),
-        },
-      }),
-    );
-  } catch {
-    // Ignore storage quota errors
-  }
-}
-
 function clearCachedHelperProfile() {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.removeItem(AUTH_PROFILE_CACHE_KEY);
+    window.localStorage.removeItem('uncedo_helper_auth_profile_v1');
   } catch {
     // Ignore storage errors
   }
@@ -176,16 +191,7 @@ export function subscribeToAuthSession(onUser, onError) {
         onUser(null);
         return;
       }
-
-      const cachedProfile = readCachedHelperProfile(firebaseUser.uid);
-      if (cachedProfile) {
-        onUser({
-          uid: firebaseUser.uid,
-          email: firebaseUser.email || '',
-          displayName: cachedProfile.fullName || cachedProfile.displayName || firebaseUser.displayName || '',
-          profile: cachedProfile,
-        });
-      }
+      onUser(null);
 
       try {
         const snap = await firestoreModule.getDoc(firestoreModule.doc(db, 'users', firebaseUser.uid));
@@ -198,22 +204,26 @@ export function subscribeToAuthSession(onUser, onError) {
           onUser(null);
           return;
         }
-        const resolvedProfile = profile || buildDefaultHelperProfile({
-          uid: firebaseUser.uid,
-          email: firebaseUser.email || '',
-          fullName: firebaseUser.displayName || '',
-        });
-        writeCachedHelperProfile(firebaseUser.uid, resolvedProfile);
+        if (!profile) {
+          clearCachedHelperProfile();
+          onError?.(new Error('No helper profile is linked to this Firebase account. Create a helper account or contact Uncedo support; sign-in alone does not grant helper access.'));
+          return;
+        }
+        if (!shouldTreatAsHelper(profile)) {
+          clearCachedHelperProfile();
+          await authModule.signOut(auth);
+          onError?.(new Error('No helper profile is linked to this Firebase account. Create a helper account or contact Uncedo support; sign-in alone does not grant helper access.'));
+          onUser(null);
+          return;
+        }
         onUser({
           uid: firebaseUser.uid,
           email: firebaseUser.email || '',
           displayName: profile?.fullName || profile?.displayName || firebaseUser.displayName || '',
-          profile: resolvedProfile,
+          profile,
         });
       } catch (err) {
-        if (!cachedProfile) {
-          onError?.(err);
-        }
+        onError?.(err);
       }
     },
     onError,
@@ -297,11 +307,10 @@ export async function signInHelperAccount({ email, password }) {
     await authModule.signOut(auth);
     throw new Error('Customer accounts cannot sign in to Uncedo Helpers onboarding. Create or use a helper account.');
   }
-  await upsertHelperProfile({
-    uid: credential.user.uid,
-    email: credential.user.email,
-    fullName: credential.user.displayName || profile?.fullName || '',
-  });
+  if (!profile || !shouldTreatAsHelper(profile)) {
+    await authModule.signOut(auth);
+    throw new Error('No helper profile is linked to this account. Use helper account creation or contact Uncedo support; sign-in alone does not grant helper access.');
+  }
   return credential.user;
 }
 

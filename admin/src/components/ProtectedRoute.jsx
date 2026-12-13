@@ -48,6 +48,11 @@ export default function ProtectedRoute({ children }) {
   }
 
   if (!isAuthenticated) {
+    const isBakayiseLink = new URLSearchParams(location.search).get('bakayiseAccountAction') === 'link';
+    if (isBakayiseLink) {
+      const returnTo = `${location.pathname}${location.search.replace(/([?&])bakayiseAccountAction=link(&|$)/, '$1').replace(/[?&]$/, '')}`;
+      return <Navigate to={`/login?${new URLSearchParams({ bakayiseAccountAction: 'link', returnTo }).toString()}`} replace />;
+    }
     return <Navigate to="/login" replace state={{ from: location.pathname }} />;
   }
 

@@ -1,5 +1,5 @@
 import { createContext, useEffect, useMemo, useState } from 'react';
-import { getRememberMePreference, loginWithEmail, logoutUser, setRememberMePreference, subscribeToAuthChanges } from '../services/authService';
+import { getRememberMePreference, loginWithEmail, logoutUser, setRememberMePreference, subscribeToAuthChanges, reauthenticateAdminForBakayiseLink } from '../services/authService';
 
 export const AuthContext = createContext(null);
 
@@ -13,7 +13,6 @@ export function AuthProvider({ children }) {
       setUser(nextUser);
       setIsInitializing(false);
     });
-
     return () => unsubscribe?.();
   }, []);
 
@@ -24,6 +23,7 @@ export function AuthProvider({ children }) {
       isInitializing,
       rememberMe,
       login: loginWithEmail,
+      reauthenticateAdminForBakayiseLink,
       logout: logoutUser,
       setRememberMePreference: (nextValue) => {
         const normalized = Boolean(nextValue);

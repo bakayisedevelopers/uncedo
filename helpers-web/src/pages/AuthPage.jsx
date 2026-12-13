@@ -22,7 +22,12 @@ import {
   signInHelperAccount,
   signOutHelperAccount,
   signUpHelperAccount,
+  reauthenticateHelperForBakayiseLink,
+  startHelperWhatsAppReauthentication,
+  completeHelperWhatsAppReauthentication,
 } from '../services/helperDataService';
+import { startBakayiseBrokerSignIn, startBakayiseProductLink } from '../services/bakayiseBrokerService';
+import { getFirebaseClients } from '../firebase/config';
 import {
   capturePendingWhatsAppSignup,
   clearPendingWhatsAppSignup,
@@ -31,17 +36,21 @@ import {
 export function AuthPage({
   initialMode = 'signup',
   user,
+  onAuthenticated,
   redirectTarget = '',
   onClearRedirect,
   onNavigate,
   onWhatsAppLinked,
+  authError = '',
 }) {
   const [hashInfo, setHashInfo] = useState(() => capturePendingWhatsAppSignup());
   const [mode, setMode] = useState(() => {
+    if (new URLSearchParams(window.location.search).get('bakayiseAccountAction') === 'link') return 'signin';
     if (hashInfo.mode === 'signin') return 'signin';
     if (hashInfo.mode === 'signup') return 'signup';
     return initialMode;
   });
+  const bakayiseLinkIntent = !hashInfo.token && new URLSearchParams(window.location.search).get('bakayiseAccountAction') === 'link';
 
   useEffect(() => {
     const latest = capturePendingWhatsAppSignup();
@@ -68,6 +77,8 @@ export function AuthPage({
   const [phoneNumber, setPhoneNumber] = useState(hashInfo.phone || '');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [bakayiseWhatsAppChallengeId, setBakayiseWhatsAppChallengeId] = useState('');
+  const [bakayiseWhatsAppCode, setBakayiseWhatsAppCode] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [linkExpired, setLinkExpired] = useState(false);
@@ -109,12 +120,16 @@ export function AuthPage({
   };
 
   useEffect(() => {
-    if (user && !hashInfo.token && !completedLinkRef.current) {
+    if (bakayiseLinkIntent && mode !== 'signin') setMode('signin');
+  }, [bakayiseLinkIntent, mode]);
+
+  useEffect(() => {
+    if (user && !hashInfo.token && !completedLinkRef.current && !bakayiseLinkIntent) {
       const target = redirectTarget || (mode === 'signup' ? '/onboarding' : '/home');
       if (redirectTarget) onClearRedirect?.();
       onNavigate(target);
     }
-  }, [hashInfo.token, mode, onClearRedirect, onNavigate, redirectTarget, user]);
+  }, [bakayiseLinkIntent, hashInfo.token, mode, onClearRedirect, onNavigate, redirectTarget, user]);
 
   useEffect(() => {
     if (!hashInfo.token || linkingFromSubmitRef.current) return;
@@ -215,11 +230,30 @@ export function AuthPage({
     const activePhone = phoneNumber || hashInfo.phone || inspection?.phoneNumber || '';
     let signedInUser = null;
     try {
+      if (bakayiseLinkIntent) {
+        const confirmedUser = await reauthenticateHelperForBakayiseLink({ email, password });
+        const { auth } = await getFirebaseClients();
+        await startBakayiseProductLink({ auth, user: confirmedUser });
+        return;
+      }
       if (mode === 'signup') {
         signedInUser = await signUpHelperAccount({ fullName, email, password, phoneNumber: activePhone });
       } else {
         signedInUser = await signInHelperAccount({ email, password });
       }
+
+      const { db, firestoreModule } = await getFirebaseClients();
+      const profileSnap = await firestoreModule.getDoc(firestoreModule.doc(db, 'users', signedInUser.uid));
+      const profile = profileSnap.exists() ? profileSnap.data() || {} : null;
+      if (!profile || !shouldTreatAsHelper(profile) || shouldBlockAsCustomer(profile)) {
+        throw new Error('No helper profile was confirmed for this account. Helper access was not added. Contact Uncedo support for recovery.');
+      }
+      onAuthenticated?.({
+        uid: signedInUser.uid,
+        email: signedInUser.email || profile.email || '',
+        displayName: profile.fullName || signedInUser.displayName || '',
+        profile: { uid: signedInUser.uid, ...profile },
+      });
 
       if (hashInfo.token) {
         const result = await completeWhatsAppSignupLink(hashInfo.token);
@@ -263,6 +297,45 @@ export function AuthPage({
       }
     } finally {
       linkingFromSubmitRef.current = false;
+      setSubmitting(false);
+    }
+  };
+
+  const handleBakayiseAuth = async (action) => {
+    setError('');
+    setSubmitting(true);
+    try {
+      await startBakayiseBrokerSignIn({ action, returnTo: redirectTarget || (action === 'signup' ? '/onboarding' : '/home') });
+    } catch (err) {
+      const code = String(err?.code || '');
+      setError(code.includes('failed-precondition')
+        ? 'Bakayise account linking is not configured for Uncedo yet. Your helper account was not changed.'
+          : err?.message || 'Unable to start Bakayise sign-in. Please try again.');
+      setSubmitting(false);
+    }
+  };
+
+  const handleSendBakayiseWhatsAppCode = async () => {
+    setError('');
+    setSubmitting(true);
+    try {
+      const challengeId = await startHelperWhatsAppReauthentication(phoneNumber);
+      if (!challengeId) throw new Error('Unable to start WhatsApp verification. Request a new code.');
+      setBakayiseWhatsAppChallengeId(challengeId);
+    } catch (err) {
+      setError(err?.message || 'Unable to send the WhatsApp verification code.');
+    } finally { setSubmitting(false); }
+  };
+
+  const handleVerifyBakayiseWhatsAppCode = async () => {
+    setError('');
+    setSubmitting(true);
+    try {
+      const firebaseUser = await completeHelperWhatsAppReauthentication({ challengeId: bakayiseWhatsAppChallengeId, code: bakayiseWhatsAppCode });
+      const { auth } = await getFirebaseClients();
+      await startBakayiseProductLink({ auth, user: firebaseUser });
+    } catch (err) {
+      setError(err?.message || 'Unable to verify the WhatsApp account.');
       setSubmitting(false);
     }
   };
@@ -434,14 +507,18 @@ export function AuthPage({
           <div className="w-full max-w-md space-y-6">
             <div className="space-y-2">
               <p className="text-xs font-semibold uppercase tracking-[0.14em] text-tealbrand-700">
-                {user && hashInfo.token
+                {bakayiseLinkIntent
+                  ? 'Bakayise Account Linking'
+                  : user && hashInfo.token
                   ? 'WhatsApp Account Linking'
                   : mode === 'signup'
                     ? 'New Partner Registration'
                     : 'Returning Partner'}
               </p>
               <h1 className="font-display text-2xl sm:text-3xl font-bold text-ink-900 tracking-tight">
-                {user && hashInfo.token
+                {bakayiseLinkIntent
+                  ? 'Link Bakayise to your existing helper account'
+                  : user && hashInfo.token
                   ? (conflictAccount
                     ? 'Account conflict detected'
                     : linkExpired
@@ -452,7 +529,9 @@ export function AuthPage({
                   : (mode === 'signup' ? 'Create your helper account' : 'Sign in to your account')}
               </h1>
               <p className="text-sm text-ink-500 leading-relaxed">
-                {hashInfo.token
+                {bakayiseLinkIntent
+                  ? 'Authenticate with the existing helper account first. The Firebase account ID and helper records will remain unchanged.'
+                  : hashInfo.token
                   ? (user
                     ? 'Review the signed-in helper account details below before connecting your WhatsApp chat.'
                     : 'Sign in or create your helper account. Your WhatsApp number is prefilled and will link automatically right after login.')
@@ -460,7 +539,7 @@ export function AuthPage({
               </p>
             </div>
 
-            {!user && (
+            {!user && !bakayiseLinkIntent && (
               <div className="grid grid-cols-2 p-1 rounded-lg bg-well border border-border">
                 <button
                   type="button"
@@ -484,6 +563,60 @@ export function AuthPage({
                 >
                   Sign In
                 </button>
+              </div>
+            )}
+
+            {authError && (
+              <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+                {authError}
+              </div>
+            )}
+
+            {!hashInfo.token && !bakayiseLinkIntent && (
+              <div className="space-y-2 rounded-xl border border-border bg-white p-4">
+                <p className="text-sm font-semibold text-ink-900">Bakayise account</p>
+                {mode === 'signup' ? (
+                  <button type="button" disabled={submitting} onClick={() => onNavigate('/sign-in?bakayiseAccountAction=link')} className="w-full rounded-lg border border-tealbrand-700/20 bg-tealbrand-50 px-4 py-2.5 text-sm font-semibold text-tealbrand-900 transition hover:bg-tealbrand-100 disabled:opacity-50">
+                    I already have a helper account
+                  </button>
+                ) : null}
+                <button type="button" disabled={submitting} onClick={() => handleBakayiseAuth('signin')} className="w-full rounded-lg bg-ink-900 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-ink-800 disabled:opacity-50">
+                  Sign in with Bakayise
+                </button>
+                <button type="button" disabled={submitting} onClick={() => handleBakayiseAuth('signup')} className="w-full rounded-lg border border-border bg-white px-4 py-2.5 text-sm font-semibold text-ink-800 transition hover:bg-well disabled:opacity-50">
+                  Create helper account with Bakayise
+                </button>
+                <p className="text-xs leading-relaxed text-ink-500">New accounts continue through Uncedo helper onboarding. Signing in does not create helper membership.</p>
+              </div>
+            )}
+
+            {bakayiseLinkIntent && user && (
+              <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+                Signed in as {user.email || user.uid}. Confirm this account’s current password below before linking.
+              </div>
+            )}
+
+            {bakayiseLinkIntent && (
+              <div className="space-y-3 rounded-xl border border-tealbrand-600/25 bg-tealbrand-50 p-4">
+                <div>
+                  <p className="text-sm font-semibold text-tealbrand-900">Verify with WhatsApp</p>
+                  <p className="mt-1 text-xs leading-relaxed text-tealbrand-800">If WhatsApp is the current sign-in method for this helper account, a one-time code will be sent. The server checks the code and helper role before linking.</p>
+                </div>
+                <div>
+                  <label htmlFor="bakayiseWhatsAppPhone" className="mb-1.5 block text-sm font-medium text-ink-900">WhatsApp number</label>
+                  <input id="bakayiseWhatsAppPhone" type="tel" value={phoneNumber} onChange={(event) => setPhoneNumber(event.target.value)} placeholder="+27 71 234 5678" className="w-full rounded-lg border border-border bg-white px-3.5 py-2.5 text-sm text-ink-900 focus:border-tealbrand-600 focus:outline-none focus:ring-2 focus:ring-tealbrand-600/15" />
+                </div>
+                {!bakayiseWhatsAppChallengeId ? (
+                  <button type="button" disabled={submitting || !phoneNumber.trim()} onClick={handleSendBakayiseWhatsAppCode} className="w-full rounded-lg border border-tealbrand-700/20 bg-white px-4 py-2.5 text-sm font-semibold text-tealbrand-900 disabled:opacity-50">{submitting ? 'Sending code…' : 'Send one-time code'}</button>
+                ) : (
+                  <>
+                    <div>
+                      <label htmlFor="bakayiseWhatsAppCode" className="mb-1.5 block text-sm font-medium text-ink-900">6-digit code</label>
+                      <input id="bakayiseWhatsAppCode" type="text" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} value={bakayiseWhatsAppCode} onChange={(event) => setBakayiseWhatsAppCode(event.target.value.replace(/\D/g, '').slice(0, 6))} className="w-full rounded-lg border border-border bg-white px-3.5 py-2.5 text-sm text-ink-900" />
+                    </div>
+                    <button type="button" disabled={submitting || bakayiseWhatsAppCode.length !== 6} onClick={handleVerifyBakayiseWhatsAppCode} className="w-full rounded-lg bg-tealbrand-700 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50">{submitting ? 'Verifying and linking…' : 'Verify and link Bakayise'}</button>
+                  </>
+                )}
               </div>
             )}
 
@@ -849,10 +982,12 @@ export function AuthPage({
                       className="w-full py-3 px-4 rounded-lg bg-tealbrand-600 hover:bg-tealbrand-700 text-sm font-semibold text-white transition-colors disabled:opacity-50"
                     >
                       {submitting
-                        ? (mode === 'signup'
+                        ? (bakayiseLinkIntent ? 'Confirming account and linking Bakayise…' : mode === 'signup'
                           ? (hashInfo.token ? 'Creating Account & Linking WhatsApp…' : 'Creating Account…')
                           : (hashInfo.token ? 'Signing In & Linking WhatsApp…' : 'Signing In…'))
-                        : (mode === 'signup'
+                        : (bakayiseLinkIntent
+                          ? 'Authenticate and link Bakayise'
+                          : mode === 'signup'
                           ? (hashInfo.token ? 'Create Account & Link WhatsApp' : 'Create Account & Start Onboarding')
                           : (hashInfo.token ? 'Sign In & Link WhatsApp' : 'Sign In & Continue Onboarding'))}
                     </button>

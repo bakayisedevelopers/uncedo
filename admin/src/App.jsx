@@ -1,4 +1,5 @@
-import { Navigate, Route, Routes } from 'react-router-dom';
+import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
+import { useEffect } from 'react';
 import AdminShell from './components/AdminShell';
 import ProtectedRoute from './components/ProtectedRoute';
 import DashboardPage from './pages/DashboardPage';
@@ -19,12 +20,29 @@ import CustomerMessagesPage from './pages/CustomerMessagesPage';
 import HelperMessagesPage from './pages/HelperMessagesPage';
 import WhatsAppMessagesPage from './pages/WhatsAppMessagesPage';
 import PaystackDemoUploadPage from './pages/PaystackDemoUploadPage';
+import BakayiseCallbackPage from './pages/BakayiseCallbackPage';
+
+function BakayiseAccountLinkRedirect() {
+  const location = useLocation();
+  const navigate = useNavigate();
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    if (params.get('bakayiseAccountAction') !== 'link' || location.pathname === '/login') return;
+    const returnTo = `${location.pathname}${location.search.replace(/([?&])bakayiseAccountAction=link(&|$)/, '$1').replace(/[?&]$/, '')}`;
+    const next = new URLSearchParams({ bakayiseAccountAction: 'link', returnTo: returnTo || '/dashboard' });
+    navigate(`/login?${next.toString()}`, { replace: true });
+  }, [location.pathname, location.search, navigate]);
+  return null;
+}
 
 export default function App() {
   return (
+    <>
+    <BakayiseAccountLinkRedirect />
     <Routes>
       <Route path="/" element={<Navigate to="/dashboard" replace />} />
       <Route path="/login" element={<LoginPage />} />
+      <Route path="/auth/bakayise/callback" element={<BakayiseCallbackPage />} />
 
       <Route
         element={
@@ -54,5 +72,6 @@ export default function App() {
 
       <Route path="*" element={<Navigate to="/dashboard" replace />} />
     </Routes>
+    </>
   );
 }
