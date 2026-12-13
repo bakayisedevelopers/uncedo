@@ -6,81 +6,23 @@ import {
   reauthenticateWithCredential,
   signInWithEmailAndPassword,
   signInWithPopup,
-  signInWithCustomToken,
   signOut,
   updateProfile,
 } from 'firebase/auth';
 import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
+import { autoConnectBakayiseIdentity, signOutBakayiseIdentity } from './bakayiseBrokerService';
 import { auth, db, firebaseConfigured } from '../firebase/config';
-
-export async function startCustomerWhatsAppReauthentication(phoneNumber) {
-  requireFirebase();
-  const safePhone = requireE164PhoneNumber(phoneNumber);
-  const { getFunctions, httpsCallable } = await import('firebase/functions');
-  const result = await httpsCallable(getFunctions(auth.app, 'us-central1'), 'startWhatsAppAuthChallenge')({
-    mode: 'login', role: 'customer', phoneNumber: safePhone,
-  });
-  return String(result.data?.challengeId || '');
-}
-
-export async function completeCustomerWhatsAppReauthentication({ challengeId, code } = {}) {
-  requireFirebase();
-  const previousUid = auth.currentUser?.uid || '';
-  const { getFunctions, httpsCallable } = await import('firebase/functions');
-  const result = await httpsCallable(getFunctions(auth.app, 'us-central1'), 'completeWhatsAppAuthChallenge')({
-    challengeId: String(challengeId || ''), code: String(code || '').trim(),
-  });
-  if (!result.data?.customToken) throw new Error('The WhatsApp verification did not return a valid account session.');
-  const credential = await signInWithCustomToken(auth, result.data.customToken);
-  if (previousUid && credential.user.uid !== previousUid) {
-    await signOut(auth).catch(() => null);
-    throw new Error('The verified WhatsApp account is a different Uncedo account. No accounts were merged or linked. Sign in to the intended customer account and retry.');
-  }
-  await requireExistingCustomerProfile(credential.user);
-  return credential.user;
-}
-
-export async function reauthenticateCustomerForBakayiseLink({ email, password, method = 'password' } = {}) {
-  requireFirebase();
-  const currentUser = auth.currentUser;
-  if (!currentUser && method === 'google') {
-    const provider = new GoogleAuthProvider();
-    provider.setCustomParameters({ prompt: 'select_account' });
-    const credential = await signInWithPopup(auth, provider);
-    await requireExistingCustomerProfile(credential.user);
-    return { firebaseUser: credential.user };
-  }
-  if (!currentUser) {
-    const credential = await signInWithEmailAndPassword(auth, String(email || '').trim(), String(password || ''));
-    await requireExistingCustomerProfile(credential.user);
-    return { firebaseUser: credential.user };
-  }
-  if (method === 'google') {
-    if (!currentUser.providerData.some((provider) => provider.providerId === 'google.com')) throw new Error('The signed-in account does not use Google. Sign in with its current method first.');
-    const provider = new GoogleAuthProvider();
-    provider.setCustomParameters({ prompt: 'select_account' });
-    const credential = await reauthenticateWithPopup(currentUser, provider);
-    await requireExistingCustomerProfile(credential.user);
-    return { firebaseUser: credential.user };
-  }
-  const normalizedEmail = String(email || '').trim().toLowerCase();
-  if (!normalizedEmail || normalizedEmail !== String(currentUser.email || '').trim().toLowerCase()) throw new Error('Enter the email address for the currently signed-in Uncedo account.');
-  if (!currentUser.providerData.some((provider) => provider.providerId === 'password')) throw new Error('This account does not use email and password. Choose its current sign-in method or contact Uncedo support.');
-  await reauthenticateWithCredential(currentUser, EmailAuthProvider.credential(normalizedEmail, String(password || '')));
-  await requireExistingCustomerProfile(currentUser);
-  return { firebaseUser: currentUser };
-}
 
 export async function requireExistingCustomerProfile(firebaseUser) {
   const saved = await getDoc(doc(db, 'users', firebaseUser.uid));
   if (!saved.exists()) {
-    const error = new Error('No existing Uncedo customer profile was found for this account. Contact Uncedo support before linking identities.');
+    const error = new Error('No existing Uncedo customer profile was found for this account. Contact Uncedo support for account recovery.');
     error.code = 'uncedo/customer-profile-missing';
     throw error;
   }
   const profile = saved.data() || {};
   if (hasHelperRole(profile)) {
-    const error = new Error('This is a helper account. Use the Uncedo Helpers website to link it.');
+    const error = new Error('This is a helper account. Sign in through Uncedo Helpers.');
     error.code = 'uncedo/helper-account';
     throw error;
   }
@@ -165,7 +107,8 @@ export async function signInWithEmail({ email, password }) {
   requireFirebase();
   const credential = await signInWithEmailAndPassword(auth, email.trim(), password);
   const profile = await ensureCustomerProfile(credential.user);
-  return { firebaseUser: credential.user, profile };
+  const connection = await autoConnectBakayiseIdentity({ auth, user: credential.user, email, password });
+  return { firebaseUser: credential.user, profile, connectionWarning: connection.warning };
 }
 
 export async function signUpWithEmail({ name, email, password, phoneNumber }) {
@@ -191,7 +134,8 @@ export async function signUpWithEmail({ name, email, password, phoneNumber }) {
   await ensureCustomerProfile(firebaseUser);
   await saveCustomerContactNumber(safePhone);
   const profile = await ensureCustomerProfile(firebaseUser);
-  return { firebaseUser, profile };
+  const connection = await autoConnectBakayiseIdentity({ auth, user: firebaseUser, email: normalizedEmail, password });
+  return { firebaseUser, profile, connectionWarning: connection.warning };
 }
 
 export async function signInWithGoogle({ phoneNumber = '' } = {}) {
@@ -202,7 +146,8 @@ export async function signInWithGoogle({ phoneNumber = '' } = {}) {
   await ensureCustomerProfile(credential.user);
   if (String(phoneNumber || '').trim()) await saveCustomerContactNumber(phoneNumber);
   const profile = await ensureCustomerProfile(credential.user);
-  return { firebaseUser: credential.user, profile };
+  const connection = await autoConnectBakayiseIdentity({ auth, user: credential.user, googleCredential: GoogleAuthProvider.credentialFromResult(credential) });
+  return { firebaseUser: credential.user, profile, connectionWarning: connection.warning };
 }
 
 export async function completeWhatsAppSignupLink({ token }) {
@@ -248,7 +193,7 @@ export async function updateCustomerProfile(uid, updates) {
 
 export async function signOutCustomer() {
   requireFirebase();
-  await signOut(auth);
+  await Promise.all([signOut(auth), signOutBakayiseIdentity()]);
 }
 
 export async function requestCustomerAccountDeletion({ reason = '' } = {}) {

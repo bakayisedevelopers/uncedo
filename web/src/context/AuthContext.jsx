@@ -9,7 +9,6 @@ import {
   signInWithGoogle,
   signOutCustomer,
   signUpWithEmail,
-  reauthenticateCustomerForBakayiseLink,
   requireExistingCustomerProfile,
   updateCustomerProfile,
 } from '../services/authService';
@@ -83,8 +82,7 @@ export function AuthProvider({ children }) {
     signInWithEmail,
     signInWithGoogle,
     signUpWithEmail,
-    reauthenticateCustomerForBakayiseLink,
-    refreshCustomerSession,
+      refreshCustomerSession,
     signOut: signOutCustomer,
     requestAccountDeletion: async ({ reason = '' } = {}) => {
       const result = await requestCustomerAccountDeletion({ reason });

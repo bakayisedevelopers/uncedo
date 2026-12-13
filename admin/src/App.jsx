@@ -22,23 +22,9 @@ import WhatsAppMessagesPage from './pages/WhatsAppMessagesPage';
 import PaystackDemoUploadPage from './pages/PaystackDemoUploadPage';
 import BakayiseCallbackPage from './pages/BakayiseCallbackPage';
 
-function BakayiseAccountLinkRedirect() {
-  const location = useLocation();
-  const navigate = useNavigate();
-  useEffect(() => {
-    const params = new URLSearchParams(location.search);
-    if (params.get('bakayiseAccountAction') !== 'link' || location.pathname === '/login') return;
-    const returnTo = `${location.pathname}${location.search.replace(/([?&])bakayiseAccountAction=link(&|$)/, '$1').replace(/[?&]$/, '')}`;
-    const next = new URLSearchParams({ bakayiseAccountAction: 'link', returnTo: returnTo || '/dashboard' });
-    navigate(`/login?${next.toString()}`, { replace: true });
-  }, [location.pathname, location.search, navigate]);
-  return null;
-}
-
 export default function App() {
   return (
     <>
-    <BakayiseAccountLinkRedirect />
     <Routes>
       <Route path="/" element={<Navigate to="/dashboard" replace />} />
       <Route path="/login" element={<LoginPage />} />

@@ -1,69 +1,9 @@
 import { firebaseConfigured, getFirebaseClients, getFunctionEndpoint } from '../firebase/config';
 import { unregisterHelperWebPushToken } from '../utils/fcmPush';
-import {
-  EmailAuthProvider,
-  reauthenticateWithCredential,
-  signInWithEmailAndPassword,
-  signInWithCustomToken,
-} from 'firebase/auth';
+import { autoConnectBakayiseIdentity, signOutBakayiseIdentity } from './bakayiseBrokerService';
 
 export const HELPER_AGREEMENT_DOCUMENT_ID = 'helper_agreement';
 export const WHATSAPP_CHAT_URL = 'https://wa.me/27605239926';
-
-export async function reauthenticateHelperForBakayiseLink({ email, password } = {}) {
-  const { auth, db, firestoreModule, authModule } = await getFirebaseClients();
-  let firebaseUser = auth.currentUser;
-  const signedInForLink = !firebaseUser;
-  if (!firebaseUser) {
-    const credential = await signInWithEmailAndPassword(auth, String(email || '').trim(), String(password || ''));
-    firebaseUser = credential.user;
-  } else {
-    const normalizedEmail = String(email || '').trim().toLowerCase();
-    if (!normalizedEmail || normalizedEmail !== String(firebaseUser.email || '').trim().toLowerCase()) {
-      throw new Error('Enter the email address for the currently signed-in helper account.');
-    }
-    if (!firebaseUser.providerData.some((provider) => provider.providerId === 'password')) {
-      throw new Error('This helper account does not use email and password. Sign in with its current method or contact Uncedo support.');
-    }
-    await reauthenticateWithCredential(firebaseUser, EmailAuthProvider.credential(normalizedEmail, String(password || '')));
-  }
-  const profileSnap = await firestoreModule.getDoc(firestoreModule.doc(db, 'users', firebaseUser.uid));
-  const profile = profileSnap.exists() ? profileSnap.data() || {} : null;
-  if (!profile || !shouldTreatAsHelper(profile) || shouldBlockAsCustomer(profile)) {
-    if (signedInForLink) await authModule.signOut(auth).catch(() => null);
-    throw new Error('No existing helper profile was confirmed for this account. No identity was linked. Contact Uncedo support for account recovery.');
-  }
-  return firebaseUser;
-}
-
-export async function startHelperWhatsAppReauthentication(phoneNumber) {
-  const { functions, httpsCallable } = await getFirebaseClients();
-  const result = await httpsCallable(functions, 'startWhatsAppAuthChallenge')({
-    mode: 'login', role: 'helper', phoneNumber: requireE164PhoneNumber(phoneNumber),
-  });
-  return String(result.data?.challengeId || '');
-}
-
-export async function completeHelperWhatsAppReauthentication({ challengeId, code } = {}) {
-  const { auth, functions, httpsCallable, db, firestoreModule, authModule } = await getFirebaseClients();
-  const previousUid = auth.currentUser?.uid || '';
-  const result = await httpsCallable(functions, 'completeWhatsAppAuthChallenge')({
-    challengeId: String(challengeId || ''), code: String(code || '').trim(),
-  });
-  if (!result.data?.customToken) throw new Error('The WhatsApp verification did not return a valid account session.');
-  const credential = await signInWithCustomToken(auth, result.data.customToken);
-  if (previousUid && credential.user.uid !== previousUid) {
-    await authModule.signOut(auth).catch(() => null);
-    throw new Error('The verified WhatsApp account is a different Uncedo account. No records were merged or linked. Sign in to the intended helper account and retry.');
-  }
-  const snap = await firestoreModule.getDoc(firestoreModule.doc(db, 'users', credential.user.uid));
-  const profile = snap.exists() ? snap.data() || {} : null;
-  if (!profile || !shouldTreatAsHelper(profile) || shouldBlockAsCustomer(profile)) {
-    await authModule.signOut(auth).catch(() => null);
-    throw new Error('The verified WhatsApp account does not have an existing helper profile. Helper membership was not added. Contact Uncedo support for recovery.');
-  }
-  return credential.user;
-}
 
 function normalizeId(value = '') {
   return String(value || '')
@@ -295,6 +235,8 @@ export async function signUpHelperAccount({ fullName, email, password, phoneNumb
     fullName: cleanName,
     phoneNumber: safePhone,
   });
+  const connection = await autoConnectBakayiseIdentity({ auth, user: credential.user, email, password });
+  if (connection.warning) console.info(connection.warning);
   return credential.user;
 }
 
@@ -311,6 +253,8 @@ export async function signInHelperAccount({ email, password }) {
     await authModule.signOut(auth);
     throw new Error('No helper profile is linked to this account. Use helper account creation or contact Uncedo support; sign-in alone does not grant helper access.');
   }
+  const connection = await autoConnectBakayiseIdentity({ auth, user: credential.user, email, password });
+  if (connection.warning) console.info(connection.warning);
   return credential.user;
 }
 
@@ -318,7 +262,7 @@ export async function signOutHelperAccount() {
   clearCachedHelperProfile();
   const { auth, authModule } = getFirebaseClients();
   await unregisterHelperWebPushToken(auth.currentUser?.uid || '').catch(() => false);
-  await authModule.signOut(auth);
+  await Promise.all([authModule.signOut(auth), signOutBakayiseIdentity()]);
 }
 
 export async function inspectWhatsAppSignupLink(token) {

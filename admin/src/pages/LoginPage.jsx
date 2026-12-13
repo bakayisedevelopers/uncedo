@@ -2,8 +2,8 @@ import { useState } from 'react';
 import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { ArrowRight, Lock, Mail } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
-import { getFirebaseClients, hasFirebaseEnv, missingFirebaseEnvKeys } from '../firebase/config';
-import { startBakayiseBrokerSignIn, startBakayiseProductLink } from '../services/bakayiseBrokerService';
+import { hasFirebaseEnv, missingFirebaseEnvKeys } from '../firebase/config';
+import { startBakayiseBrokerSignIn } from '../services/bakayiseBrokerService';
 
 export default function LoginPage() {
   const [email, setEmail] = useState('');
@@ -17,9 +17,7 @@ export default function LoginPage() {
     login,
     isAuthenticated,
     setRememberMePreference,
-    reauthenticateAdminForBakayiseLink,
   } = useAuth();
-  const linkIntent = new URLSearchParams(location.search).get('bakayiseAccountAction') === 'link';
   const returnToParam = new URLSearchParams(location.search).get('returnTo') || location.state?.from || '/dashboard';
   const returnTo = returnToParam.startsWith('/') && !returnToParam.startsWith('//') ? returnToParam : '/dashboard';
 
@@ -30,12 +28,6 @@ export default function LoginPage() {
     try {
       setIsSubmitting(true);
       setRememberMePreference(rememberMe);
-      if (linkIntent) {
-        const localUser = await reauthenticateAdminForBakayiseLink({ email, password, rememberMe });
-        const { auth } = await getFirebaseClients();
-        await startBakayiseProductLink({ auth, user: localUser });
-        return;
-      }
       await login({ email, password, rememberMe });
       navigate(returnTo, { replace: true });
     } catch (submissionError) {
@@ -59,7 +51,7 @@ export default function LoginPage() {
     }
   };
 
-  if (isAuthenticated && !linkIntent) {
+  if (isAuthenticated) {
     return <Navigate to="/dashboard" replace />;
   }
 
@@ -103,10 +95,9 @@ export default function LoginPage() {
         </div>
 
         <div className="rounded-[32px] border border-white/10 bg-white/5 p-6 shadow-glow backdrop-blur sm:p-8">
-          <h2 className="text-2xl font-bold tracking-tight text-white">{linkIntent ? 'Link Bakayise account' : 'Sign in'}</h2>
-          <p className="mt-2 text-sm text-ink-200">{linkIntent ? 'Authenticate with the existing admin account you want to keep. Its UID and server-issued admin permission stay unchanged.' : 'Use your admin-enabled Firebase account.'}</p>
+          <h2 className="text-2xl font-bold tracking-tight text-white">Sign in</h2>
+          <p className="mt-2 text-sm text-ink-200">Use your admin-enabled Firebase account.</p>
 
-          {isAuthenticated && linkIntent ? <p className="mt-4 rounded-2xl border border-amber-300/20 bg-amber-300/10 p-3 text-sm text-amber-100">Signed in as {email || 'your current account'}. Re-enter its password to confirm.</p> : null}
           {!hasFirebaseEnv ? (
             <div className="mt-5 rounded-2xl border border-amber-400/20 bg-amber-400/10 p-4 text-sm text-amber-100">
               Missing Firebase environment variables: {missingFirebaseEnvKeys.join(', ')}.
@@ -167,25 +158,17 @@ export default function LoginPage() {
               disabled={isSubmitting}
               className="inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-brand px-4 py-3.5 text-sm font-bold text-white transition hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-60"
             >
-              {isSubmitting ? (linkIntent ? 'Confirming account and linking…' : 'Signing in...') : linkIntent ? 'Authenticate and link Bakayise' : 'Open admin console'}
+              {isSubmitting ? 'Signing in...' : 'Open admin console'}
               <ArrowRight className="h-4 w-4" />
             </button>
           </form>
-          {!linkIntent ? (
-            <>
+          <>
               <div className="my-5 flex items-center gap-3 text-xs font-semibold uppercase tracking-wider text-ink-300"><span className="h-px flex-1 bg-white/10" />or<span className="h-px flex-1 bg-white/10" /></div>
               <button type="button" disabled={isSubmitting || !hasFirebaseEnv} onClick={handleBakayiseSignIn} className="inline-flex w-full items-center justify-center gap-2 rounded-2xl border border-white/15 bg-white/10 px-4 py-3.5 text-sm font-bold text-white transition hover:bg-white/15 disabled:cursor-not-allowed disabled:opacity-60">
                 Continue with Bakayise
               </button>
-              <p className="mt-4 text-center text-sm text-ink-200">
-                Already have an Uncedo admin account?{' '}
-                <button type="button" onClick={() => navigate('/login?bakayiseAccountAction=link', { replace: true })} className="font-bold text-white underline underline-offset-2">
-                  I already have an account
-                </button>
-              </p>
               <p className="mt-3 text-center text-xs leading-relaxed text-ink-300">Bakayise sign-in does not grant admin access. Existing server-issued admin claims remain required.</p>
-            </>
-          ) : null}
+          </>
         </div>
       </div>
     </div>

@@ -15,17 +15,6 @@ export default function BakayiseCallbackPage() {
       try {
         const clients = await getFirebaseClients();
         const result = await completeBakayiseBrokerCallback({ auth: clients?.auth });
-        if (result.kind === 'link-return') {
-          if (clients.auth?.currentUser?.uid !== result.uid) {
-            throw new Error('The original Uncedo admin session is no longer active. No account was merged. Sign in to the intended admin account and retry linking.');
-          }
-          const token = await clients.auth.currentUser.getIdTokenResult(true);
-          if (!isUserAdmin(clients.auth.currentUser, token.claims || {})) {
-            throw new Error('The original account no longer has its server-issued admin permission. Bakayise did not change admin access.');
-          }
-          if (active) setMessage('You returned from Bakayise. The original admin account is still signed in.');
-          return;
-        }
         const token = await result.user.getIdTokenResult(true);
         if (!isUserAdmin(result.user, token.claims || {})) {
           await clients.authModule.signOut(clients.auth).catch(() => null);
@@ -47,7 +36,6 @@ export default function BakayiseCallbackPage() {
         <p className="mt-3 text-sm leading-6 text-ink-200">{error || message}</p>
         {error ? (
           <div className="mt-6 flex flex-col gap-3">
-            <button type="button" onClick={() => navigate('/login?bakayiseAccountAction=link')} className="rounded-2xl bg-brand px-4 py-3 text-sm font-bold text-white">I already have an admin account</button>
             <button type="button" onClick={() => navigate('/login')} className="text-sm font-semibold text-ink-200 underline">Return to sign-in</button>
           </div>
         ) : (

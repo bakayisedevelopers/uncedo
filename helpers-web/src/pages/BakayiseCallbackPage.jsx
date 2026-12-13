@@ -19,23 +19,13 @@ export function BakayiseCallbackPage({ onNavigate, onAuthenticated }) {
       try {
         const { auth, db, firestoreModule } = await getFirebaseClients();
         const result = await completeBakayiseBrokerCallback({ auth });
-        if (result.kind === 'link-return') {
-          if (auth?.currentUser?.uid !== result.uid) {
-            throw new Error('The original Uncedo helper account is no longer signed in. No account was merged. Sign in to the account you intended to keep and retry linking.');
-          }
-          if (active) {
-            setMessage('You returned from Bakayise. Your original helper account is still signed in.');
-            setReturnTo(result.returnTo || '/home');
-          }
-          return;
-        }
         const snap = await firestoreModule.getDoc(firestoreModule.doc(db, 'users', result.user.uid));
         const existing = snap.exists() ? snap.data() || {} : null;
         let profile = existing;
         if (result.action === 'signup') {
           if (existing && !shouldTreatAsHelper(existing)) {
             await signOutHelperAccount().catch(() => null);
-            throw new Error('This Uncedo identity already has a different local account. No helper role was added. Use the existing-account linking path or contact support.');
+            throw new Error('This Uncedo identity is already linked to a different local account. No helper role was added. Sign in to the existing helper account or contact support.');
           }
           profile = await upsertHelperProfile({
             uid: result.user.uid,
@@ -44,7 +34,7 @@ export function BakayiseCallbackPage({ onNavigate, onAuthenticated }) {
           });
         } else if (!profile || !shouldTreatAsHelper(profile) || shouldBlockAsCustomer(profile)) {
           await signOutHelperAccount().catch(() => null);
-          throw new Error('No existing helper profile is linked to this Bakayise identity. If you already have a helper account, use “I already have an account” before creating a new one.');
+          throw new Error('No helper profile is linked to this Bakayise identity. Sign in to the existing helper account with its current sign-in method; Bakayise will connect it automatically after sign-in.');
         }
         if (!active) return;
         onAuthenticated?.({
@@ -70,7 +60,7 @@ export function BakayiseCallbackPage({ onNavigate, onAuthenticated }) {
         <p className="mt-3 text-sm leading-6 text-ink-600">{error || message}</p>
         {error ? (
           <div className="mt-6 flex flex-col gap-3">
-            <button type="button" onClick={() => onNavigate('/sign-in?bakayiseAccountAction=link')} className="rounded-xl bg-tealbrand-700 px-4 py-3 font-semibold text-white">I already have a helper account</button>
+            <button type="button" onClick={() => onNavigate('/sign-in')} className="rounded-xl bg-tealbrand-700 px-4 py-3 font-semibold text-white">Sign in to an existing helper account</button>
             <button type="button" onClick={() => onNavigate('/sign-up')} className="text-sm font-semibold text-tealbrand-700 underline">Create a new helper account</button>
           </div>
         ) : (

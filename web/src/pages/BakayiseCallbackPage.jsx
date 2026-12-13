@@ -23,16 +23,6 @@ export default function BakayiseCallbackPage() {
         const result = await completeBakayiseBrokerCallback({ auth });
         callbackResult = result;
         if (result.returnTo) setReturnTo(result.returnTo);
-        if (result.kind === 'link-return') {
-          if (auth?.currentUser?.uid !== result.uid) {
-            throw new Error('The original Uncedo account is no longer signed in. No account was merged. Sign in to the account you intended to keep and retry linking.');
-          }
-          if (active) {
-            setMessage('You returned from Bakayise. Your original Uncedo account is still signed in.');
-            setReturnTo(result.returnTo || '/account');
-          }
-          return;
-        }
         if (result.action === 'signup') {
           if (auth?.currentUser?.uid === result.user.uid) {
             setPendingCustomerUser(result.user);
@@ -48,7 +38,7 @@ export default function BakayiseCallbackPage() {
             await requireExistingCustomerProfile(result.user);
           } catch (profileError) {
             await signOutCustomer().catch(() => null);
-            throw new Error('No existing Uncedo customer account is linked to this Bakayise identity. If you already have an Uncedo account, use “I already have an account” to link it before creating another account.');
+            throw new Error('No Uncedo customer profile is linked to this Bakayise identity yet. Sign in to your existing Uncedo account with its current sign-in method; Bakayise will connect it automatically after sign-in.');
           }
         }
         if (!active) return;
@@ -104,7 +94,7 @@ export default function BakayiseCallbackPage() {
           </div>
         ) : error ? (
           <div className="mt-6 flex flex-col gap-3">
-            <Link className="rounded-xl bg-brand px-5 py-3 font-bold text-white" to="/sign-in?bakayiseAccountAction=link">I already have an Uncedo account</Link>
+            <Link className="rounded-xl bg-brand px-5 py-3 font-bold text-white" to="/sign-in">Sign in to an existing Uncedo account</Link>
             <Link className="text-sm font-semibold text-brand underline" to="/sign-up">Create a new Uncedo account</Link>
           </div>
         ) : returnTo ? (

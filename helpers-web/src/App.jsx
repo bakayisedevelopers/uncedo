@@ -112,16 +112,6 @@ function AppContent() {
     window.scrollTo({ top: 0, behavior: 'auto' });
   }, []);
 
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    if (params.get('bakayiseAccountAction') !== 'link' || ['/sign-in', '/sign-up'].includes(pathname)) return;
-    const retainedSearch = new URLSearchParams(window.location.search);
-    retainedSearch.delete('bakayiseAccountAction');
-    const target = `${pathname}${retainedSearch.size ? `?${retainedSearch.toString()}` : ''}${window.location.hash}`;
-    setPostAuthRedirect(target === '/sign-in' ? '/home' : target);
-    navigate('/sign-in?bakayiseAccountAction=link');
-  }, [navigate, pathname]);
-
   const isOnboardingRoute = pathname === '/onboarding' || Boolean(mapPathnameToStepId(pathname));
   const profileSectionMatch = pathname.match(/^\/profile\/(details|payouts|security|legal)$/);
   const isProtectedAppRoute =
@@ -132,14 +122,9 @@ function AppContent() {
   useEffect(() => {
     if (authReady && (isOnboardingRoute || isProtectedAppRoute || requestMatch) && !user) {
       const currentParams = new URLSearchParams(window.location.search);
-      const linkingBakayise = currentParams.get('bakayiseAccountAction') === 'link';
-      if (linkingBakayise && normalizePath(window.location.pathname) === '/sign-in') return;
-      currentParams.delete('bakayiseAccountAction');
-      const fullIntended = typeof window !== 'undefined'
-        ? `${normalizePath(window.location.pathname)}${currentParams.toString() ? `?${currentParams.toString()}` : ''}${window.location.hash}`
-        : pathname;
+      const fullIntended = `${normalizePath(window.location.pathname)}${currentParams.toString() ? `?${currentParams.toString()}` : ''}${window.location.hash}`;
       setPostAuthRedirect(fullIntended);
-      navigate(linkingBakayise ? '/sign-in?bakayiseAccountAction=link' : '/sign-in');
+      navigate('/sign-in');
     }
   }, [authReady, isOnboardingRoute, isProtectedAppRoute, pathname, requestMatch, navigate, user]);
 
