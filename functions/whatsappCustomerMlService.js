@@ -7,6 +7,8 @@ const {
   sanitizeKeySegment,
 } = require('./feedRecommendationEngine');
 
+const { includeLinkedWebProfile } = require('./webRecommendationProfile');
+
 const PROFILE_COLLECTION = 'whatsappCustomerProfiles';
 const STALE_DRAFT_MS = 25 * 60 * 1000;
 
@@ -41,10 +43,8 @@ function resolveRequestServiceMeta(request = {}) {
       ?? 0,
   );
   const title = String(
-    request.serviceSummary
-      || request.selectedOptionTitle
+    request.selectedOptionTitle
       || payload.selectedOptionTitle
-      || request.subject
       || serviceId
       || '',
   ).trim();
@@ -171,7 +171,7 @@ async function getOrInitWhatsAppMlProfile({
   const profileRef = db.collection(PROFILE_COLLECTION).doc(cleanId);
   const snap = await profileRef.get().catch(() => null);
   if (snap?.exists) {
-    return normalizeMlProfile(snap.data() || {}, nowMs);
+    return includeLinkedWebProfile(db, cleanId, identity, normalizeMlProfile(snap.data(), nowMs), nowMs);
   }
 
   const bootstrapped = await bootstrapWhatsAppMlProfile({
@@ -181,16 +181,13 @@ async function getOrInitWhatsAppMlProfile({
     nowMs,
   });
 
-  await profileRef.set({
-    ...bootstrapped,
-    identityId: cleanId,
-    bootstrappedAtMs: nowMs,
-    ...(admin?.firestore?.FieldValue?.serverTimestamp
-      ? { updatedAt: admin.firestore.FieldValue.serverTimestamp() }
-      : {}),
-  }, { merge: true }).catch(() => null);
-
-  return bootstrapped;
+  const profile = await db.runTransaction(async transaction => {
+    const existing = await transaction.get(profileRef);
+    if (existing.exists) return normalizeMlProfile(existing.data(), nowMs);
+    transaction.set(profileRef, { ...bootstrapped, identityId: cleanId, bootstrappedAtMs: nowMs });
+    return bootstrapped;
+  });
+  return includeLinkedWebProfile(db, cleanId, identity, profile, nowMs);
 }
 
 async function recordWhatsAppMlEvent({
@@ -224,7 +221,7 @@ async function recordWhatsAppMlEvent({
         ...(admin?.firestore?.FieldValue?.serverTimestamp
           ? { updatedAt: admin.firestore.FieldValue.serverTimestamp() }
           : {}),
-      }, { merge: true });
+      });
       return next;
     });
   }
@@ -235,7 +232,7 @@ async function recordWhatsAppMlEvent({
   await profileRef.set({
     ...next,
     identityId: cleanId,
-  }, { merge: true });
+  });
   return next;
 }
 

@@ -1,3 +1,4 @@
+import { syncWebPreferences } from '../services/webPreferenceSync';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import ServiceReelsView from '../components/ServiceReelsView';
@@ -14,6 +15,7 @@ import {
   mergeItemsWithStatsMap,
   mergeLikedServiceOptionIdSets,
   rankFeedItems,
+  variationContext,
   recordDeviceMlEvent,
   saveLikedServiceOptionIds,
   saveUserLikedServiceOptionIds,
@@ -22,7 +24,8 @@ import {
 } from '../services/serviceCatalogWebService';
 
 export default function HomeReelsPage() {
-  const { user } = useAuth();
+  const { user, initializing } = useAuth();
+  const [readyForUid, setReadyForUid] = useState(null);
   const signedInUid = String(user?.firebaseUser?.uid || '').trim();
   const [searchParams, setSearchParams] = useSearchParams();
   const [options, setOptions] = useState([]);
@@ -39,6 +42,7 @@ export default function HomeReelsPage() {
   const [blockedServiceIds, setBlockedServiceIds] = useState(() => new Set());
 
   const initializedFeedRef = useRef(false);
+  const lastViewedIdRef = useRef('');
   const statusTimerRef = useRef(0);
   const usingLiveFeedRef = useRef(false);
 
@@ -155,9 +159,32 @@ export default function HomeReelsPage() {
     return mergeItemsWithStatsMap(filtered, liveStatsMap);
   }, [blockedServiceIds, brokenImageIds, liveStatsMap, options, publishedServiceIds]);
 
+  useEffect(() => {
+    if (initializing) return;
+    let active = true;
+    initializedFeedRef.current = false;
+    setReadyForUid(null);
+    // A slow or offline sync must not block the first page of recommendations.
+    const fallback = setTimeout(() => { if (active) setReadyForUid(signedInUid); }, 750);
+    syncWebPreferences(signedInUid).finally(() => {
+      clearTimeout(fallback);
+      if (!active) return;
+      setReadyForUid(signedInUid);
+      // If the cached feed is already visible, personalize only the unseen tail.
+      if (initializedFeedRef.current) {
+        const profile = loadDeviceMlProfile();
+        setFeedItems(previous => {
+          const end = Math.max(1, previous.findIndex(item => item.id === lastViewedIdRef.current) + 1);
+          return [...previous.slice(0, end), ...rankFeedItems(previous.slice(end), profile)];
+        });
+      }
+    });
+    return () => { active = false; clearTimeout(fallback); };
+  }, [signedInUid, initializing]);
+
   // Sync catalog updates without jolting active order once initialized
   useEffect(() => {
-    if (loading) return;
+    if (loading || initializing || readyForUid !== signedInUid) return;
     if (!validOptions.length) {
       setFeedItems([]);
       return;
@@ -193,7 +220,7 @@ export default function HomeReelsPage() {
       const newlyAdded = validOptions.filter((entry) => !presentIds.has(entry.id));
       return [...updated, ...newlyAdded];
     });
-  }, [activeSearchQuery, loading, searchParams, validOptions]);
+  }, [activeSearchQuery, loading, initializing, readyForUid, signedInUid, searchParams, validOptions]);
 
   const showBanner = useCallback((message) => {
     window.clearTimeout(statusTimerRef.current);
@@ -277,6 +304,7 @@ export default function HomeReelsPage() {
         query: cleanQuery,
         serviceId: prioritizedMatch?.serviceId || '',
         optionId: prioritizedMatch?.optionId || '',
+        ...(priorityId && prioritizedMatch ? variationContext(prioritizedMatch) : {}),
         categoryId: prioritizedMatch?.categoryId || '',
         title: prioritizedMatch?.title || '',
         categoryName: prioritizedMatch?.categoryName || '',
@@ -327,6 +355,7 @@ export default function HomeReelsPage() {
   const handleActiveItemChange = useCallback(
     (item) => {
       if (!item?.id) return;
+      lastViewedIdRef.current = item.id;
       if (String(searchParams.get('service') || '') !== item.id) {
         syncServiceParam(item.id);
       }
@@ -356,7 +385,7 @@ export default function HomeReelsPage() {
     [showBanner],
   );
 
-  if (loading) {
+  if (loading || initializing || readyForUid !== signedInUid) {
     return (
       <div className="fixed inset-0 z-30 flex items-center justify-center bg-zinc-950 text-white md:p-4">
         <div className="relative h-full w-full overflow-hidden bg-zinc-900 md:h-[calc(100dvh-2rem)] md:max-w-[440px] md:rounded-3xl md:border md:border-white/15">

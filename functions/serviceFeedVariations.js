@@ -12,6 +12,7 @@ const {
   isQuestionApplicable,
   normalizeAndValidateAnswers,
 } = require('./serviceRequestPricing');
+const { variationContext } = require('./feedRecommendationEngine');
 
 const WHATSAPP_BOOK_PHONE = '27605239926';
 const WEB_FEED_BATCHES_COLLECTION = 'webFeedQuoteBatches';
@@ -679,8 +680,11 @@ async function persistWebFeedQuoteBatch({
 
   for (const item of items) {
     const varKey = buildCompactBatchVariationKey(item);
+    const mlVariation = variationContext(item);
     variationsByKey[varKey] = {
       id: item.id,
+      catalogVariationKey: mlVariation.variationKey || '',
+      choiceTokens: mlVariation.choiceTokens,
       categoryId: item.categoryId,
       serviceId: item.serviceId,
       serviceIds: Array.isArray(item.serviceIds) ? item.serviceIds : [item.serviceId],
@@ -773,6 +777,8 @@ async function resolveWebFeedQuoteLock({ db, text = '', nowMs = Date.now() } = {
       fullRef: ref,
       batchId,
       variationKey,
+      catalogVariationKey: String(entry.catalogVariationKey || '').trim().toLowerCase(),
+      choiceTokens: Array.isArray(entry.choiceTokens) ? entry.choiceTokens.slice(0, 12) : [],
       serviceId: String(entry.serviceId || '').trim().toLowerCase(),
       serviceIds: Array.isArray(entry.serviceIds) ? entry.serviceIds : [entry.serviceId].filter(Boolean),
       selectedPackageId: String(entry.selectedPackageId || '').trim().toLowerCase(),
@@ -907,7 +913,7 @@ function validateAndQuoteWebFeedSelection({
   };
 }
 
-function resolveBranchVariationKeyFromAnswers({
+function resolveBranchVariationContextFromAnswers({
   entries = [],
   service = null,
   serviceId = '',
@@ -918,7 +924,7 @@ function resolveBranchVariationKeyFromAnswers({
   const cleanAnswersInput = structuredAnswers && typeof structuredAnswers === 'object' && !Array.isArray(structuredAnswers)
     ? structuredAnswers
     : {};
-  if (!Object.keys(cleanAnswersInput).length) return '';
+  if (!Object.keys(cleanAnswersInput).length) return { variationKey: '', answeredQuestions: [] };
 
   const normalizedEntries = (Array.isArray(entries) ? entries : [])
     .map((entry) => normalizeServiceCatalogEntry(entry))
@@ -926,13 +932,13 @@ function resolveBranchVariationKeyFromAnswers({
   const cleanServiceId = String(service?.id || serviceId || '').trim().toLowerCase();
   const targetService = normalizeServiceCatalogEntry(service)
     || normalizedEntries.find((entry) => entry.id === cleanServiceId);
-  if (!targetService) return '';
+  if (!targetService) return { variationKey: '', answeredQuestions: [] };
 
   const option = selectedOption
     || resolveSelectedServiceOption(targetService, selectedOptionId || '')
     || null;
   const scopedQuestions = collectScopedOptionQuestions(targetService, option);
-  if (!scopedQuestions.length) return '';
+  if (!scopedQuestions.length) return { variationKey: '', answeredQuestions: [] };
 
   let validatedAnswers = cleanAnswersInput;
   try {
@@ -947,6 +953,7 @@ function resolveBranchVariationKeyFromAnswers({
 
   const questionMap = new Map(scopedQuestions.map((question) => [question.id, question]));
   const cleanBranchAnswers = {};
+  const answeredQuestions = [];
   for (const question of scopedQuestions) {
     if (!isFeedBranchableQuestion(question)) continue;
     if (!isQuestionApplicable(question, validatedAnswers, questionMap)) continue;
@@ -959,9 +966,14 @@ function resolveBranchVariationKeyFromAnswers({
     );
     if (!choice) continue;
     cleanBranchAnswers[question.id] = choice.value;
+    answeredQuestions.push({ questionId: question.id, value: String(choice.value) });
   }
 
-  return buildVariationHash(cleanBranchAnswers) || '';
+  return { variationKey: buildVariationHash(cleanBranchAnswers) || '', answeredQuestions };
+}
+
+function resolveBranchVariationKeyFromAnswers(options = {}) {
+  return resolveBranchVariationContextFromAnswers(options).variationKey;
 }
 
 function webLockMatchesBookingSelection({
@@ -1030,6 +1042,7 @@ module.exports = {
   persistWebFeedQuoteBatch,
   quoteFeedVariation,
   resolveBranchVariationKeyFromAnswers,
+  resolveBranchVariationContextFromAnswers,
   resolveVariationFeedCopy,
   resolveVariationImageUrl,
   resolveVariationLabels,

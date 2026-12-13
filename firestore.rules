@@ -2,9 +2,15 @@ rules_version = '2';
 
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Development-stage open rules as requested; replace with hardened rules before production.
-    match /{document=**} {
-      allow read, write: if true;
+    // Recommendation profiles and verified links are written by the Admin SDK.
+    // Preserve the existing admin verifying-customer toggle on WhatsApp identities.
+    match /whatsappIdentities/{identity} {
+      allow update: if request.auth != null && request.resource.data.diff(resource.data)
+        .affectedKeys().hasOnly(['verifyingCustomer', 'updatedAt']);
+    }
+    match /{collection}/{document=**} {
+      allow read: if !(collection in ['webRecommendationProfiles', 'whatsappCustomerProfiles']);
+      allow write: if !(collection in ['webRecommendationProfiles', 'whatsappCustomerProfiles', 'whatsappUserLinks', 'whatsappIdentities']);
     }
   }
 }

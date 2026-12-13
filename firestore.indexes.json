@@ -593,5 +593,7 @@
       ]
     }
   ],
-  "fieldOverrides": []
+  "fieldOverrides": [
+    { "collectionGroup": "webPreferenceReceipts", "fieldPath": "expiresAt", "ttl": true, "indexes": [] }
+  ]
 }

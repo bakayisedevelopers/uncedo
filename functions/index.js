@@ -185,12 +185,12 @@ const {
   extractWebFeedQuoteRef,
   generateWebFeedLockCode,
   persistWebFeedQuoteBatch,
-  resolveBranchVariationKeyFromAnswers,
+  resolveBranchVariationContextFromAnswers,
   resolveWebFeedQuoteLock,
   validateAndQuoteWebFeedSelection,
   webLockMatchesBookingSelection,
 } = require('./serviceFeedVariations');
-const { resolveFeedItemVariationKey } = require('./feedRecommendationEngine');
+const { resolveFeedItemVariationKey, variationContext } = require('./feedRecommendationEngine');
 const { createServiceRequestOfferOperations } = require('./serviceRequestOfferOperations');
 const {
   getHelperPayoutVerificationStatus,
@@ -2729,9 +2729,27 @@ exports.createWebFeedBookingLock = onRequest({ cors: true, invoker: 'public', ma
     const structuredAnswers = req.body?.structuredAnswers && typeof req.body.structuredAnswers === 'object' && !Array.isArray(req.body.structuredAnswers)
       ? req.body.structuredAnswers
       : {};
-    const rawWebAffinities = req.body?.webAffinities && typeof req.body.webAffinities === 'object' && !Array.isArray(req.body.webAffinities)
-      ? req.body.webAffinities
-      : null;
+    const affinities = req.body?.webAffinities;
+    const safeScores = (map, limit) => Object.fromEntries(Object.entries(map || {})
+      .filter(([id, value]) => /^[a-z0-9_-]{1,80}$/.test(id) && !Object.hasOwn(Object.prototype, id) && Number.isFinite(value))
+      .slice(0, limit).map(([id, value]) => [id, Math.max(-10, Math.min(10, value))]));
+    const safeOptionScores = (map, limit) => Object.fromEntries(Object.entries(map || {})
+      .filter(([id, value]) => /^[a-z0-9_-]{1,180}$/.test(id) && !Object.hasOwn(Object.prototype, id) && Number.isFinite(value))
+      .slice(0, limit).map(([id, value]) => [id, Math.max(-10, Math.min(10, value))]));
+    const safeVariationEvidence = map => Object.fromEntries(Object.entries(map || {})
+      .filter(([key, value]) => /^(opt|var|choice):[a-z0-9_-]{1,180}$/.test(key)
+        && value && Number.isFinite(value.pos) && Number.isFinite(value.neg))
+      .slice(0, 40).map(([key, value]) => [key, {
+        pos: Math.max(0, Math.min(20, value.pos)),
+        neg: Math.max(0, Math.min(20, value.neg)),
+      }]));
+    const rawWebAffinities = affinities && typeof affinities === 'object' ? {
+      categoryScores: safeScores(affinities.categoryScores, 6),
+      serviceScores: safeScores(affinities.serviceScores, 8),
+      optionScores: safeOptionScores(affinities.optionScores, 24),
+      variationEvidence: safeVariationEvidence(affinities.variationEvidence),
+      priceEma: Math.min(100000, Math.max(0, Number(affinities.priceEma) || 0)),
+    } : null;
     if (!serviceId) {
       res.status(400).json({ success: false, message: 'A serviceId is required.' });
       return;
@@ -2786,6 +2804,7 @@ exports.createWebFeedBookingLock = onRequest({ cors: true, invoker: 'public', ma
       selectedOptionId: validated.selectedOption?.id || '',
       selectedOptionTitle: validated.selectedOption?.title || '',
       variationKey: validated.variationKey || 'base',
+      choiceTokens: variationContext(validated).choiceTokens,
       title: validated.title,
       description: validated.description || '',
       variationLabel: validated.variationLabel || '',
@@ -5170,6 +5189,10 @@ async function confirmWhatsAppServiceDraft({ identityId, identity, conversationR
           serviceId: draft.serviceId || '',
           categoryId: draft.categoryId || '',
           optionId: draft.selectedOptionId || '',
+          ...variationContext({
+            variationKey: draft.webFeedQuoteLock?.variationKey || draft.variationKey || 'base',
+            choiceTokens: draft.webFeedQuoteLock?.choiceTokens || draft.choiceTokens || [],
+          }),
           title: draft.selectedOptionTitle || draft.serviceId || '',
           priceValue: Number(draft.quoteSnapshot?.total || 0),
         },
@@ -14271,12 +14294,27 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
       }
       if (lookupResult.status === 'found' && lookupResult.lock) {
         resolvedWebFeedQuote = lookupResult.lock;
+        const branchContext = resolvedWebFeedQuote.catalogVariationKey || (!resolvedWebFeedQuote.batchId && resolvedWebFeedQuote.variationKey)
+          ? { variationKey: resolvedWebFeedQuote.catalogVariationKey || resolvedWebFeedQuote.variationKey, answeredQuestions: [] }
+          : resolveBranchVariationContextFromAnswers({
+              entries: lookupResult.catalog || [],
+              serviceId: resolvedWebFeedQuote.serviceId,
+              selectedOptionId: resolvedWebFeedQuote.selectedOptionId || '',
+              structuredAnswers: resolvedWebFeedQuote.structuredAnswers || {},
+            });
+        const resolvedVariationContext = variationContext({
+          variationKey: branchContext.variationKey || 'base',
+          ...(Array.isArray(resolvedWebFeedQuote.choiceTokens) && resolvedWebFeedQuote.choiceTokens.length
+            ? { choiceTokens: resolvedWebFeedQuote.choiceTokens }
+            : { answeredQuestions: resolvedWebFeedQuote.answeredQuestions || branchContext.answeredQuestions }),
+        });
+        resolvedWebFeedQuote = { ...resolvedWebFeedQuote, ...resolvedVariationContext };
         if (resolvedWebFeedQuote.webAffinities) {
           await recordWhatsAppMlEvent({
             db,
             admin,
             identityId,
-            dedupeKey: `wa_web_transfer_${eventId}`,
+            dedupeKey: `wa_web_transfer_${webFeedQuoteRefCode || eventId}`,
             event: {
               type: 'web_transfer',
               webAffinities: resolvedWebFeedQuote.webAffinities,
@@ -14293,6 +14331,8 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
             serviceId: lookupResult.serviceId,
             categoryId: resolvedWebFeedQuote.categoryId || '',
             optionId: resolvedWebFeedQuote.selectedOptionId || '',
+            variationKey: resolvedWebFeedQuote.catalogVariationKey || resolvedWebFeedQuote.variationKey || '',
+            choiceTokens: resolvedWebFeedQuote.choiceTokens || [],
             title: resolvedWebFeedQuote.selectedOptionTitle || resolvedWebFeedQuote.title || lookupResult.serviceId,
             priceValue: Number(resolvedWebFeedQuote.quotedTotal || 0),
           },
@@ -15666,6 +15706,8 @@ exports.processWhatsAppAssistantJobOnCreate = onDocumentCreated({
           lockCode: resolvedWebFeedQuote.lockCode,
           serviceId: resolvedWebFeedQuote.serviceId,
           selectedOptionId: resolvedWebFeedQuote.selectedOptionId || '',
+          variationKey: resolvedWebFeedQuote.catalogVariationKey || resolvedWebFeedQuote.variationKey || '',
+          choiceTokens: resolvedWebFeedQuote.choiceTokens || [],
           structuredAnswers: resolvedWebFeedQuote.structuredAnswers || {},
           lockedSignalContext: resolvedWebFeedQuote.lockedSignalContext || null,
           expiresAtMs: Number(resolvedWebFeedQuote.expiresAtMs || 0),
@@ -19071,6 +19113,18 @@ exports.syncServiceRequestAssignmentState = onDocumentWritten({
       targetPath: `/customer/requests/${requestId}`,
     });
   }
+});
+
+const { parseEvents, syncProfile } = require('./webRecommendationProfile');
+exports.syncWebRecommendationProfile = onCall({ maxInstances: 3, ...MICRO_CPU_OPTIONS }, async request => {
+  if (!request.auth?.uid) throw new HttpsError('unauthenticated', 'Sign in to sync service preferences.');
+  let events;
+  try {
+    events = parseEvents(request.data?.events ?? [], Date.now());
+  } catch {
+    throw new HttpsError('invalid-argument', 'Invalid service preference events.');
+  }
+  return syncProfile(db, request.auth.uid, events);
 });
 
 exports.trackCustomerServiceEvents = onDocumentCreated({
@@ -22839,11 +22893,13 @@ exports.notifyWhatsAppServiceRequestLifecycle = onDocumentWritten({
     logger.warn('whatsapp_relay_mode_sync_failed', { requestId, status, errorCode: String(error?.code || 'conversation_sync_failed').slice(0, 80) });
   });
   let bookingStatsPayload = after;
+  let bookingVariationContext = variationContext({
+    variationKey: after.variationKey || after.requestPayload?.variationKey || 'base',
+    choiceTokens: after.choiceTokens || after.requestPayload?.choiceTokens || [],
+  });
   const bookingPayloadAnswers = after.structuredAnswers || after.requestPayload?.structuredAnswers;
   if (
-    !after.variationKey
-    && !after.requestPayload?.variationKey
-    && bookingPayloadAnswers
+    bookingPayloadAnswers
     && typeof bookingPayloadAnswers === 'object'
     && Object.keys(bookingPayloadAnswers).length > 0
   ) {
@@ -22855,15 +22911,23 @@ exports.notifyWhatsAppServiceRequestLifecycle = onDocumentWritten({
         || (Array.isArray(after.requestPayload?.serviceIds) ? after.requestPayload.serviceIds[0] : '')
         || after.serviceId
         || '';
-      const resolvedVar = resolveBranchVariationKeyFromAnswers({
+      const resolvedBranch = resolveBranchVariationContextFromAnswers({
         entries: catalogEntries,
         serviceId: targetSvcId,
         selectedOptionId: after.selectedOptionId || after.requestPayload?.selectedOptionId || '',
         structuredAnswers: bookingPayloadAnswers,
       });
+      const resolvedVar = after.variationKey || after.requestPayload?.variationKey || resolvedBranch.variationKey;
       if (resolvedVar) {
         bookingStatsPayload = { ...after, variationKey: resolvedVar };
       }
+      const savedTokens = after.choiceTokens || after.requestPayload?.choiceTokens;
+      bookingVariationContext = variationContext({
+        variationKey: resolvedVar || 'base',
+        ...(Array.isArray(savedTokens)
+          ? { choiceTokens: savedTokens }
+          : { answeredQuestions: resolvedBranch.answeredQuestions }),
+      });
     } catch {
       // Fallback to option-level stat key on catalog lookup failure
     }
@@ -22901,6 +22965,7 @@ exports.notifyWhatsAppServiceRequestLifecycle = onDocumentWritten({
           event: {
             type: mlEventType,
             ...meta,
+            ...bookingVariationContext,
           },
         }).catch(() => null);
       }

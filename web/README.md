@@ -43,3 +43,23 @@ npm run preview
 - Keep this README in sync with major route, service, or shell changes.
 - Customer profile details are saved in Firestore at `users/{uid}`. Payment-card saving is also available on `/payment` (checked by default) for both signed-in and guest customers via Paystack reusable authorisations.
 - Routes: `/` for the full-screen Instagram Reels-style service variation feed (`?service=<id>` deep-link support, South African contextual + device-local ML ranking saved in `localStorage` under `uncedo_web_device_ml_profile_v1`, live tabular Like/Share/Ask/Book counts via `serviceOptionStats` and `recordServiceReelEngagement`, live pricing via `getPublicServiceFeed`, and short-lived WhatsApp quote locks via `createWebFeedBookingLock` with direct Firestore catalog fallback), `/share` for per-service OpenGraph social link previews (`renderServiceSharePreview`) redirecting to `/` or `/services`, `/about` for the WhatsApp-first Uncedo overview, `/for-paystack` for the Paystack business activation walkthrough page streaming its demo video from Firebase (`platformMedia/paystack_demo`), `/policies` for the legal policies directory, `/services` (and `/browse` redirect) for the visual Pinterest-style masonry grid, `/sign-in`, `/sign-up`, `/whatsapp-link`, `/account`, `/payment`, `/privacy-policy`, `/terms`, `/payment-pricing-policy`, `/refund-policy`, and `/data-voice-policy`. `/whatsapp-link` consumes a one-time link delivered to the same WhatsApp chat and returns the user to Uncedo without requiring an email sign-in.
+
+### Service recommendations
+
+Reels and the WhatsApp service catalog use the same ranking implementation in
+`functions/serviceRanking.mjs`. It combines decaying category, service and
+option evidence, booking cadence, engagement fatigue and catalog popularity.
+Feed option evidence is keyed to the displayed variation, with additional
+hashed features for the catalog answer choices that define it. Dwell, likes,
+shares, questions, booking clicks and confirmed WhatsApp bookings update those
+signals. Browsing without an account works in browser storage; a short-lived
+WhatsApp quote lock can carry a bounded variation preference summary. Signing
+in syncs recent service interactions through the authenticated
+`syncWebRecommendationProfile` callable. A verified WhatsApp customer link lets
+each channel read the other's preferences. The website caches its last
+successful ranking profile per account.
+
+Release the Firestore rules and receipt TTL configuration, the updated Functions
+(including the new callable and WhatsApp consumers), then the web build.
+Lifecycle segments describe service interest, unfinished bookings, repeat timing
+and inactivity. Marketing consent must be checked separately by any future sender.

@@ -156,3 +156,9 @@ Use the mapping below to find files, logic, and concepts when asked to modify or
 * [functions/rewards/ratingService.js](file:///C:/Users/Jabu%20Babb/Documents/Code/Uncedo/functions/rewards/ratingService.js): Trusted service-request rating submission, deterministic `ratings/{requestId}_{direction}` records, embedded snapshot preservation, multi-service expansion, and dual transactional aggregate updates across `ratingAccounts/{uid}/services/{serviceId}` and `ratingAccounts/{uid}/serviceOptions/{masteryKey}`.
 * [functions/rewards/progressionService.js](file:///C:/Users/Jabu%20Babb/Documents/Code/Uncedo/functions/rewards/progressionService.js): Customer/helper membership recalculation, dual helper per-service (`services/{serviceId}`) and per-service-option (`serviceOptions/{masteryKey}`) mastery progression, threshold enforcement, and idempotent per-request progression markers.
 * [uncedo/src/services/rewards/rewardClientService.js](file:///C:/Users/Jabu%20Babb/Documents/Code/Uncedo/uncedo/src/services/rewards/rewardClientService.js) and [helpers/src/services/rewards/rewardClientService.js](file:///C:/Users/Jabu%20Babb/Documents/Code/Uncedo/helpers/src/services/rewards/rewardClientService.js): Read-only mobile client helpers for reward accounts, transactions, config, rating summaries, membership, mastery, and referral code APIs.
+
+### Web and WhatsApp recommendations
+
+* [Shared service ranking](../../functions/serviceRanking.mjs) scores displayed catalog variations and hashed answer-choice affinities from customer behavior, then derives per-service lifecycle segments.
+* [Web profile synchronization](../../functions/webRecommendationProfile.js) validates authenticated browsing events and combines profiles across a verified customer link.
+* [Browser preferences](../../web/src/services/webPreferenceSync.js) maintain anonymous preferences, an account-specific cache and a bounded retry queue.

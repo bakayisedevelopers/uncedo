@@ -820,6 +820,7 @@ async function executePermanentAccountDeletion({
   await deleteDocsInBatches({ db, refs: deleteRefs });
 
   if (typeof db.recursiveDelete === 'function') {
+    await db.recursiveDelete(db.collection('webRecommendationProfiles').doc(cleanUid));
     await db.recursiveDelete(userRef).catch(() => userRef.delete().catch(() => null));
   } else {
     await userRef.delete().catch(() => null);

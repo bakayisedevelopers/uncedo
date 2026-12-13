@@ -1,7 +1,8 @@
+import { loadDeviceMlProfile } from './webPreferenceSync';
+export { loadDeviceMlProfile, recordDeviceMlEvent, saveDeviceMlProfile } from './webPreferenceSync';
 import { collection, doc, getDoc, getDocs, onSnapshot, query, serverTimestamp, setDoc } from 'firebase/firestore';
-import { db, firebaseConfigured } from '../firebase/config';
+import { auth, db, firebaseConfigured } from '../firebase/config';
 import {
-  DEVICE_ML_PROFILE_STORAGE_KEY,
   LIKED_SERVICES_STORAGE_KEY,
   SERVICE_AI_CHATS_STORAGE_KEY,
   SERVICE_NOTES_STORAGE_KEY,
@@ -22,11 +23,8 @@ import {
 import {
   buildCompactWebAffinitiesForLock,
   buildOptionStatKey,
-  createEmptyMlProfile,
   getSouthAfricanContext,
-  normalizeMlProfile,
   rankFeedItems,
-  recordMlInteraction,
   resolveFeedItemVariationKey,
 } from './feedRecommendationEngine';
 
@@ -58,6 +56,7 @@ export {
   resolveFeedItemVariationKey,
   shuffleServiceOptions,
 };
+export { variationContext } from './feedRecommendationEngine';
 
 const DEFAULT_FUNCTIONS_BASE = 'https://us-central1-bakayise-uncedo-latest.cloudfunctions.net';
 
@@ -133,38 +132,6 @@ export async function saveUserLikedServiceOptionIds(uid, idSet) {
   } catch {
     return false;
   }
-}
-
-export function loadDeviceMlProfile() {
-  if (typeof window === 'undefined') return createEmptyMlProfile();
-  try {
-    const raw = window.localStorage.getItem(DEVICE_ML_PROFILE_STORAGE_KEY);
-    if (!raw) return createEmptyMlProfile();
-    const parsed = JSON.parse(raw);
-    return normalizeMlProfile(parsed);
-  } catch {
-    return createEmptyMlProfile();
-  }
-}
-
-export function saveDeviceMlProfile(profile) {
-  if (typeof window === 'undefined') return;
-  try {
-    const normalized = normalizeMlProfile(profile);
-    window.localStorage.setItem(
-      DEVICE_ML_PROFILE_STORAGE_KEY,
-      JSON.stringify(normalized),
-    );
-  } catch {
-    // Ignore storage quota errors
-  }
-}
-
-export function recordDeviceMlEvent(event = {}) {
-  const current = loadDeviceMlProfile();
-  const next = recordMlInteraction(current, event);
-  saveDeviceMlProfile(next);
-  return next;
 }
 
 export function loadServiceOptionNotes() {
@@ -440,7 +407,8 @@ export async function createFeedBookingLock(item, { timeoutMs = 2500 } = {}) {
     : null;
 
   try {
-    const webAffinities = buildCompactWebAffinitiesForLock(loadDeviceMlProfile());
+    const webAffinities = auth?.currentUser ? null : buildCompactWebAffinitiesForLock(loadDeviceMlProfile());
+    if (webAffinities) delete webAffinities.tagWeights;
     const response = await fetch(`${functionsBase()}/createWebFeedBookingLock`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

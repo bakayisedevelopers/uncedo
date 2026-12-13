@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { Link, useLocation } from 'react-router-dom';
+import { auth } from '../firebase/config';
 import { useAuth } from '../context/AuthContext';
 import UncedoLogo from './UncedoLogo';
 import WhatsAppIcon from './WhatsAppIcon';
@@ -31,7 +32,7 @@ import {
   normalizeItemStats,
   recordDeviceMlEvent,
   reportReelEngagement,
-  resolveFeedItemVariationKey,
+  variationContext,
   saveServiceAiChats,
 } from '../services/serviceCatalogWebService';
 
@@ -98,7 +99,7 @@ export default function ServiceReelsView({
   const [statsOverridesByKey, setStatsOverridesByKey] = useState({});
   const statsRequestSeqRef = useRef({});
   const statsPendingCountRef = useRef({});
-  const slideViewStartRef = useRef({ item: null, startedAtMs: 0 });
+  const activeItemRef = useRef(null);
 
   const effectiveStatusBanner = statusBanner || bookingNotice;
   const handleDismissBanner = useCallback(() => {
@@ -231,31 +232,35 @@ export default function ServiceReelsView({
       onActiveItemChange?.(currentItem);
     }
 
-    const nowMs = Date.now();
-    const prev = slideViewStartRef.current;
-    if (prev.item && prev.startedAtMs > 0 && prev.item.id !== currentItem?.id) {
-      const dwellMs = nowMs - prev.startedAtMs;
-      if (dwellMs >= 400) {
-        recordDeviceMlEvent({
-          type: 'dwell',
-          serviceId: prev.item.serviceId,
-          optionId: prev.item.optionId,
-          variationKey: resolveFeedItemVariationKey(prev.item),
-          feedItemId: prev.item.id,
-          categoryId: prev.item.categoryId,
-          title: prev.item.title,
-          categoryName: prev.item.categoryName,
-          priceValue: prev.item.priceValue,
-          dwellMs,
-          timestampMs: nowMs,
-        });
-      }
-    }
-    slideViewStartRef.current = {
-      item: currentItem || null,
-      startedAtMs: currentItem ? nowMs : 0,
-    };
+    activeItemRef.current = currentItem;
   }, [currentItem, onActiveItemChange]);
+
+  const visibleId = currentItem?.id;
+  useEffect(() => {
+    const item = activeItemRef.current;
+    if (!item || !visibleId || searchOpen || commentsItem) return undefined;
+    const viewer = auth?.currentUser?.uid;
+    let started = document.hidden ? 0 : Date.now();
+    let viewedMs = 0;
+    const pause = () => {
+      if (started) viewedMs += Math.max(0, Date.now() - started);
+      started = 0;
+    };
+    const onVisibility = () => {
+      pause();
+      if (!document.hidden) started = Date.now();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      pause();
+      if (auth?.currentUser?.uid === viewer && viewedMs >= 400) recordDeviceMlEvent({
+        type: 'dwell', serviceId: item.serviceId, optionId: item.optionId,
+        categoryId: item.categoryId, ...variationContext(item),
+        title: item.title, priceValue: item.priceValue, dwellMs: Math.min(viewedMs, 60000),
+      });
+    };
+  }, [visibleId, searchOpen, commentsItem]);
 
   useEffect(() => {
     if (typeof document === 'undefined' || !currentItem) return undefined;
@@ -302,27 +307,6 @@ export default function ServiceReelsView({
       }
     };
   }, [currentItem, mode]);
-
-  useEffect(() => () => {
-    const prev = slideViewStartRef.current;
-    if (prev.item && prev.startedAtMs > 0) {
-      const dwellMs = Date.now() - prev.startedAtMs;
-      if (dwellMs >= 400) {
-        recordDeviceMlEvent({
-          type: 'dwell',
-          serviceId: prev.item.serviceId,
-          optionId: prev.item.optionId,
-          variationKey: resolveFeedItemVariationKey(prev.item),
-          feedItemId: prev.item.id,
-          categoryId: prev.item.categoryId,
-          title: prev.item.title,
-          categoryName: prev.item.categoryName,
-          priceValue: prev.item.priceValue,
-          dwellMs,
-        });
-      }
-    }
-  }, []);
 
   const scrollToSlide = useCallback(
     (nextIndex) => {
@@ -416,7 +400,7 @@ export default function ServiceReelsView({
       type: action,
       serviceId: item.serviceId,
       optionId: item.optionId,
-      variationKey: resolveFeedItemVariationKey(item),
+      ...variationContext(item),
       feedItemId: item.id,
       categoryId: item.categoryId,
       title: item.title,
@@ -441,7 +425,7 @@ export default function ServiceReelsView({
         type: 'share',
         serviceId: item.serviceId,
         optionId: item.optionId,
-        variationKey: resolveFeedItemVariationKey(item),
+        ...variationContext(item),
         feedItemId: item.id,
         categoryId: item.categoryId,
         title: item.title,
@@ -509,7 +493,7 @@ export default function ServiceReelsView({
       type: 'book_click',
       serviceId: item.serviceId,
       optionId: item.optionId,
-      variationKey: resolveFeedItemVariationKey(item),
+      ...variationContext(item),
       feedItemId: item.id,
       categoryId: item.categoryId,
       title: item.title,
@@ -607,7 +591,7 @@ export default function ServiceReelsView({
         type: 'ask',
         serviceId: target.serviceId,
         optionId: target.optionId,
-        variationKey: resolveFeedItemVariationKey(target),
+        ...variationContext(target),
         feedItemId: target.id,
         categoryId: target.categoryId,
         title: target.title,
