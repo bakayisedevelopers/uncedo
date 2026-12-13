@@ -162,6 +162,20 @@ function readIdentityDefaults(claims = {}) {
   };
 }
 
+function readCustomTokenUid(token) {
+  try {
+    const payloadPart = String(token || '').split('.')[1];
+    if (!payloadPart) return '';
+    const base64 = payloadPart.replace(/-/g, '+').replace(/_/g, '/');
+    const binary = globalThis.atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, '='));
+    const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
+    const payload = JSON.parse(new TextDecoder().decode(bytes));
+    return typeof payload.uid === 'string' ? payload.uid : '';
+  } catch {
+    return '';
+  }
+}
+
 let callbackPromise = null;
 
 export function completeBakayiseBrokerCallback({ auth } = {}) {
@@ -190,7 +204,12 @@ async function completeCallbackOnce({ auth } = {}) {
     throw new Error('Product sign-in is not available in this environment.');
   }
 
+  const existingProductUid = String(auth.currentUser?.uid || '');
   const existingProductIdToken = auth.currentUser ? await auth.currentUser.getIdToken(true) : '';
+  if (String(auth.currentUser?.uid || '') !== existingProductUid) {
+    clearPendingHandoff();
+    throw new Error('Your Uncedo account changed during Bakayise sign-in. Start again so the existing account stays connected.');
+  }
   clearPendingHandoff();
   const exchange = httpsCallable(getCentralFunctions(), 'exchangeProductSignIn');
   const response = await exchange({
@@ -200,6 +219,9 @@ async function completeCallbackOnce({ auth } = {}) {
   });
   const customToken = String(response.data?.customToken || '');
   if (customToken.length < 32) throw new Error('Bakayise did not return a valid product sign-in session.');
+  if (existingProductUid && readCustomTokenUid(customToken) !== existingProductUid) {
+    throw new Error('Bakayise could not verify that this sign-in preserves your existing Uncedo account. Your session was not changed.');
+  }
   const credential = await signInWithCustomToken(auth, customToken);
   const tokenResult = await credential.user.getIdTokenResult(true);
   return {
