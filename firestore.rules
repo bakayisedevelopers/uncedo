@@ -1,0 +1,10 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Development-stage open rules as requested; replace with hardened rules before production.
+    match /{document=**} {
+      allow read, write: if true;
+    }
+  }
+}

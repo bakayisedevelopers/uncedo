@@ -1,0 +1,152 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { formatWhatsAppBookingConfirmation, renderMissingWhatsAppQuestions } = require('./serviceBookingPresentation');
+
+test('booking intake asks all missing questions together with numbered prompts and formatted options', () => {
+  const message = renderMissingWhatsAppQuestions({
+    serviceLabel: 'Car wash',
+    questions: [
+      { id: 'vehicle_type', prompt: 'What type of vehicle?', options: [{ value: 'suv', label: 'SUV' }, { value: 'sedan', label: 'Sedan' }] },
+      { id: 'service_location', prompt: 'Where should we wash it?' },
+      { id: 'timing', prompt: 'When do you need the service?', options: [{ value: 'now', label: 'Now' }, { value: 'later', label: 'Later' }] },
+    ],
+    missingQuestionIds: ['service_location', 'timing'],
+  });
+  assert.match(message, /\*To finish your Car wash request\*/);
+  assert.match(message, /1\. \*Where should we wash it\?\*/);
+  assert.match(message, /2\. \*When do you need the service\?\*/);
+  assert.match(message, /• Now\n   • Later/);
+  assert.doesNotMatch(message, /What type of vehicle/);
+});
+
+test('booking confirmation shows validated answers and emphasises the authoritative quote in WhatsApp format', () => {
+  const result = formatWhatsAppBookingConfirmation({
+    service: { label: 'Car wash' },
+    questions: [
+      { id: 'vehicle_type', prompt: 'Vehicle type', options: [{ value: 'suv', label: 'SUV' }] },
+      { id: 'service_location', prompt: 'Service location' },
+      { id: 'tyre_cleaning', prompt: 'Tyre cleaning?', options: [{ value: 'yes', label: 'Yes' }] },
+    ],
+    answers: { vehicle_type: 'suv', service_location: 'Home in Sandton', tyre_cleaning: 'yes' },
+    quote: { total: 425.5, currency: 'ZAR' },
+  });
+  assert.match(result.text, /\*Please review your service request\*/);
+  assert.match(result.text, /\*Vehicle type:\* SUV/);
+  assert.match(result.text, /\*Service location:\* Home in Sandton/);
+  assert.match(result.text, /\*Final quote: R425\.50\*/);
+  assert.match(result.text, /\*Confirm\*/);
+  assert.match(result.buttonBody, /\*Final quote: R425\.50\*/);
+  assert.doesNotMatch(result.text, /\*\*/);
+});
+
+test('booking confirmation omits unanswered questions and formats non-ZAR quotes safely', () => {
+  const result = formatWhatsAppBookingConfirmation({
+    service: { label: 'Home cleaning' },
+    questions: [{ id: 'rooms', prompt: 'Number of rooms?' }],
+    answers: {},
+    quote: { total: 120, currency: 'usd' },
+  });
+  assert.doesNotMatch(result.text, /Number of rooms/);
+  assert.match(result.text, /\*Final quote: USD 120\.00\*/);
+});
+
+test('formatWhatsAppNextQuestion formats service_address_target with three location buttons', () => {
+  const { formatWhatsAppNextQuestion } = require('./serviceBookingPresentation');
+  const result = formatWhatsAppNextQuestion({
+    service: { label: 'Barber' },
+    question: { id: 'service_address_target', prompt: 'Where should the helper come?' },
+    index: 0,
+    total: 3,
+    hasSavedHomeAddress: true,
+  });
+  assert.equal(result.interactive.type, 'button');
+  const buttons = result.interactive.action.buttons;
+  assert.equal(buttons.length, 3);
+  assert.equal(buttons[0].reply.id, 'wa_opt_sat_current_location');
+  assert.equal(buttons[0].reply.title, 'Current Location');
+  assert.equal(buttons[1].reply.id, 'wa_opt_sat_saved_home_address');
+  assert.equal(buttons[1].reply.title, 'Saved Address');
+  assert.equal(buttons[2].reply.id, 'wa_opt_sat_another_address');
+  assert.equal(buttons[2].reply.title, 'Another Address');
+});
+
+test('formatWhatsAppNextQuestion formats options <= 3 with quick reply buttons', () => {
+  const { formatWhatsAppNextQuestion } = require('./serviceBookingPresentation');
+  const result = formatWhatsAppNextQuestion({
+    service: { label: 'Car Wash' },
+    question: {
+      id: 'vehicle_size',
+      prompt: 'What size is the car?',
+      options: [
+        { value: 'small', label: 'Small Hatchback' },
+        { value: 'sedan', label: 'Sedan' },
+        { value: 'suv', label: 'SUV or 4x4' },
+      ],
+    },
+    index: 1,
+    total: 3,
+  });
+  assert.equal(result.interactive.type, 'button');
+  const buttons = result.interactive.action.buttons;
+  assert.equal(buttons.length, 3);
+  assert.equal(buttons[0].reply.id, 'wa_ans_vehicle_size_small');
+  assert.equal(buttons[0].reply.title, 'Small Hatchback');
+  assert.equal(buttons[1].reply.id, 'wa_ans_vehicle_size_sedan');
+  assert.equal(buttons[1].reply.title, 'Sedan');
+  assert.equal(buttons[2].reply.id, 'wa_ans_vehicle_size_suv');
+  assert.equal(buttons[2].reply.title, 'SUV or 4x4');
+});
+
+test('formatWhatsAppNextQuestion presents free questions without interactive buttons', () => {
+  const { formatWhatsAppNextQuestion } = require('./serviceBookingPresentation');
+  const result = formatWhatsAppNextQuestion({
+    service: { label: 'Handyman' },
+    question: { id: 'problem_description', prompt: 'Describe the issue' },
+    index: 0,
+    total: 1,
+  });
+  assert.equal(result.interactive, null);
+  assert.match(result.text, /Describe the issue/);
+  assert.match(result.text, /Please type your answer below/);
+});
+
+test('formatWhatsAppServiceOptionPrompt renders interactive buttons or list rows with wa_book_opt_ IDs', () => {
+  const { formatWhatsAppServiceOptionPrompt } = require('./serviceBookingPresentation');
+  const fewOptions = formatWhatsAppServiceOptionPrompt({
+    service: { id: 'hairstyles', label: 'Hairstyles' },
+    options: [
+      { id: 'knotless_braids', title: 'Knotless Braids', price: 350 },
+      { id: 'buzz_cut', title: 'Buzz Cut', price: 100 },
+    ],
+  });
+  assert.equal(fewOptions.interactive.type, 'button');
+  assert.equal(fewOptions.interactive.action.buttons[0].reply.id, 'wa_book_opt_knotless_braids');
+  assert.match(fewOptions.text, /R350\.00/);
+
+  const manyOptions = formatWhatsAppServiceOptionPrompt({
+    service: { id: 'cleaning', label: 'Cleaning' },
+    options: [
+      { id: 'opt1', title: 'Option 1', price: 100 },
+      { id: 'opt2', title: 'Option 2', price: 150 },
+      { id: 'opt3', title: 'Option 3', price: 200 },
+      { id: 'opt4', title: 'Option 4', price: 250 },
+    ],
+  });
+  assert.equal(manyOptions.interactive.type, 'list');
+  assert.equal(manyOptions.interactive.action.sections[0].rows[3].id, 'wa_book_opt_opt4');
+});
+
+test('booking confirmation displays selectedOption title when present', () => {
+  const confirmation = formatWhatsAppBookingConfirmation({
+    service: { label: 'Hairstyles' },
+    selectedOption: { id: 'knotless_braids', title: 'Knotless Braids' },
+    questions: [],
+    answers: {},
+    quote: { total: 350, currency: 'ZAR', selectedOptionTitle: 'Knotless Braids' },
+  });
+  assert.match(confirmation.text, /\*Option:\* Knotless Braids/);
+  assert.match(confirmation.buttonBody, /Hairstyles — Knotless Braids/);
+});
+
