@@ -8,7 +8,7 @@ import { completeBakayiseBrokerCallback } from '../services/bakayiseBrokerServic
 export default function BakayiseCallbackPage() {
   const navigate = useNavigate();
   const { refreshCustomerSession } = useAuth();
-  const [message, setMessage] = useState('Finishing Bakayise sign-in…');
+  const [message, setMessage] = useState('Finishing account access…');
   const [error, setError] = useState('');
   const [returnTo, setReturnTo] = useState('/account');
   const [pendingCustomerUser, setPendingCustomerUser] = useState(null);
@@ -38,7 +38,7 @@ export default function BakayiseCallbackPage() {
             await requireExistingCustomerProfile(result.user);
           } catch (profileError) {
             await signOutCustomer().catch(() => null);
-            throw new Error('No Uncedo customer profile is linked to this Bakayise identity yet. Sign in to your existing Uncedo account with its current sign-in method; Bakayise will connect it automatically after sign-in.');
+            throw new Error('No Uncedo customer profile is linked to this shared account yet. Use the existing Uncedo account once to connect it, then continue with the shared account.');
           }
         }
         if (!active) return;
@@ -49,7 +49,7 @@ export default function BakayiseCallbackPage() {
             setPendingCustomerUser(callbackResult.user);
             setPhoneNumber((current) => current || callbackResult.phoneNumber || '');
           }
-          setError(nextError?.message || 'Unable to finish Bakayise sign-in. Your Uncedo account was not changed.');
+          setError(nextError?.message || 'Unable to finish account access. Your Uncedo account was not changed.');
         }
       }
     })();

@@ -293,7 +293,7 @@ export function AuthPage({
       const code = String(err?.code || '');
       setError(code.includes('failed-precondition')
         ? 'Bakayise account linking is not configured for Uncedo yet. Your helper account was not changed.'
-          : err?.message || 'Unable to start Bakayise sign-in. Please try again.');
+          : err?.message || 'Unable to open account access. Please try again.');
       setSubmitting(false);
     }
   };
@@ -526,14 +526,11 @@ export function AuthPage({
 
             {!hashInfo.token && (
               <div className="space-y-2 rounded-xl border border-border bg-white p-4">
-                <p className="text-sm font-semibold text-ink-900">Bakayise account</p>
-                <button type="button" disabled={submitting} onClick={() => handleBakayiseAuth('signin')} className="w-full rounded-lg bg-ink-900 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-ink-800 disabled:opacity-50">
-                  Sign in with Bakayise
+                <p className="text-sm font-semibold text-ink-900">Shared account</p>
+                <button type="button" disabled={submitting} onClick={() => handleBakayiseAuth(mode === 'signup' ? 'signup' : 'signin')} className="w-full rounded-lg bg-ink-900 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-ink-800 disabled:opacity-50">
+                  {mode === 'signup' ? 'Create or use your shared account' : 'Continue to your account'}
                 </button>
-                <button type="button" disabled={submitting} onClick={() => handleBakayiseAuth('signup')} className="w-full rounded-lg border border-border bg-white px-4 py-2.5 text-sm font-semibold text-ink-800 transition hover:bg-well disabled:opacity-50">
-                  Create helper account with Bakayise
-                </button>
-                <p className="text-xs leading-relaxed text-ink-500">Helper membership and permissions are created only through this product’s onboarding.</p>
+                <p className="text-xs leading-relaxed text-ink-500">Your shared account manages sign-in. Helper membership and permissions remain specific to Uncedo.</p>
               </div>
             )}
 
@@ -760,8 +757,17 @@ export function AuthPage({
                   </div>
                 )}
               </div>
+            ) : !hashInfo.token && mode === 'signup' ? (
+              <div className="space-y-4 rounded-xl border border-border bg-white p-4">
+                <p className="text-sm leading-relaxed text-ink-600">Continue to the shared account to create your sign-in. We will return you here to complete helper onboarding; your helper profile and approval status stay in Uncedo.</p>
+                {error && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">{error}</div>}
+                <p className="text-xs leading-relaxed text-ink-500">By continuing, you agree to Uncedo’s Helper Terms and Payout Policy, and acknowledge the Privacy Policy &amp; POPIA Notice.</p>
+              </div>
             ) : (
-              <form onSubmit={handleSubmit} className="space-y-4">
+              <details open={Boolean(hashInfo.token)} className="rounded-xl border border-border bg-white p-4">
+                {!hashInfo.token && <summary className="cursor-pointer text-sm font-semibold text-ink-800">Use an existing helper account</summary>}
+                {hashInfo.token && <summary className="cursor-pointer text-sm font-semibold text-ink-800">Use an account to finish WhatsApp setup</summary>}
+                <form onSubmit={handleSubmit} className="mt-4 space-y-4">
                 {linkExpired ? (
                   <div className="space-y-3">
                     {error && (
@@ -924,7 +930,8 @@ export function AuthPage({
                     </p>
                   </>
                 )}
-              </form>
+                </form>
+              </details>
             )}
           </div>
         </main>

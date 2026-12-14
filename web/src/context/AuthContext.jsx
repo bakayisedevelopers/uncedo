@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
 import { auth, firebaseConfigured } from '../firebase/config';
+import { autoConnectBakayiseIdentity } from '../services/bakayiseBrokerService';
 import {
   ensureCustomerProfile,
   reactivateCustomerAccount,
@@ -35,6 +36,7 @@ export function AuthProvider({ children }) {
       try {
         const profile = await requireExistingCustomerProfile(firebaseUser);
         if (auth.currentUser?.uid !== firebaseUser.uid) return;
+        autoConnectBakayiseIdentity({ auth, user: firebaseUser });
         const token = await firebaseUser.getIdTokenResult();
         setUser({
           firebaseUser,

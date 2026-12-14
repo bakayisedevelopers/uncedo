@@ -156,6 +156,7 @@ export function subscribeToAuthSession(onUser, onError) {
           onUser(null);
           return;
         }
+        autoConnectBakayiseIdentity({ auth, user: firebaseUser });
         onUser({
           uid: firebaseUser.uid,
           email: firebaseUser.email || '',
@@ -235,8 +236,7 @@ export async function signUpHelperAccount({ fullName, email, password, phoneNumb
     fullName: cleanName,
     phoneNumber: safePhone,
   });
-  const connection = await autoConnectBakayiseIdentity({ auth, user: credential.user, email, password });
-  if (connection.warning) console.info(connection.warning);
+  autoConnectBakayiseIdentity({ auth, user: credential.user });
   return credential.user;
 }
 
@@ -253,8 +253,7 @@ export async function signInHelperAccount({ email, password }) {
     await authModule.signOut(auth);
     throw new Error('No helper profile is linked to this account. Use helper account creation or contact Uncedo support; sign-in alone does not grant helper access.');
   }
-  const connection = await autoConnectBakayiseIdentity({ auth, user: credential.user, email, password });
-  if (connection.warning) console.info(connection.warning);
+  autoConnectBakayiseIdentity({ auth, user: credential.user });
   return credential.user;
 }
 

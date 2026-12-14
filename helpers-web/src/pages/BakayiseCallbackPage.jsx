@@ -9,7 +9,7 @@ import {
 import { getFirebaseClients } from '../firebase/config';
 
 export function BakayiseCallbackPage({ onNavigate, onAuthenticated }) {
-  const [message, setMessage] = useState('Finishing Bakayise sign-in…');
+  const [message, setMessage] = useState('Finishing account access…');
   const [error, setError] = useState('');
   const [returnTo, setReturnTo] = useState('/home');
 
@@ -34,7 +34,7 @@ export function BakayiseCallbackPage({ onNavigate, onAuthenticated }) {
           });
         } else if (!profile || !shouldTreatAsHelper(profile) || shouldBlockAsCustomer(profile)) {
           await signOutHelperAccount().catch(() => null);
-          throw new Error('No helper profile is linked to this Bakayise identity. Sign in to the existing helper account with its current sign-in method; Bakayise will connect it automatically after sign-in.');
+          throw new Error('No helper profile is linked to this shared account yet. Use the existing Uncedo Helpers account once to connect it, then continue with the shared account.');
         }
         if (!active) return;
         onAuthenticated?.({
@@ -46,7 +46,7 @@ export function BakayiseCallbackPage({ onNavigate, onAuthenticated }) {
         const next = result.returnTo || (result.action === 'signup' ? '/onboarding' : '/home');
         onNavigate(next);
       } catch (nextError) {
-        if (active) setError(nextError?.message || 'Unable to finish Bakayise sign-in. Your Uncedo account was not changed.');
+        if (active) setError(nextError?.message || 'Unable to finish account access. Your Uncedo account was not changed.');
       }
     })();
     return () => { active = false; };
@@ -56,7 +56,7 @@ export function BakayiseCallbackPage({ onNavigate, onAuthenticated }) {
     <main className="min-h-screen bg-canvas flex items-center justify-center px-4 py-10">
       <section className="w-full max-w-lg rounded-3xl border border-border bg-surface px-6 py-8 text-center shadow-sm">
         <img src="/helpers-wordmark.png" alt="Uncedo Helpers" className="mx-auto mb-5 h-10 w-auto object-contain" />
-        <h1 className="text-2xl font-bold text-ink-900">Bakayise account</h1>
+        <h1 className="text-2xl font-bold text-ink-900">Shared account</h1>
         <p className="mt-3 text-sm leading-6 text-ink-600">{error || message}</p>
         {error ? (
           <div className="mt-6 flex flex-col gap-3">

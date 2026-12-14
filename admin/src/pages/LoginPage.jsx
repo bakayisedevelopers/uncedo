@@ -3,7 +3,6 @@ import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { ArrowRight, Lock, Mail } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
 import { hasFirebaseEnv, missingFirebaseEnvKeys } from '../firebase/config';
-import { startBakayiseBrokerSignIn } from '../services/bakayiseBrokerService';
 
 export default function LoginPage() {
   const [email, setEmail] = useState('');
@@ -33,20 +32,6 @@ export default function LoginPage() {
     } catch (submissionError) {
       setError(submissionError.message || 'Unable to sign in right now.');
     } finally {
-      setIsSubmitting(false);
-    }
-  };
-
-  const handleBakayiseSignIn = async () => {
-    setError('');
-    try {
-      setIsSubmitting(true);
-      await startBakayiseBrokerSignIn({ action: 'signin', returnTo });
-    } catch (submissionError) {
-      const code = String(submissionError?.code || '');
-      setError(code.includes('failed-precondition')
-        ? 'Bakayise account linking is not configured for Uncedo yet. Your admin account was not changed.'
-          : submissionError.message || 'Unable to start Bakayise sign-in.');
       setIsSubmitting(false);
     }
   };
@@ -162,13 +147,7 @@ export default function LoginPage() {
               <ArrowRight className="h-4 w-4" />
             </button>
           </form>
-          <>
-              <div className="my-5 flex items-center gap-3 text-xs font-semibold uppercase tracking-wider text-ink-300"><span className="h-px flex-1 bg-white/10" />or<span className="h-px flex-1 bg-white/10" /></div>
-              <button type="button" disabled={isSubmitting || !hasFirebaseEnv} onClick={handleBakayiseSignIn} className="inline-flex w-full items-center justify-center gap-2 rounded-2xl border border-white/15 bg-white/10 px-4 py-3.5 text-sm font-bold text-white transition hover:bg-white/15 disabled:cursor-not-allowed disabled:opacity-60">
-                Continue with Bakayise
-              </button>
-              <p className="mt-3 text-center text-xs leading-relaxed text-ink-300">Bakayise sign-in does not grant admin access. Existing server-issued admin claims remain required.</p>
-          </>
+          <p className="text-center text-xs leading-relaxed text-ink-300">Admin access continues to use assigned Uncedo administrator credentials and server-issued permissions. A verified signed-in admin session is connected in the background.</p>
         </div>
       </div>
     </div>

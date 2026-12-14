@@ -116,7 +116,7 @@ export default function AuthPage({ mode = 'login' }) {
         ? 'This Uncedo website domain must be added to Firebase Authentication authorized domains.'
         : code.includes('failed-precondition')
           ? 'Bakayise account linking is not configured for Uncedo yet. Your existing account was not changed.'
-          : nextError?.message || 'Unable to continue. Please try again.';
+        : nextError?.message || 'Unable to continue. Please try again.';
       const stage = nextError?.setupStage ? String(nextError.setupStage).replaceAll('_', ' ') : '';
       setError(stage ? `Account setup stopped during ${stage}. ${message}` : message);
     } finally {
@@ -143,7 +143,7 @@ export default function AuthPage({ mode = 'login' }) {
       }
       startBakayiseBrokerSignIn({ action, returnTo: returnDestination, phoneNumber: phone });
     } catch (nextError) {
-      setError(nextError?.message || 'Unable to start Bakayise sign-in.');
+      setError(nextError?.message || 'Unable to open account access.');
       setBusy(false);
     }
   };
@@ -155,7 +155,7 @@ export default function AuthPage({ mode = 'login' }) {
           <p className="text-xs font-bold uppercase tracking-[0.25em] text-brand">Customer account</p>
           <h1 className="mt-3 text-4xl font-black tracking-tight text-zinc-900">{title}</h1>
           <p className="mt-4 max-w-xl text-zinc-600">
-            Sign in with your Uncedo account. If you opened a WhatsApp setup link, authenticate with your email account to connect that chat to your profile.
+            Use your shared account to access Uncedo. If you opened a WhatsApp setup link, connect that chat to your Uncedo profile after you continue.
           </p>
           <ul className="mt-7 space-y-3 text-sm text-zinc-700">
             <li>• Your account and profile are saved under your Firebase identity.</li>
@@ -167,6 +167,14 @@ export default function AuthPage({ mode = 'login' }) {
         <section className="app-surface p-6 sm:p-8">
           <AuthMessage text={error || authError} />
           <AuthMessage text={message} tone="info" />
+          {!signupLink?.token ? (
+            <div className="mb-6 space-y-2">
+              <button type="button" disabled={busy} onClick={() => startBrokerSignIn(isSignup ? 'signup' : 'signin')} className="flex w-full items-center justify-center gap-3 rounded-2xl bg-zinc-900 px-5 py-3 font-bold text-white transition hover:bg-zinc-800 disabled:opacity-60">
+                {isSignup ? 'Create or use your shared account' : 'Continue to your account'}
+              </button>
+              <p className="text-center text-xs text-zinc-500">Your account is shared across Bakayise products. Existing Uncedo sessions connect automatically.</p>
+            </div>
+          ) : null}
           {signupLink?.token ? (
             <div className="mb-5 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-950">
               <p className="font-bold">Connect your WhatsApp chat</p>
@@ -182,16 +190,39 @@ export default function AuthPage({ mode = 'login' }) {
             </button>
           ) : null}
 
-          <form onSubmit={submitEmail} className="space-y-4">
-            {isSignup ? <Field label="Full name" value={name} onChange={setName} autoComplete="name" required /> : null}
-            {isSignup && !signupLink?.phone ? <Field label="WhatsApp number" value={phoneNumber} onChange={setPhoneNumber} type="tel" autoComplete="tel" placeholder="+27 71 234 5678" required /> : null}
-            {signupLink?.phone ? <Field label="WhatsApp number to link" value={signupLink.phone} onChange={() => {}} type="tel" autoComplete="tel" disabled /> : null}
-            <Field label="Email address" value={email} onChange={setEmail} type="email" autoComplete="email" required />
-            <Field label="Password" value={password} onChange={setPassword} type="password" autoComplete={isSignup ? 'new-password' : 'current-password'} required minLength={6} />
-            <button disabled={busy} className="w-full rounded-2xl bg-brand px-5 py-3 font-bold text-white transition hover:bg-brand-dark disabled:opacity-60">
-              {busy ? 'Please wait…' : isSignup ? 'Create account' : 'Sign in'}
-            </button>
-          </form>
+          {isSignup && !signupLink?.token ? (
+            <div className="space-y-4">
+              <Field label="WhatsApp number" value={phoneNumber} onChange={setPhoneNumber} type="tel" autoComplete="tel" placeholder="+27 71 234 5678" required />
+              <p className="text-xs leading-5 text-zinc-500">Your sign-in details are managed in the shared account. Uncedo will create your customer profile after you return and save this contact number.</p>
+            </div>
+          ) : null}
+
+          {(!isSignup || signupLink?.token) ? (
+            <details open={Boolean(signupLink?.token)} className="rounded-2xl border border-zinc-200 p-4">
+              <summary className="cursor-pointer text-sm font-semibold text-zinc-700">{signupLink?.token ? 'Use an Uncedo account to finish WhatsApp setup' : 'Use an existing Uncedo account'}</summary>
+              <div className="mt-4 space-y-4">
+                <form onSubmit={submitEmail} className="space-y-4">
+                  {isSignup ? <Field label="Full name" value={name} onChange={setName} autoComplete="name" required /> : null}
+                  {isSignup && !signupLink?.phone ? <Field label="WhatsApp number" value={phoneNumber} onChange={setPhoneNumber} type="tel" autoComplete="tel" placeholder="+27 71 234 5678" required /> : null}
+                  {signupLink?.phone ? <Field label="WhatsApp number to link" value={signupLink.phone} onChange={() => {}} type="tel" autoComplete="tel" disabled /> : null}
+                  <Field label="Email address" value={email} onChange={setEmail} type="email" autoComplete="email" required />
+                  <Field label="Password" value={password} onChange={setPassword} type="password" autoComplete={isSignup ? 'new-password' : 'current-password'} required minLength={6} />
+                  <button disabled={busy} className="w-full rounded-2xl bg-brand px-5 py-3 font-bold text-white transition hover:bg-brand-dark disabled:opacity-60">
+                    {busy ? 'Please wait…' : isSignup ? 'Create account' : 'Sign in'}
+                  </button>
+                </form>
+                {(!isSignup || signupLink?.token) ? (
+                  <>
+                    <div className="flex items-center gap-3 text-xs font-semibold uppercase tracking-wider text-zinc-400"><span className="h-px flex-1 bg-zinc-200" />existing account options<span className="h-px flex-1 bg-zinc-200" /></div>
+                    <button type="button" disabled={busy || !googleAuthEnabled || (isSignup && !phoneNumber.trim())} onClick={() => run(() => signInWithGoogle(isSignup ? { phoneNumber } : {}))} className="flex w-full items-center justify-center gap-3 rounded-2xl border border-zinc-200 bg-white px-5 py-3 font-bold text-zinc-800 transition hover:bg-zinc-50 disabled:opacity-60">
+                      <GoogleMark /> Continue with Google
+                    </button>
+                    {!googleAuthEnabled ? <p className="text-center text-xs text-zinc-500">Google sign-in is awaiting Firebase OAuth provider setup.</p> : null}
+                  </>
+                ) : null}
+              </div>
+            </details>
+          ) : null}
 
 
           {signupLink?.token && signupLink.mode !== 'signin' ? (
@@ -207,16 +238,6 @@ export default function AuthPage({ mode = 'login' }) {
             </p>
           ) : null}
 
-          <div className="my-6 flex items-center gap-3 text-xs font-semibold uppercase tracking-wider text-zinc-400"><span className="h-px flex-1 bg-zinc-200" />or<span className="h-px flex-1 bg-zinc-200" /></div>
-          <button type="button" disabled={busy} onClick={() => startBrokerSignIn(isSignup ? 'signup' : 'signin')} className="flex w-full items-center justify-center gap-3 rounded-2xl bg-zinc-900 px-5 py-3 font-bold text-white transition hover:bg-zinc-800 disabled:opacity-60">
-            {isSignup ? 'Create Uncedo account with Bakayise' : 'Sign in with Bakayise'}
-          </button>
-          <p className="mt-2 text-center text-xs text-zinc-500">Bakayise identity is connected automatically when you sign in to this product.</p>
-          <div className="my-6 flex items-center gap-3 text-xs font-semibold uppercase tracking-wider text-zinc-400"><span className="h-px flex-1 bg-zinc-200" />or<span className="h-px flex-1 bg-zinc-200" /></div>
-          <button type="button" disabled={busy || !googleAuthEnabled || (isSignup && !phoneNumber.trim())} onClick={() => run(() => signInWithGoogle(isSignup ? { phoneNumber } : {}))} className="flex w-full items-center justify-center gap-3 rounded-2xl border border-zinc-200 bg-white px-5 py-3 font-bold text-zinc-800 transition hover:bg-zinc-50 disabled:opacity-60">
-            <GoogleMark /> Continue with Google
-          </button>
-          {!googleAuthEnabled ? <p className="text-center text-xs text-zinc-500">Google sign-in is awaiting Firebase OAuth provider setup.</p> : null}
           <p className="mt-4 text-center text-xs leading-5 text-zinc-500">
             By continuing, you agree to Uncedo’s{' '}
             <Link className="font-semibold underline" to="/terms">Terms of Service</Link>,{' '}

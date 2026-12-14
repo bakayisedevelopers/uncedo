@@ -1,15 +1,8 @@
 import { getApps, initializeApp } from 'firebase/app';
 import {
-  browserLocalPersistence,
-  createUserWithEmailAndPassword,
   getAuth,
-  sendEmailVerification,
-  setPersistence,
-  signInWithCredential,
-  signInWithEmailAndPassword,
   signInWithCustomToken,
   signOut,
-  updateProfile,
 } from 'firebase/auth';
 import { getFunctions, httpsCallable } from 'firebase/functions';
 
@@ -19,6 +12,9 @@ export const BAKAYISE_CALLBACK_PATH = '/auth/bakayise/callback';
 
 const CENTRAL_APP_NAME = 'bakayise-central-account';
 const PENDING_HANDOFF_KEY = 'uncedo_bakayise_broker_handoff_v1';
+const connectedProductSessions = new Set();
+const connectingProductSessions = new Map();
+const attemptedProductSessions = new Map();
 const CENTRAL_CONFIG = {
   apiKey: import.meta.env.VITE_BAKAYISE_FIREBASE_API_KEY,
   authDomain: import.meta.env.VITE_BAKAYISE_FIREBASE_AUTH_DOMAIN,
@@ -28,7 +24,7 @@ const CENTRAL_CONFIG = {
 
 function getCentralApp() {
   if (!Object.values(CENTRAL_CONFIG).every((value) => typeof value === 'string' && value.trim())) {
-    throw new Error('Bakayise account sign-in is not configured in this environment.');
+    throw new Error('Shared account access is not configured in this environment.');
   }
   if (CENTRAL_CONFIG.projectId !== 'bakayise-company') {
     throw new Error('Bakayise account configuration must point to the bakayise-company Firebase project.');
@@ -99,52 +95,30 @@ export function startBakayiseBrokerSignIn({ action = 'signin', returnTo = '/acco
   window.location.assign(url.toString());
 }
 
-function connectionWarning(error) {
-  const code = String(error?.code || '');
-  if (code === 'auth/email-already-in-use' || code === 'auth/account-exists-with-different-credential') {
-    return 'Your product sign-in succeeded, but your Bakayise account uses a different sign-in method or password. Your product account is unchanged; sign in to Bakayise with its existing method to connect it.';
+export function autoConnectBakayiseIdentity({ auth, user } = {}) {
+  if (!auth?.currentUser || !user?.uid || auth.currentUser.uid !== user.uid
+    || !user.email || !user.emailVerified || connectedProductSessions.has(user.uid)) {
+    return { connected: false, warning: '' };
   }
-  if (code === 'functions/already-exists') {
-    return 'Your product sign-in succeeded, but this product account is already connected to another Bakayise identity. No records were merged. Contact support to resolve the account connection.';
-  }
-  return 'Your product sign-in succeeded, but Bakayise could not connect the account yet. Your product account and access are unchanged.';
-}
+  if (connectingProductSessions.has(user.uid)) return { connected: false, warning: '' };
+  const now = Date.now();
+  if (now - (attemptedProductSessions.get(user.uid) || 0) < 10_000) return { connected: false, warning: '' };
+  attemptedProductSessions.set(user.uid, now);
 
-export async function autoConnectBakayiseIdentity({ auth, user, email = '', password = '', googleCredential = null } = {}) {
-  try {
-    if (!auth?.currentUser || !user?.uid || auth.currentUser.uid !== user.uid) {
-      throw new Error('The current product account could not be confirmed.');
+  const task = (async () => {
+    try {
+      const productIdToken = await user.getIdToken(true);
+      const result = await httpsCallable(getCentralFunctions(), 'connectAuthenticatedProductSession')({
+        productId: BAKAYISE_PRODUCT_ID,
+        productIdToken,
+      });
+      if (result.data?.connected) connectedProductSessions.add(user.uid);
+    } catch {
+      // Background migration errors must not interrupt helper access.
     }
-    const centralAuth = getAuth(getCentralApp());
-    await setPersistence(centralAuth, browserLocalPersistence);
-    if (googleCredential) {
-      await signInWithCredential(centralAuth, googleCredential);
-    } else {
-      if (!String(email || '').trim() || !password) throw new Error('The current sign-in credential is unavailable.');
-      try {
-        await signInWithEmailAndPassword(centralAuth, String(email).trim(), password);
-      } catch (signInError) {
-        const code = String(signInError?.code || '');
-        if (!['auth/user-not-found', 'auth/invalid-credential'].includes(code)) throw signInError;
-        const created = await createUserWithEmailAndPassword(centralAuth, String(email).trim(), password);
-        if (user.displayName?.trim()) await updateProfile(created.user, { displayName: user.displayName.trim() });
-        await sendEmailVerification(created.user).catch(() => null);
-      }
-    }
-    const centralUser = centralAuth.currentUser;
-    if (!centralUser?.email || centralUser.email.trim().toLowerCase() !== String(user.email || '').trim().toLowerCase()) {
-      throw new Error('The signed-in product and Bakayise identities do not match.');
-    }
-    const productIdToken = await user.getIdToken(true);
-    await httpsCallable(getCentralFunctions(), 'linkAuthenticatedProductAccount')({
-      productId: BAKAYISE_PRODUCT_ID,
-      productIdToken,
-    });
-    return { connected: true, warning: '' };
-  } catch (error) {
-    console.warn('Bakayise account connection did not complete.', error);
-    return { connected: false, warning: connectionWarning(error) };
-  }
+  })().finally(() => connectingProductSessions.delete(user.uid));
+  connectingProductSessions.set(user.uid, task);
+  return { connected: false, warning: '' };
 }
 
 export async function signOutBakayiseIdentity() {
@@ -193,11 +167,11 @@ async function completeCallbackOnce({ auth } = {}) {
 
   if (brokerError) {
     clearPendingHandoff();
-    throw new Error('Bakayise sign-in was cancelled or could not be completed. Your product account was not changed.');
+    throw new Error('Shared account access was cancelled or could not be completed. Your Uncedo account was not changed.');
   }
   if (!code || code.length > 4096 || !returnedState || !pending || pending.productId !== BAKAYISE_PRODUCT_ID || pending.state !== returnedState) {
     clearPendingHandoff();
-    throw new Error('The Bakayise sign-in response could not be verified. Start again from the product sign-in page.');
+    throw new Error('The account handoff could not be verified. Start again from Uncedo Helpers.');
   }
   if (!auth) {
     clearPendingHandoff();
@@ -208,7 +182,7 @@ async function completeCallbackOnce({ auth } = {}) {
   const existingProductIdToken = auth.currentUser ? await auth.currentUser.getIdToken(true) : '';
   if (String(auth.currentUser?.uid || '') !== existingProductUid) {
     clearPendingHandoff();
-    throw new Error('Your Uncedo account changed during Bakayise sign-in. Start again so the existing account stays connected.');
+    throw new Error('Your Uncedo account changed during the account handoff. Start again so the existing account stays connected.');
   }
   clearPendingHandoff();
   const exchange = httpsCallable(getCentralFunctions(), 'exchangeProductSignIn');
@@ -218,9 +192,9 @@ async function completeCallbackOnce({ auth } = {}) {
     ...(existingProductIdToken ? { existingProductIdToken } : {}),
   });
   const customToken = String(response.data?.customToken || '');
-  if (customToken.length < 32) throw new Error('Bakayise did not return a valid product sign-in session.');
+  if (customToken.length < 32) throw new Error('The shared account handoff did not return a valid Uncedo session.');
   if (existingProductUid && readCustomTokenUid(customToken) !== existingProductUid) {
-    throw new Error('Bakayise could not verify that this sign-in preserves your existing Uncedo account. Your session was not changed.');
+    throw new Error('The account handoff could not verify that your existing Uncedo account is preserved. Your session was not changed.');
   }
   const credential = await signInWithCustomToken(auth, customToken);
   const tokenResult = await credential.user.getIdTokenResult(true);

@@ -107,7 +107,7 @@ export async function signInWithEmail({ email, password }) {
   requireFirebase();
   const credential = await signInWithEmailAndPassword(auth, email.trim(), password);
   const profile = await ensureCustomerProfile(credential.user);
-  const connection = await autoConnectBakayiseIdentity({ auth, user: credential.user, email, password });
+  const connection = autoConnectBakayiseIdentity({ auth, user: credential.user });
   return { firebaseUser: credential.user, profile, connectionWarning: connection.warning };
 }
 
@@ -134,7 +134,7 @@ export async function signUpWithEmail({ name, email, password, phoneNumber }) {
   await ensureCustomerProfile(firebaseUser);
   await saveCustomerContactNumber(safePhone);
   const profile = await ensureCustomerProfile(firebaseUser);
-  const connection = await autoConnectBakayiseIdentity({ auth, user: firebaseUser, email: normalizedEmail, password });
+  const connection = autoConnectBakayiseIdentity({ auth, user: firebaseUser });
   return { firebaseUser, profile, connectionWarning: connection.warning };
 }
 
@@ -146,7 +146,7 @@ export async function signInWithGoogle({ phoneNumber = '' } = {}) {
   await ensureCustomerProfile(credential.user);
   if (String(phoneNumber || '').trim()) await saveCustomerContactNumber(phoneNumber);
   const profile = await ensureCustomerProfile(credential.user);
-  const connection = await autoConnectBakayiseIdentity({ auth, user: credential.user, googleCredential: GoogleAuthProvider.credentialFromResult(credential) });
+  const connection = autoConnectBakayiseIdentity({ auth, user: credential.user });
   return { firebaseUser: credential.user, profile, connectionWarning: connection.warning };
 }
 

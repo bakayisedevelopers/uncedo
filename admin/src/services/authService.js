@@ -6,7 +6,7 @@ const REMEMBER_ME_KEY = 'uncedo_admin_remember_me';
 
 async function requireAdminClaim(user) {
   const token = await user.getIdTokenResult(true);
-  if (!isUserAdmin(user, token?.claims || {})) throw new Error('This Firebase account does not have the existing server-issued Uncedo admin permission. Bakayise was not linked.');
+  if (!isUserAdmin(user, token?.claims || {})) throw new Error('This Firebase account does not have the existing server-issued Uncedo admin permission.');
   return token.claims || {};
 }
 
@@ -37,8 +37,7 @@ export async function loginWithEmail({ email, password, rememberMe = true }) {
   await setPersistence(auth, rememberMe ? browserLocalPersistence : browserSessionPersistence);
   const credential = await signInWithEmailAndPassword(auth, String(email || '').trim(), String(password || ''));
   await requireAdminClaim(credential.user);
-  const connection = await autoConnectBakayiseIdentity({ auth, user: credential.user, email, password });
-  if (connection.warning) console.info(connection.warning);
+  autoConnectBakayiseIdentity({ auth, user: credential.user });
   return credential.user;
 }
 
@@ -66,6 +65,11 @@ export function subscribeToAuthChanges(callback) {
 
       try {
         unsub = authChanged(clients.auth, (user) => {
+          if (user) {
+            void requireAdminClaim(user)
+              .then(() => autoConnectBakayiseIdentity({ auth: clients.auth, user }))
+              .catch(() => {});
+          }
           callback(user || null);
         });
       } catch (_error) {
