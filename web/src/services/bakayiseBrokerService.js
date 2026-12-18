@@ -84,8 +84,17 @@ function safeReturnTo(value = '/account') {
     : '/account';
 }
 
-export function startBakayiseBrokerSignIn({ action = 'signin', returnTo = '/account', phoneNumber = '' } = {}) {
+function getProductAuth() {
+  const productApp = getApps().find((candidate) => candidate.name === '[DEFAULT]');
+  return productApp ? getAuth(productApp) : null;
+}
+
+export function startBakayiseBrokerSignIn({ action = 'signin', returnTo = '/account', phoneNumber = '', migration = false, productUser = null } = {}) {
   const normalizedAction = action === 'signup' ? 'signup' : 'signin';
+  const migrationUid = migration ? String(productUser?.uid || '') : '';
+  if (migration && (!migrationUid || getProductAuth()?.currentUser?.uid !== migrationUid)) {
+    throw new Error('Sign in to your existing Uncedo account before starting its Bakayise migration.');
+  }
   const state = randomState();
   writePendingHandoff({
     productId: BAKAYISE_PRODUCT_ID,
@@ -93,6 +102,7 @@ export function startBakayiseBrokerSignIn({ action = 'signin', returnTo = '/acco
     state,
     returnTo: safeReturnTo(returnTo),
     phoneNumber: normalizedAction === 'signup' ? String(phoneNumber || '').trim().slice(0, 32) : '',
+    ...(migration ? { migration: true, productUid: migrationUid } : {}),
     createdAtMs: Date.now(),
   });
   const url = new URL(BAKAYISE_ACCOUNT_URL);
@@ -100,12 +110,13 @@ export function startBakayiseBrokerSignIn({ action = 'signin', returnTo = '/acco
   url.searchParams.set('state', state);
   url.searchParams.set('origin', window.location.origin);
   url.searchParams.set('intent', normalizedAction);
+  if (migration) url.searchParams.set('migration', '1');
   window.location.assign(url.toString());
 }
 
 export function autoConnectBakayiseIdentity({ auth, user } = {}) {
   if (autoConnectSuppressed || !auth?.currentUser || !user?.uid || auth.currentUser.uid !== user.uid
-    || !user.email || !user.emailVerified || connectedProductSessions.has(user.uid)) {
+    || !user.email || connectedProductSessions.has(user.uid)) {
     return { connected: false, warning: '' };
   }
   if (connectingProductSessions.has(user.uid)) return { connected: false, warning: '' };
@@ -115,12 +126,33 @@ export function autoConnectBakayiseIdentity({ auth, user } = {}) {
 
   const task = (async () => {
     try {
+      const tokenResult = await user.getIdTokenResult(true);
+      const linkedCentralUid = String(tokenResult.claims?.bakayiseUid || '');
+      const googleVerified = tokenResult.claims?.firebase?.sign_in_provider === 'google.com';
+      if (!user.emailVerified && !googleVerified) return;
+      const centralAuth = getAuth(getCentralApp());
+      const centralUser = centralAuth.currentUser;
+      if (!linkedCentralUid && !centralUser) return;
+      if (linkedCentralUid && centralUser && centralUser.uid !== linkedCentralUid) return;
+      if (!linkedCentralUid && centralUser
+        && String(centralUser.email || '').trim().toLowerCase() !== String(user.email || '').trim().toLowerCase()) return;
       const productIdToken = await user.getIdToken(true);
-      const result = await httpsCallable(getCentralFunctions(), 'connectAuthenticatedProductSession')({
+      const callableName = linkedCentralUid ? 'connectAuthenticatedProductSession' : 'linkAuthenticatedProductAccount';
+      const result = await httpsCallable(getCentralFunctions(), callableName)({
         productId: BAKAYISE_PRODUCT_ID,
         productIdToken,
       });
-      if (result.data?.connected) connectedProductSessions.add(user.uid);
+      if (!result.data?.connected) return;
+      if (result.data.centralCustomToken) {
+        const linkedCentral = await signInWithCustomToken(centralAuth, result.data.centralCustomToken);
+        const expectedCentralUid = String(result.data.centralUid || linkedCentralUid || centralUser?.uid || '');
+        if (!expectedCentralUid || linkedCentral.user.uid !== expectedCentralUid) return;
+      }
+      if (result.data.customToken) {
+        const linkedProduct = await signInWithCustomToken(auth, result.data.customToken);
+        if (linkedProduct.user.uid !== user.uid) return;
+      }
+      connectedProductSessions.add(user.uid);
     } catch {
       // Keep the existing Uncedo session available if background linking is unavailable.
     }
@@ -209,6 +241,12 @@ async function completeCallbackOnce({ auth } = {}) {
   if (!auth) {
     clearPendingHandoff();
     throw new Error('Product sign-in is not available in this environment.');
+  }
+
+  if (pending.migration === true
+    && (!pending.productUid || String(auth.currentUser?.uid || '') !== String(pending.productUid))) {
+    clearPendingHandoff();
+    throw new Error('The Uncedo account changed during migration. Sign back in to the original account and retry.');
   }
 
   const existingProductUid = String(auth.currentUser?.uid || '');

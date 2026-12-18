@@ -21,6 +21,7 @@ import HelperMessagesPage from './pages/HelperMessagesPage';
 import WhatsAppMessagesPage from './pages/WhatsAppMessagesPage';
 import PaystackDemoUploadPage from './pages/PaystackDemoUploadPage';
 import BakayiseCallbackPage from './pages/BakayiseCallbackPage';
+import BakayiseMigrationPrompt from './components/BakayiseMigrationPrompt';
 
 export default function App() {
   return (
@@ -33,7 +34,10 @@ export default function App() {
       <Route
         element={
           <ProtectedRoute>
-            <AdminShell />
+            <>
+              <AdminShell />
+              <BakayiseMigrationPrompt />
+            </>
           </ProtectedRoute>
         }
       >

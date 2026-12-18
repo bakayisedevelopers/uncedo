@@ -16,6 +16,7 @@ import WhatsAppAccountLinkPage from './pages/WhatsAppAccountLinkPage';
 import WhatsAppAccountDeletionPage from './pages/WhatsAppAccountDeletionPage';
 import PaystackDemoPage from './pages/PaystackDemoPage';
 import { AuthProvider } from './context/AuthContext';
+import BakayiseMigrationPrompt from './components/BakayiseMigrationPrompt';
 
 function ShareRedirectRoute() {
   const [searchParams] = useSearchParams();
@@ -53,6 +54,7 @@ export default function App() {
           <Route path="/data-voice-policy" element={<DataVoicePolicyPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
+        <BakayiseMigrationPrompt />
       </Router>
     </AuthProvider>
   );

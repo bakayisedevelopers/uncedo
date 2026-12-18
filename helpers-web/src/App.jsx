@@ -25,6 +25,7 @@ import { ProfileSectionPage } from './pages/ProfileSectionPage';
 import { BadgesGuidePage } from './pages/BadgesGuidePage';
 import { RequestDetailPage } from './pages/RequestDetailPage';
 import { PolicyPage } from './pages/PolicyPage';
+import { BakayiseMigrationPrompt } from './components/BakayiseMigrationPrompt';
 
 const POLICY_ROUTE_KEYS = {
   '/privacy-policy': 'privacy',
@@ -278,6 +279,7 @@ function AppContent() {
     <>
       <OfflineIndicator />
       {content}
+      <BakayiseMigrationPrompt user={user} pathname={pathname} />
       <PWAInstallPrompt
         isInstalled={pwa.isInstalled}
         isIOS={pwa.isIOS}
