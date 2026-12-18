@@ -79,49 +79,11 @@ If you only need the admin site, deploy the `uncedo-admin` site from the same Fi
 
 ---
 
-## 4. Git Pruning and Push (Max 30 Commits)
+## 4. Commit and Push
 
-To save storage and resources, the repository history must be kept to a maximum of **30 commits**.
-
-### Step 3.1: Check Commit Count
-At the workspace root, check the total number of commits:
-```powershell
-git rev-list --count HEAD
-```
-
-### Step 3.2: Perform Pruning (If Commits > 30)
-If the commit count is **31 or more**, prune the older commits so that exactly 30 commits remain:
-1. Get the commit hash of the 30th commit back (which will become the new parentless root commit):
-   ```powershell
-   $target_sha = git rev-parse HEAD~29
-   ```
-2. Create a temporary orphan branch starting at that commit:
-   ```powershell
-   git checkout --orphan temp-branch $target_sha
-   ```
-3. Commit all current files as the new parentless root commit:
-   ```powershell
-   git commit -m "root: squashed previous history"
-   ```
-4. Rebase the remaining 29 commits on top of this new root:
-   ```powershell
-   git rebase --onto temp-branch $target_sha main
-   ```
-5. Clean up the temporary branch:
-   ```powershell
-   git branch -D temp-branch
-   ```
-6. Verify that the history has been pruned to 30 commits:
-   ```powershell
-   git log --oneline
-   ```
-7. Force-push the pruned history to the main branch on GitHub:
-   ```powershell
-   git push origin main --force
-   ```
-
-### Step 3.3: Normal Push (If Commits <= 30)
-If the commit count is **30 or less**, push to GitHub normally:
+Commit completed changes and push them to the GitHub `main` branch with a normal fast-forward push:
 ```powershell
 git push origin main
 ```
+
+Do not prune or rewrite repository history as part of routine delivery.
