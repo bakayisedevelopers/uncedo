@@ -10,7 +10,7 @@ This folder contains the standalone React + Vite admin application for Uncedo.
 - Inspect service photos and helper profiles
 - Suspend, restore, or remove service access
 - View customer profiles and location data that is stored in Firestore
-- Sign in with the existing Uncedo administrator credentials and server-issued admin claim; a verified signed-in admin session connects to the shared account in the background
+- Sign in through Bakayise Central or with an existing Uncedo administrator account. Central sign-in can only open an already linked admin identity; linking a legacy identity requires fresh, verified Central and Uncedo sessions with the same email, and the server-issued Uncedo admin claim remains required.
 
 ## Stack
 

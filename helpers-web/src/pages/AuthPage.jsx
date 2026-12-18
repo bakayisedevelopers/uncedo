@@ -23,7 +23,13 @@ import {
   signOutHelperAccount,
   signUpHelperAccount,
 } from '../services/helperDataService';
-import { startBakayiseBrokerSignIn } from '../services/bakayiseBrokerService';
+import {
+  clearPendingBakayiseProductLink,
+  connectExistingProductAccountToBakayise,
+  readPendingBakayiseProductLink,
+  setBakayiseAutoConnectSuppressed,
+  startBakayiseBrokerSignIn,
+} from '../services/bakayiseBrokerService';
 import { getFirebaseClients } from '../firebase/config';
 import {
   capturePendingWhatsAppSignup,
@@ -46,6 +52,9 @@ export function AuthPage({
     if (hashInfo.mode === 'signup') return 'signup';
     return initialMode;
   });
+  const [pendingBakayiseLink, setPendingBakayiseLink] = useState(() => readPendingBakayiseProductLink());
+  const centralLinkRequired = Boolean(pendingBakayiseLink);
+  const centralEmail = pendingBakayiseLink?.email || '';
 
   useEffect(() => {
     const latest = capturePendingWhatsAppSignup();
@@ -113,12 +122,12 @@ export function AuthPage({
   };
 
   useEffect(() => {
-    if (user && !hashInfo.token && !completedLinkRef.current) {
+    if (user && !hashInfo.token && !completedLinkRef.current && !centralLinkRequired) {
       const target = redirectTarget || (mode === 'signup' ? '/onboarding' : '/home');
       if (redirectTarget) onClearRedirect?.();
       onNavigate(target);
     }
-  }, [hashInfo.token, mode, onClearRedirect, onNavigate, redirectTarget, user]);
+  }, [centralLinkRequired, hashInfo.token, mode, onClearRedirect, onNavigate, redirectTarget, user]);
 
   useEffect(() => {
     if (!hashInfo.token || linkingFromSubmitRef.current) return;
@@ -218,11 +227,12 @@ export function AuthPage({
     linkingFromSubmitRef.current = Boolean(hashInfo.token);
     const activePhone = phoneNumber || hashInfo.phone || inspection?.phoneNumber || '';
     let signedInUser = null;
+    if (centralLinkRequired) setBakayiseAutoConnectSuppressed(true);
     try {
       if (mode === 'signup') {
         signedInUser = await signUpHelperAccount({ fullName, email, password, phoneNumber: activePhone });
       } else {
-        signedInUser = await signInHelperAccount({ email, password });
+        signedInUser = await signInHelperAccount({ email: centralLinkRequired ? centralEmail : email, password });
       }
 
       const { db, firestoreModule } = await getFirebaseClients();
@@ -230,6 +240,16 @@ export function AuthPage({
       const profile = profileSnap.exists() ? profileSnap.data() || {} : null;
       if (!profile || !shouldTreatAsHelper(profile) || shouldBlockAsCustomer(profile)) {
         throw new Error('No helper profile was confirmed for this account. Helper access was not added. Contact Uncedo support for recovery.');
+      }
+      let linkedReturnTo = '';
+      if (centralLinkRequired) {
+        const { auth } = getFirebaseClients();
+        const linked = await connectExistingProductAccountToBakayise({ auth, user: signedInUser });
+        signedInUser = linked.user;
+        linkedReturnTo = linked.returnTo;
+        clearPendingBakayiseProductLink();
+        setPendingBakayiseLink(null);
+        completedLinkRef.current = true;
       }
       onAuthenticated?.({
         uid: signedInUser.uid,
@@ -254,7 +274,7 @@ export function AuthPage({
       }
       const target = redirectTarget || (mode === 'signup' ? '/onboarding' : '/home');
       if (redirectTarget) onClearRedirect?.();
-      onNavigate(target);
+      onNavigate(linkedReturnTo || target);
     } catch (err) {
       if (hashInfo.token && isAccountConflictError(err)) {
         setConflictAccount({
@@ -279,6 +299,7 @@ export function AuthPage({
         setError(err?.message || 'Unable to authenticate right now. Please check your details and try again.');
       }
     } finally {
+      if (centralLinkRequired) setBakayiseAutoConnectSuppressed(false);
       linkingFromSubmitRef.current = false;
       setSubmitting(false);
     }
@@ -288,6 +309,8 @@ export function AuthPage({
     setError('');
     setSubmitting(true);
     try {
+      clearPendingBakayiseProductLink();
+      setPendingBakayiseLink(null);
       await startBakayiseBrokerSignIn({ action, returnTo: redirectTarget || (action === 'signup' ? '/onboarding' : '/home') });
     } catch (err) {
       const code = String(err?.code || '');
@@ -465,14 +488,18 @@ export function AuthPage({
           <div className="w-full max-w-md space-y-6">
             <div className="space-y-2">
               <p className="text-xs font-semibold uppercase tracking-[0.14em] text-tealbrand-700">
-                {user && hashInfo.token
+                {centralLinkRequired
+                  ? 'Bakayise Account Connection'
+                  : user && hashInfo.token
                   ? 'WhatsApp Account Linking'
                   : mode === 'signup'
                     ? 'New Partner Registration'
                     : 'Returning Partner'}
               </p>
               <h1 className="font-display text-2xl sm:text-3xl font-bold text-ink-900 tracking-tight">
-                {user && hashInfo.token
+                {centralLinkRequired
+                  ? 'Connect your existing helper account'
+                  : user && hashInfo.token
                   ? (conflictAccount
                     ? 'Account conflict detected'
                     : linkExpired
@@ -483,7 +510,9 @@ export function AuthPage({
                   : (mode === 'signup' ? 'Create your helper account' : 'Sign in to your account')}
               </h1>
               <p className="text-sm text-ink-500 leading-relaxed">
-                {hashInfo.token
+                {centralLinkRequired
+                  ? 'Use the existing Uncedo Helpers sign-in once. The saved helper profile and approval state stay in Uncedo.'
+                  : hashInfo.token
                   ? (user
                     ? 'Review the signed-in helper account details below before connecting your WhatsApp chat.'
                     : 'Sign in or create your helper account. Your WhatsApp number is prefilled and will link automatically right after login.')
@@ -491,7 +520,7 @@ export function AuthPage({
               </p>
             </div>
 
-            {!user && (
+            {!user && !centralLinkRequired && (
               <div className="grid grid-cols-2 p-1 rounded-lg bg-well border border-border">
                 <button
                   type="button"
@@ -524,11 +553,17 @@ export function AuthPage({
               </div>
             )}
 
+            {centralLinkRequired && (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950">
+                Bakayise is signed in{centralEmail ? ` as ${centralEmail}` : ''}. Sign in to the existing Uncedo Helpers account with the same verified email to connect its saved profile. This does not grant helper approval.
+              </div>
+            )}
+
             {!hashInfo.token && (
               <div className="space-y-2 rounded-xl border border-border bg-white p-4">
                 <p className="text-sm font-semibold text-ink-900">Shared account</p>
                 <button type="button" disabled={submitting} onClick={() => handleBakayiseAuth(mode === 'signup' ? 'signup' : 'signin')} className="w-full rounded-lg bg-ink-900 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-ink-800 disabled:opacity-50">
-                  {mode === 'signup' ? 'Create or use your shared account' : 'Continue to your account'}
+                  {centralLinkRequired ? 'Restart with Bakayise' : mode === 'signup' ? 'Create or use your shared account' : 'Continue to your account'}
                 </button>
                 <p className="text-xs leading-relaxed text-ink-500">Your shared account manages sign-in. Helper membership and permissions remain specific to Uncedo.</p>
               </div>
@@ -764,7 +799,7 @@ export function AuthPage({
                 <p className="text-xs leading-relaxed text-ink-500">By continuing, you agree to Uncedo’s Helper Terms and Payout Policy, and acknowledge the Privacy Policy &amp; POPIA Notice.</p>
               </div>
             ) : (
-              <details open={Boolean(hashInfo.token)} className="rounded-xl border border-border bg-white p-4">
+              <details open={Boolean(hashInfo.token || centralLinkRequired)} className="rounded-xl border border-border bg-white p-4">
                 {!hashInfo.token && <summary className="cursor-pointer text-sm font-semibold text-ink-800">Use an existing helper account</summary>}
                 {hashInfo.token && <summary className="cursor-pointer text-sm font-semibold text-ink-800">Use an account to finish WhatsApp setup</summary>}
                 <form onSubmit={handleSubmit} className="mt-4 space-y-4">
@@ -865,8 +900,9 @@ export function AuthPage({
                         <input
                           id="authEmail"
                           type="email"
-                          value={email}
+                          value={centralLinkRequired && centralEmail ? centralEmail : email}
                           onChange={(e) => setEmail(e.target.value)}
+                          readOnly={centralLinkRequired && Boolean(centralEmail)}
                           placeholder="you@example.com"
                           className="w-full rounded-lg border border-border bg-white pl-10 pr-3.5 py-2.5 text-sm text-ink-900 focus:border-tealbrand-600 focus:outline-none focus:ring-2 focus:ring-tealbrand-600/15"
                           required

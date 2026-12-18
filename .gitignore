@@ -9,6 +9,7 @@ services/gemini-live-proxy/node_modules/
 # Build outputs
 web/dist/
 web/build/
+admin/dist/
 uncedo/dist/
 uncedo/build/
 uncedo/android/app/build/

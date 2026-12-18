@@ -15,6 +15,19 @@ export default function BakayiseCallbackPage() {
       try {
         const clients = await getFirebaseClients();
         const result = await completeBakayiseBrokerCallback({ auth: clients?.auth });
+        if (result.kind === 'link-required') {
+          if (active) {
+            navigate('/login', {
+              replace: true,
+              state: {
+                bakayiseLinkRequired: true,
+                centralEmail: result.email,
+                returnTo: result.returnTo || '/dashboard',
+              },
+            });
+          }
+          return;
+        }
         const token = await result.user.getIdTokenResult(true);
         if (!isUserAdmin(result.user, token.claims || {})) {
           await clients.authModule.signOut(clients.auth).catch(() => null);

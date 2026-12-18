@@ -23,6 +23,19 @@ export default function BakayiseCallbackPage() {
         const result = await completeBakayiseBrokerCallback({ auth });
         callbackResult = result;
         if (result.returnTo) setReturnTo(result.returnTo);
+        if (result.kind === 'link-required') {
+          if (active) {
+            navigate('/sign-in', {
+              replace: true,
+              state: {
+                bakayiseLinkRequired: true,
+                centralEmail: result.email,
+                returnTo: result.returnTo || '/account',
+              },
+            });
+          }
+          return;
+        }
         if (result.action === 'signup') {
           if (auth?.currentUser?.uid === result.user.uid) {
             setPendingCustomerUser(result.user);

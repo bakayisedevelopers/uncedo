@@ -3,11 +3,18 @@ import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { AuthMessage } from '../components/AuthMessage';
 import MainLayout from '../layouts/MainLayout';
 import { useAuth } from '../context/AuthContext';
-import { googleAuthEnabled } from '../firebase/config';
+import { auth, googleAuthEnabled } from '../firebase/config';
 import {
   completeWhatsAppSignupLink,
+  requireExistingCustomerProfile,
 } from '../services/authService';
-import { startBakayiseBrokerSignIn } from '../services/bakayiseBrokerService';
+import {
+  clearPendingBakayiseProductLink,
+  connectExistingProductAccountToBakayise,
+  readPendingBakayiseProductLink,
+  setBakayiseAutoConnectSuppressed,
+  startBakayiseBrokerSignIn,
+} from '../services/bakayiseBrokerService';
 
 export default function AuthPage({ mode = 'login' }) {
   const navigate = useNavigate();
@@ -20,6 +27,7 @@ export default function AuthPage({ mode = 'login' }) {
     signInWithEmail,
     signInWithGoogle,
     signUpWithEmail,
+    refreshCustomerSession,
   } = useAuth();
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -31,11 +39,15 @@ export default function AuthPage({ mode = 'login' }) {
   const [signupLink, setSignupLink] = useState(null);
   const [signupLinkLoaded, setSignupLinkLoaded] = useState(false);
   const [linking, setLinking] = useState(false);
+  const [pendingBakayiseLink, setPendingBakayiseLink] = useState(() => readPendingBakayiseProductLink());
   const linkPromiseRef = useRef(null);
   const autoLinkAttemptedTokenRef = useRef('');
-  const isSignup = signupLink?.token
+  const centralLinkRequired = Boolean(pendingBakayiseLink || location.state?.bakayiseLinkRequired);
+  const pendingLinkExpired = Boolean(location.state?.bakayiseLinkRequired && !pendingBakayiseLink);
+  const centralEmail = pendingBakayiseLink?.email || String(location.state?.centralEmail || '').trim().toLowerCase();
+  const isSignup = centralLinkRequired ? false : (signupLink?.token
     ? signupLink.mode === 'signup'
-    : mode === 'signup';
+    : mode === 'signup');
 
   useEffect(() => {
     const params = new URLSearchParams(String(window.location.hash || '').replace(/^#/, ''));
@@ -92,19 +104,35 @@ export default function AuthPage({ mode = 'login' }) {
     && !rawFrom.startsWith('/sign-up')
   )
     ? rawFrom
-    : '/account';
+    : pendingBakayiseLink?.returnTo || location.state?.returnTo || '/account';
 
   useEffect(() => {
-    if (!initializing && user && signupLinkLoaded && !signupLink?.token) navigate(returnDestination, { replace: true });
-  }, [initializing, navigate, returnDestination, signupLink?.token, signupLinkLoaded, user]);
+    if (!initializing && user && signupLinkLoaded && !signupLink?.token && !centralLinkRequired) navigate(returnDestination, { replace: true });
+  }, [centralLinkRequired, initializing, navigate, returnDestination, signupLink?.token, signupLinkLoaded, user]);
 
   async function run(action) {
     setBusy(true);
     setError('');
     setMessage('');
     clearAuthError();
+    if (centralLinkRequired) setBakayiseAutoConnectSuppressed(true);
     try {
-      await action();
+      const authResult = await action();
+      if (centralLinkRequired) {
+        const firebaseUser = authResult?.firebaseUser || auth?.currentUser;
+        if (!firebaseUser || auth?.currentUser?.uid !== firebaseUser.uid) {
+          throw new Error('The existing Uncedo customer session changed. Sign in again to connect it.');
+        }
+        await requireExistingCustomerProfile(firebaseUser);
+        const linked = await connectExistingProductAccountToBakayise({ auth, user: firebaseUser });
+        await refreshCustomerSession();
+        clearPendingBakayiseProductLink();
+        setPendingBakayiseLink(null);
+        if (!signupLink?.token) {
+          navigate(linked.returnTo || returnDestination, { replace: true });
+          return;
+        }
+      }
       if (signupLink?.token) {
         await finishWhatsAppLink();
       } else {
@@ -120,6 +148,7 @@ export default function AuthPage({ mode = 'login' }) {
       const stage = nextError?.setupStage ? String(nextError.setupStage).replaceAll('_', ' ') : '';
       setError(stage ? `Account setup stopped during ${stage}. ${message}` : message);
     } finally {
+      if (centralLinkRequired) setBakayiseAutoConnectSuppressed(false);
       setBusy(false);
     }
   }
@@ -129,7 +158,7 @@ export default function AuthPage({ mode = 'login' }) {
     if (isSignup) {
       await run(() => signUpWithEmail({ name, email, password, phoneNumber }));
     } else {
-      await run(() => signInWithEmail({ email, password }));
+      await run(() => signInWithEmail({ email: centralLinkRequired ? centralEmail : email, password }));
     }
   }
 
@@ -137,6 +166,8 @@ export default function AuthPage({ mode = 'login' }) {
   const startBrokerSignIn = async (action) => {
     setBusy(true); setError('');
     try {
+      clearPendingBakayiseProductLink();
+      setPendingBakayiseLink(null);
       const phone = String(signupLink?.phone || phoneNumber || '').replace(/[\s().-]/g, '');
       if (action === 'signup' && !/^\+[1-9]\d{7,14}$/.test(phone)) {
         throw new Error('Enter your WhatsApp number with its international country code before creating your account.');
@@ -153,7 +184,7 @@ export default function AuthPage({ mode = 'login' }) {
       <main className="mx-auto grid min-h-[75vh] max-w-6xl items-center gap-10 px-4 py-12 sm:px-6 lg:grid-cols-[0.9fr_1.1fr] lg:px-8">
         <section>
           <p className="text-xs font-bold uppercase tracking-[0.25em] text-brand">Customer account</p>
-          <h1 className="mt-3 text-4xl font-black tracking-tight text-zinc-900">{title}</h1>
+          <h1 className="mt-3 text-4xl font-black tracking-tight text-zinc-900">{centralLinkRequired ? 'Connect your existing Uncedo account' : title}</h1>
           <p className="mt-4 max-w-xl text-zinc-600">
             Use your shared account to access Uncedo. If you opened a WhatsApp setup link, connect that chat to your Uncedo profile after you continue.
           </p>
@@ -167,6 +198,13 @@ export default function AuthPage({ mode = 'login' }) {
         <section className="app-surface p-6 sm:p-8">
           <AuthMessage text={error || authError} />
           <AuthMessage text={message} tone="info" />
+          {centralLinkRequired ? (
+            <div className="mb-5 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950">
+              {pendingLinkExpired
+                ? 'This account connection expired. Continue with your Bakayise account again to restart it.'
+                : `Bakayise is signed in${centralEmail ? ` as ${centralEmail}` : ''}. Sign in to your existing Uncedo customer account with the same verified email to connect your saved profile. This does not create another customer profile.`}
+            </div>
+          ) : null}
           {!signupLink?.token ? (
             <div className="mb-6 space-y-2">
               <button type="button" disabled={busy} onClick={() => startBrokerSignIn(isSignup ? 'signup' : 'signin')} className="flex w-full items-center justify-center gap-3 rounded-2xl bg-zinc-900 px-5 py-3 font-bold text-white transition hover:bg-zinc-800 disabled:opacity-60">
@@ -198,14 +236,14 @@ export default function AuthPage({ mode = 'login' }) {
           ) : null}
 
           {(!isSignup || signupLink?.token) ? (
-            <details open={Boolean(signupLink?.token)} className="rounded-2xl border border-zinc-200 p-4">
+            <details open={Boolean(signupLink?.token || centralLinkRequired)} className="rounded-2xl border border-zinc-200 p-4">
               <summary className="cursor-pointer text-sm font-semibold text-zinc-700">{signupLink?.token ? 'Use an Uncedo account to finish WhatsApp setup' : 'Use an existing Uncedo account'}</summary>
               <div className="mt-4 space-y-4">
                 <form onSubmit={submitEmail} className="space-y-4">
                   {isSignup ? <Field label="Full name" value={name} onChange={setName} autoComplete="name" required /> : null}
                   {isSignup && !signupLink?.phone ? <Field label="WhatsApp number" value={phoneNumber} onChange={setPhoneNumber} type="tel" autoComplete="tel" placeholder="+27 71 234 5678" required /> : null}
                   {signupLink?.phone ? <Field label="WhatsApp number to link" value={signupLink.phone} onChange={() => {}} type="tel" autoComplete="tel" disabled /> : null}
-                  <Field label="Email address" value={email} onChange={setEmail} type="email" autoComplete="email" required />
+                  <Field label="Email address" value={centralLinkRequired && centralEmail ? centralEmail : email} onChange={setEmail} type="email" autoComplete="email" readOnly={centralLinkRequired && Boolean(centralEmail)} required />
                   <Field label="Password" value={password} onChange={setPassword} type="password" autoComplete={isSignup ? 'new-password' : 'current-password'} required minLength={6} />
                   <button disabled={busy} className="w-full rounded-2xl bg-brand px-5 py-3 font-bold text-white transition hover:bg-brand-dark disabled:opacity-60">
                     {busy ? 'Please wait…' : isSignup ? 'Create account' : 'Sign in'}
@@ -247,10 +285,13 @@ export default function AuthPage({ mode = 'login' }) {
           </p>
           {!signupLink?.token ? (
             <p className="mt-6 text-center text-sm text-zinc-600">
-              {isSignup ? 'Already registered?' : 'New to Uncedo?'}{' '}
-              <Link className="font-bold text-brand underline" to={isSignup ? '/sign-in' : '/sign-up'}>
-                {isSignup ? 'Sign in' : 'Create an account'}
-              </Link>
+              {centralLinkRequired ? 'Use the Bakayise button above to restart account connection if this session expires.' : (
+                <>{isSignup ? 'Already registered?' : 'New to Uncedo?'}{' '}
+                  <Link className="font-bold text-brand underline" to={isSignup ? '/sign-in' : '/sign-up'}>
+                    {isSignup ? 'Sign in' : 'Create an account'}
+                  </Link>
+                </>
+              )}
             </p>
           ) : null}
         </section>

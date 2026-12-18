@@ -1,5 +1,5 @@
 import { createContext, useEffect, useMemo, useState } from 'react';
-import { getRememberMePreference, loginWithEmail, logoutUser, setRememberMePreference, subscribeToAuthChanges } from '../services/authService';
+import { getRememberMePreference, loginWithEmail, loginWithGoogle, logoutUser, setRememberMePreference, subscribeToAuthChanges } from '../services/authService';
 
 export const AuthContext = createContext(null);
 
@@ -23,6 +23,7 @@ export function AuthProvider({ children }) {
       isInitializing,
       rememberMe,
       login: loginWithEmail,
+      loginWithGoogle,
       logout: logoutUser,
       setRememberMePreference: (nextValue) => {
         const normalized = Boolean(nextValue);

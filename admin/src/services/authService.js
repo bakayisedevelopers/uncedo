@@ -1,6 +1,11 @@
 import { getFirebaseClients } from '../firebase/config';
-import { autoConnectBakayiseIdentity, signOutBakayiseIdentity } from './bakayiseBrokerService';
+import {
+  autoConnectBakayiseIdentity,
+  clearPendingBakayiseProductLink,
+  signOutBakayiseIdentity,
+} from './bakayiseBrokerService';
 import { isUserAdmin } from '../utils/admin';
+import { GoogleAuthProvider, signInWithPopup } from 'firebase/auth';
 
 const REMEMBER_ME_KEY = 'uncedo_admin_remember_me';
 
@@ -36,12 +41,37 @@ export async function loginWithEmail({ email, password, rememberMe = true }) {
   const { browserLocalPersistence, browserSessionPersistence, setPersistence, signInWithEmailAndPassword } = authModule;
   await setPersistence(auth, rememberMe ? browserLocalPersistence : browserSessionPersistence);
   const credential = await signInWithEmailAndPassword(auth, String(email || '').trim(), String(password || ''));
-  await requireAdminClaim(credential.user);
+  try {
+    await requireAdminClaim(credential.user);
+  } catch (error) {
+    await authModule.signOut(auth).catch(() => null);
+    throw error;
+  }
+  autoConnectBakayiseIdentity({ auth, user: credential.user });
+  return credential.user;
+}
+
+export async function loginWithGoogle({ rememberMe = true } = {}) {
+  const clients = await getFirebaseClients();
+  if (!clients) throw new Error('Firebase is not configured for the admin app.');
+  const { auth, authModule } = clients;
+  const { browserLocalPersistence, browserSessionPersistence, setPersistence } = authModule;
+  await setPersistence(auth, rememberMe ? browserLocalPersistence : browserSessionPersistence);
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: 'select_account' });
+  const credential = await signInWithPopup(auth, provider);
+  try {
+    await requireAdminClaim(credential.user);
+  } catch (error) {
+    await authModule.signOut(auth).catch(() => null);
+    throw error;
+  }
   autoConnectBakayiseIdentity({ auth, user: credential.user });
   return credential.user;
 }
 
 export async function logoutUser() {
+  clearPendingBakayiseProductLink();
   const clients = await getFirebaseClients();
   if (!clients) return;
   await Promise.all([clients.authModule.signOut(clients.auth), signOutBakayiseIdentity()]);

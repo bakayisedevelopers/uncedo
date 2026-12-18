@@ -1,6 +1,7 @@
 import { getApps, initializeApp } from 'firebase/app';
 import {
   getAuth,
+  sendEmailVerification,
   signInWithCustomToken,
   signOut,
 } from 'firebase/auth';
@@ -12,9 +13,12 @@ export const BAKAYISE_CALLBACK_PATH = '/auth/bakayise/callback';
 
 const CENTRAL_APP_NAME = 'bakayise-central-account';
 const PENDING_HANDOFF_KEY = 'uncedo_bakayise_broker_handoff_v1';
+const PENDING_LINK_KEY = 'uncedo_helpers_bakayise_link_required_v1';
+const LINK_SESSION_MAX_AGE_MS = 14 * 60 * 1000;
 const connectedProductSessions = new Set();
 const connectingProductSessions = new Map();
 const attemptedProductSessions = new Map();
+let autoConnectSuppressed = false;
 const CENTRAL_CONFIG = {
   apiKey: import.meta.env.VITE_BAKAYISE_FIREBASE_API_KEY,
   authDomain: import.meta.env.VITE_BAKAYISE_FIREBASE_AUTH_DOMAIN,
@@ -39,6 +43,10 @@ function getCentralApp() {
 
 function getCentralFunctions() {
   return getFunctions(getCentralApp(), 'us-central1');
+}
+
+export function setBakayiseAutoConnectSuppressed(suppressed) {
+  autoConnectSuppressed = Boolean(suppressed);
 }
 
 function randomState() {
@@ -96,7 +104,7 @@ export function startBakayiseBrokerSignIn({ action = 'signin', returnTo = '/acco
 }
 
 export function autoConnectBakayiseIdentity({ auth, user } = {}) {
-  if (!auth?.currentUser || !user?.uid || auth.currentUser.uid !== user.uid
+  if (autoConnectSuppressed || !auth?.currentUser || !user?.uid || auth.currentUser.uid !== user.uid
     || !user.email || !user.emailVerified || connectedProductSessions.has(user.uid)) {
     return { connected: false, warning: '' };
   }
@@ -122,6 +130,7 @@ export function autoConnectBakayiseIdentity({ auth, user } = {}) {
 }
 
 export async function signOutBakayiseIdentity() {
+  clearPendingBakayiseProductLink();
   try { await signOut(getAuth(getCentralApp())); } catch { /* Product sign-out should still complete. */ }
 }
 
@@ -148,6 +157,30 @@ function readCustomTokenUid(token) {
   } catch {
     return '';
   }
+}
+
+function savePendingProductLink(value) {
+  window.sessionStorage.setItem(PENDING_LINK_KEY, JSON.stringify(value));
+}
+
+export function readPendingBakayiseProductLink() {
+  try {
+    const value = JSON.parse(window.sessionStorage.getItem(PENDING_LINK_KEY) || 'null');
+    const age = Date.now() - Number(value?.createdAtMs || 0);
+    if (!value || value.productId !== BAKAYISE_PRODUCT_ID
+      || !Number.isFinite(age) || age < 0 || age > LINK_SESSION_MAX_AGE_MS) return null;
+    return {
+      email: String(value.email || '').trim().toLowerCase().slice(0, 254),
+      centralUid: String(value.centralUid || '').trim().slice(0, 128),
+      returnTo: safeReturnTo(value.returnTo),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function clearPendingBakayiseProductLink() {
+  try { window.sessionStorage.removeItem(PENDING_LINK_KEY); } catch { /* private browsing */ }
 }
 
 let callbackPromise = null;
@@ -191,6 +224,29 @@ async function completeCallbackOnce({ auth } = {}) {
     code,
     ...(existingProductIdToken ? { existingProductIdToken } : {}),
   });
+  if (response.data?.linkRequired === true) {
+    const centralCustomToken = String(response.data?.centralCustomToken || '');
+    const centralUid = String(response.data?.centralUid || '');
+    if (centralCustomToken.length < 32 || !centralUid || readCustomTokenUid(centralCustomToken) !== centralUid) {
+      throw new Error('Bakayise confirmed the account but could not verify its shared session. Start sign-in again.');
+    }
+    const centralAuth = getAuth(getCentralApp());
+    const centralCredential = await signInWithCustomToken(centralAuth, centralCustomToken);
+    const centralToken = await centralCredential.user.getIdTokenResult(true);
+    const centralEmail = String(centralCredential.user.email || centralToken.claims?.email || '').trim().toLowerCase();
+    if (centralCredential.user.uid !== centralUid || !centralCredential.user.emailVerified || !centralEmail) {
+      await signOut(centralAuth).catch(() => null);
+      throw new Error('The Bakayise account must have a verified email before it can be connected to an existing Uncedo helper account.');
+    }
+    savePendingProductLink({
+      productId: BAKAYISE_PRODUCT_ID,
+      email: centralEmail,
+      centralUid,
+      returnTo: pending.returnTo,
+      createdAtMs: Date.now(),
+    });
+    return { kind: 'link-required', email: centralEmail, returnTo: pending.returnTo };
+  }
   const customToken = String(response.data?.customToken || '');
   if (customToken.length < 32) throw new Error('The shared account handoff did not return a valid Uncedo session.');
   if (existingProductUid && readCustomTokenUid(customToken) !== existingProductUid) {
@@ -206,4 +262,45 @@ async function completeCallbackOnce({ auth } = {}) {
     phoneNumber: pending.phoneNumber || '',
     identityDefaults: readIdentityDefaults(tokenResult.claims || {}),
   };
+}
+
+export async function connectExistingProductAccountToBakayise({ auth, user } = {}) {
+  const pendingLink = readPendingBakayiseProductLink();
+  if (!pendingLink) throw new Error('The account connection request expired. Start again from Uncedo Helpers.');
+  if (!auth?.currentUser || !user?.uid || auth.currentUser.uid !== user.uid) {
+    throw new Error('The Uncedo Helpers session changed. Sign in to the existing helper account again.');
+  }
+  const centralAuth = getAuth(getCentralApp());
+  const centralUser = centralAuth.currentUser;
+  if (!centralUser || !centralUser.emailVerified || centralUser.uid !== pendingLink.centralUid) {
+    throw new Error('Your verified Bakayise session expired. Start the connection again from Uncedo Helpers.');
+  }
+  const centralEmail = String(centralUser.email || '').trim().toLowerCase();
+  const productEmail = String(user.email || '').trim().toLowerCase();
+  if (!centralEmail || centralEmail !== pendingLink.email || productEmail !== pendingLink.email) {
+    throw new Error('Sign in to the existing Uncedo Helpers account with the same verified email as Bakayise. No accounts were linked.');
+  }
+  await user.reload();
+  if (!user.emailVerified) {
+    await sendEmailVerification(user);
+    throw new Error('We sent a verification email to your existing Uncedo Helpers address. Verify it, then sign in here again to connect the account.');
+  }
+
+  await centralUser.getIdToken(true);
+  const productIdToken = await user.getIdToken(true);
+  const response = await httpsCallable(getCentralFunctions(), 'linkAuthenticatedProductAccount')({
+    productId: BAKAYISE_PRODUCT_ID,
+    productIdToken,
+  });
+  const customToken = String(response.data?.customToken || '');
+  if (customToken.length < 32 || readCustomTokenUid(customToken) !== user.uid) {
+    throw new Error('Bakayise could not confirm the existing Uncedo helper profile. The local session was not changed.');
+  }
+  if (centralAuth.currentUser?.uid !== centralUser.uid || auth.currentUser?.uid !== user.uid) {
+    throw new Error('An account changed during linking. Start again so both accounts can be verified together.');
+  }
+  const credential = await signInWithCustomToken(auth, customToken);
+  clearPendingBakayiseProductLink();
+  connectedProductSessions.add(user.uid);
+  return { user: credential.user, returnTo: pendingLink.returnTo };
 }

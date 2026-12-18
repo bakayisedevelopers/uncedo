@@ -19,6 +19,10 @@ export function BakayiseCallbackPage({ onNavigate, onAuthenticated }) {
       try {
         const { auth, db, firestoreModule } = await getFirebaseClients();
         const result = await completeBakayiseBrokerCallback({ auth });
+        if (result.kind === 'link-required') {
+          if (active) onNavigate('/sign-in');
+          return;
+        }
         const snap = await firestoreModule.getDoc(firestoreModule.doc(db, 'users', result.user.uid));
         const existing = snap.exists() ? snap.data() || {} : null;
         let profile = existing;
