@@ -8,7 +8,6 @@ import { completeBakayiseBrokerCallback } from '../services/bakayiseBrokerServic
 export default function BakayiseCallbackPage() {
   const navigate = useNavigate();
   const { refreshCustomerSession } = useAuth();
-  const [message, setMessage] = useState('Finishing account access…');
   const [error, setError] = useState('');
   const [returnTo, setReturnTo] = useState('/account');
   const [pendingCustomerUser, setPendingCustomerUser] = useState(null);
@@ -51,7 +50,7 @@ export default function BakayiseCallbackPage() {
             await requireExistingCustomerProfile(result.user);
           } catch (profileError) {
             await signOutCustomer().catch(() => null);
-            throw new Error('No Uncedo customer profile is linked to this shared account yet. Use the existing Uncedo account once to connect it, then continue with the shared account.');
+            throw new Error('No Uncedo customer profile is linked to this account yet. Sign in to your existing Uncedo account once to connect it, then try again.');
           }
         }
         if (!active) return;
@@ -93,9 +92,10 @@ export default function BakayiseCallbackPage() {
   return (
     <main className="mx-auto flex min-h-[75vh] max-w-xl flex-col justify-center px-4 py-12">
       <section className="app-surface p-8 text-center">
-        <h1 className="text-2xl font-black text-zinc-900">Bakayise account</h1>
-        <p className="mt-3 text-sm leading-6 text-zinc-600">{error || message}</p>
-        {pendingCustomerUser ? (
+        <img src="/logo.png" alt="Uncedo" className="mx-auto mb-5 h-12 w-auto object-contain" />
+        <h1 className="text-2xl font-black text-zinc-900">{error ? 'Sign-in issue' : 'Signing in'}</h1>
+        {error ? <p className="mt-3 text-sm leading-6 text-zinc-600">{error}</p> : null}
+        {pendingCustomerUser && error ? (
           <div className="mt-6 space-y-3 text-left">
             <label className="block space-y-1.5 text-sm font-semibold text-zinc-700">
               <span>WhatsApp number with country code</span>
@@ -110,8 +110,6 @@ export default function BakayiseCallbackPage() {
             <Link className="rounded-xl bg-brand px-5 py-3 font-bold text-white" to="/sign-in">Sign in to an existing Uncedo account</Link>
             <Link className="text-sm font-semibold text-brand underline" to="/sign-up">Create a new Uncedo account</Link>
           </div>
-        ) : returnTo ? (
-          <button type="button" onClick={() => navigate(returnTo, { replace: true })} className="mt-6 rounded-xl bg-brand px-5 py-3 font-bold text-white">Continue to Uncedo</button>
         ) : null}
       </section>
     </main>

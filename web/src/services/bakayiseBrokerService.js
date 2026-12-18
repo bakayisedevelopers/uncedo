@@ -243,6 +243,15 @@ async function completeCallbackOnce({ auth } = {}) {
     throw new Error('Product sign-in is not available in this environment.');
   }
 
+  if (pending.migration === true) {
+    try {
+      await auth.authStateReady();
+    } catch {
+      clearPendingHandoff();
+      throw new Error('Uncedo could not restore your existing account session. Sign in to the original account and try again.');
+    }
+  }
+
   if (pending.migration === true
     && (!pending.productUid || String(auth.currentUser?.uid || '') !== String(pending.productUid))) {
     clearPendingHandoff();

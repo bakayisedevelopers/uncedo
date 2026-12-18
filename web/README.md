@@ -5,7 +5,7 @@ This folder contains the React + Vite customer website for Uncedo.
 ## Purpose
 
 - Public WhatsApp-focused landing page explaining that Uncedo bookings happen directly in WhatsApp without requiring an account, with a top-right `Book` button linking to `+27 60 523 9926`
-- Shared account entry and account creation through the Bakayise account page, with a migration prompt for verified existing Uncedo sessions and legacy account recovery (`/sign-in`, `/sign-up`, `/auth/bakayise/callback`, `/whatsapp-link`)
+- Bakayise sign-in and account creation through the account page, with a migration prompt for verified existing Uncedo sessions, auth-restoration-safe callback linking, automatic return after sign-in, and legacy account recovery (`/sign-in`, `/sign-up`, `/auth/bakayise/callback`, `/whatsapp-link`)
 - Required international WhatsApp contact number during account creation; an existing account with a matching number is linked from WhatsApp only after its one-time, 24-hour link is opened
 - Google sign-in and sign-up
 - Authenticated customer profile completion using the shared `users/{uid}` profile

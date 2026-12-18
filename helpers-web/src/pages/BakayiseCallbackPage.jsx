@@ -9,9 +9,7 @@ import {
 import { getFirebaseClients } from '../firebase/config';
 
 export function BakayiseCallbackPage({ onNavigate, onAuthenticated }) {
-  const [message, setMessage] = useState('Finishing account access…');
   const [error, setError] = useState('');
-  const [returnTo, setReturnTo] = useState('/home');
 
   useEffect(() => {
     let active = true;
@@ -60,16 +58,14 @@ export function BakayiseCallbackPage({ onNavigate, onAuthenticated }) {
     <main className="min-h-screen bg-canvas flex items-center justify-center px-4 py-10">
       <section className="w-full max-w-lg rounded-3xl border border-border bg-surface px-6 py-8 text-center shadow-sm">
         <img src="/helpers-wordmark.png" alt="Uncedo Helpers" className="mx-auto mb-5 h-10 w-auto object-contain" />
-        <h1 className="text-2xl font-bold text-ink-900">Shared account</h1>
-        <p className="mt-3 text-sm leading-6 text-ink-600">{error || message}</p>
+        <h1 className="text-2xl font-bold text-ink-900">{error ? 'Sign-in issue' : 'Signing in'}</h1>
+        {error ? <p className="mt-3 text-sm leading-6 text-ink-600">{error}</p> : null}
         {error ? (
           <div className="mt-6 flex flex-col gap-3">
             <button type="button" onClick={() => onNavigate('/sign-in')} className="rounded-xl bg-tealbrand-700 px-4 py-3 font-semibold text-white">Sign in to an existing helper account</button>
             <button type="button" onClick={() => onNavigate('/sign-up')} className="text-sm font-semibold text-tealbrand-700 underline">Create a new helper account</button>
           </div>
-        ) : (
-          <button type="button" onClick={() => onNavigate(returnTo)} className="mt-6 rounded-xl bg-tealbrand-700 px-4 py-3 font-semibold text-white">Continue to Uncedo Helpers</button>
-        )}
+        ) : null}
       </section>
     </main>
   );
