@@ -1,11 +1,13 @@
 import { getApps, initializeApp } from 'firebase/app';
 import {
   getAuth,
+  onAuthStateChanged,
   sendEmailVerification,
   signInWithCustomToken,
   signOut,
 } from 'firebase/auth';
 import { getFunctions, httpsCallable } from 'firebase/functions';
+import { waitForAuthReady } from './authStateReady.js';
 
 export const BAKAYISE_PRODUCT_ID = 'bakayise-uncedo-admin';
 export const BAKAYISE_ACCOUNT_URL = 'https://bakayise.com/account';
@@ -248,6 +250,15 @@ async function completeCallbackOnce({ auth } = {}) {
     throw new Error('Product sign-in is not available in this environment.');
   }
 
+  if (pending.migration === true) {
+    try {
+      await waitForAuthReady(auth, onAuthStateChanged);
+    } catch {
+      clearPendingHandoff();
+      throw new Error('Uncedo could not restore the existing admin session. Sign in to the original account and retry.');
+    }
+  }
+
   if (pending.migration === true
     && (!pending.productUid || String(auth.currentUser?.uid || '') !== String(pending.productUid))) {
     clearPendingHandoff();
@@ -304,6 +315,7 @@ async function completeCallbackOnce({ auth } = {}) {
   return {
     kind: 'signed-in',
     user: credential.user,
+    migration: pending.migration === true,
     action: pending.action === 'signup' ? 'signup' : 'signin',
     returnTo: pending.returnTo,
     phoneNumber: pending.phoneNumber || '',

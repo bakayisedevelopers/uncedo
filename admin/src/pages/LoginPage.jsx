@@ -19,6 +19,8 @@ export default function LoginPage() {
   const [rememberMe, setRememberMe] = useState(true);
   const [error, setError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [migrationComplete, setMigrationComplete] = useState(false);
+  const [migrationReturnTo, setMigrationReturnTo] = useState('/dashboard');
   const [pendingLink, setPendingLink] = useState(() => readPendingBakayiseProductLink());
   const navigate = useNavigate();
   const location = useLocation();
@@ -57,7 +59,8 @@ export default function LoginPage() {
         }
         clearPendingBakayiseProductLink();
         setPendingLink(null);
-        navigate(linked.returnTo || returnTo, { replace: true });
+        setMigrationReturnTo(linked.returnTo || returnTo);
+        setMigrationComplete(true);
       } else {
         navigate(returnTo, { replace: true });
       }
@@ -92,6 +95,28 @@ export default function LoginPage() {
       setError(signInError.message || 'Unable to start Bakayise sign-in.');
     }
   };
+
+  if (migrationComplete) {
+    return (
+      <div className="relative flex min-h-screen items-center justify-center overflow-hidden bg-dashboard-radial px-4 py-10">
+        <section className="relative w-full max-w-lg rounded-[32px] border border-white/10 bg-ink-900/80 p-8 text-center text-white shadow-glow backdrop-blur sm:p-10">
+          <img src="/admin-wordmark-light.png" alt="Uncedo Admin" className="mx-auto mb-6 h-11 w-auto object-contain" />
+          <h1 className="text-2xl font-bold tracking-tight">Account connected</h1>
+          <p className="mt-3 text-sm leading-6 text-ink-200">
+            This Uncedo Admin account now uses Bakayise Central for future sign-ins. Your existing admin permission and workspace access have been preserved.
+          </p>
+          <button
+            type="button"
+            onClick={() => navigate(migrationReturnTo, { replace: true, state: {} })}
+            className="mt-7 inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-brand px-4 py-3.5 text-sm font-bold text-white transition hover:bg-brand-dark"
+          >
+            Continue to admin console
+            <ArrowRight className="h-4 w-4" />
+          </button>
+        </section>
+      </div>
+    );
+  }
 
   if (isAuthenticated && !linkRequired && !isSubmitting) {
     return <Navigate to={returnTo} replace />;
