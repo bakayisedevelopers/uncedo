@@ -9,6 +9,29 @@ import {
 } from '../services/bakayiseBrokerService';
 
 const DISMISSED_PREFIX = 'uncedo-admin:bakayise-migration-dismissed:';
+const VERIFICATION_RESEND_COOLDOWN_SECONDS = 90;
+
+function verificationErrorMessage(error) {
+  const code = typeof error?.code === 'string' ? error.code : '';
+  if (code === 'auth/too-many-requests') {
+    return 'Firebase is temporarily limiting verification emails. A previous email may already be on its way. Check your inbox and spam folder, then wait a few minutes before retrying.';
+  }
+  if (code === 'auth/operation-not-allowed') {
+    return 'Email verification is disabled for Uncedo Admin in Firebase Authentication. Enable the Email/Password provider and try again.';
+  }
+  if (code === 'auth/invalid-email') {
+    return 'Firebase rejected the email address on this Uncedo Admin account. Update the account email, then try again.';
+  }
+  if (code === 'auth/user-token-expired') {
+    return 'Your Uncedo Admin sign-in expired. Sign in again, then request a verification email.';
+  }
+  if (code === 'auth/network-request-failed') {
+    return 'Uncedo Admin could not reach Firebase. Check your connection, then try again.';
+  }
+  return code
+    ? `Firebase could not send the verification email (${code}). Check your connection and try again.`
+    : 'Firebase could not send the verification email. Check your connection and try again.';
+}
 
 export default function BakayiseMigrationPrompt() {
   const { user } = useAuth();
@@ -19,6 +42,15 @@ export default function BakayiseMigrationPrompt() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
+  const [resendCooldown, setResendCooldown] = useState(0);
+
+  useEffect(() => {
+    if (resendCooldown <= 0) return undefined;
+    const timer = window.setTimeout(() => {
+      setResendCooldown((remaining) => Math.max(remaining - 1, 0));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [resendCooldown]);
 
   useEffect(() => {
     let active = true;
@@ -95,18 +127,32 @@ export default function BakayiseMigrationPrompt() {
   };
 
   const sendVerification = async () => {
+    setMessage('');
+    setError('');
     const firebaseUser = currentFirebaseUser();
     if (!firebaseUser?.email) {
       setError('Add and verify an email address on your Uncedo Admin account before connecting it.');
       return;
     }
+    if (resendCooldown > 0) return;
     setBusy(true);
-    setError('');
     try {
+      await firebaseUser.reload();
+      const token = await firebaseUser.getIdTokenResult(true);
+      const googleVerified = token.claims?.firebase?.sign_in_provider === 'google.com';
+      if (firebaseUser.emailVerified || googleVerified) {
+        setVerified(true);
+        setMessage('This Uncedo Admin email is already verified. You can connect the account to Bakayise.');
+        return;
+      }
       await sendEmailVerification(firebaseUser);
+      setResendCooldown(VERIFICATION_RESEND_COOLDOWN_SECONDS);
       setMessage(`We sent a verification email to ${firebaseUser.email}. Verify it, return here, then select “I’ve verified”.`);
-    } catch {
-      setError('Uncedo Admin could not send a verification email. Try again or contact support.');
+    } catch (cause) {
+      if (cause?.code === 'auth/too-many-requests') {
+        setResendCooldown(VERIFICATION_RESEND_COOLDOWN_SECONDS);
+      }
+      setError(verificationErrorMessage(cause));
     } finally { setBusy(false); }
   };
 
@@ -114,6 +160,7 @@ export default function BakayiseMigrationPrompt() {
     const firebaseUser = currentFirebaseUser();
     if (!firebaseUser) return;
     setBusy(true);
+    setMessage('');
     setError('');
     try {
       await firebaseUser.reload();
@@ -149,7 +196,7 @@ export default function BakayiseMigrationPrompt() {
         {!verified ? (
           <div className="mt-5 space-y-3">
             <p className="rounded-lg border border-amber-300/20 bg-amber-300/10 px-3 py-2 text-sm text-amber-100">Verify this Uncedo Admin email before connecting it to Bakayise.</p>
-            <button type="button" onClick={() => void sendVerification()} disabled={busy} className="w-full rounded-xl bg-lime-300 px-4 py-3 text-sm font-bold text-slate-950 disabled:opacity-60">{busy ? 'Please wait…' : 'Send verification email'}</button>
+            <button type="button" onClick={() => void sendVerification()} disabled={busy || resendCooldown > 0} className="w-full rounded-xl bg-lime-300 px-4 py-3 text-sm font-bold text-slate-950 disabled:opacity-60">{busy ? 'Please wait…' : resendCooldown > 0 ? `Email sent — wait ${resendCooldown}s to resend` : 'Send verification email'}</button>
             <button type="button" onClick={() => void confirmVerification()} disabled={busy} className="w-full rounded-xl border border-white/15 px-4 py-3 text-sm font-semibold text-slate-100 disabled:opacity-60">I’ve verified my email</button>
           </div>
         ) : (
