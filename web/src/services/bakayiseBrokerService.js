@@ -89,7 +89,7 @@ function getProductAuth() {
   return productApp ? getAuth(productApp) : null;
 }
 
-export function startBakayiseBrokerSignIn({ action = 'signin', returnTo = '/account', phoneNumber = '', migration = false, productUser = null } = {}) {
+export function startBakayiseBrokerSignIn({ action = 'signin', returnTo = '/account', phoneNumber = '', migration = false, productUser = null, switchAccount = false } = {}) {
   const normalizedAction = action === 'signup' ? 'signup' : 'signin';
   const migrationUid = migration ? String(productUser?.uid || '') : '';
   if (migration && (!migrationUid || getProductAuth()?.currentUser?.uid !== migrationUid)) {
@@ -103,6 +103,7 @@ export function startBakayiseBrokerSignIn({ action = 'signin', returnTo = '/acco
     returnTo: safeReturnTo(returnTo),
     phoneNumber: normalizedAction === 'signup' ? String(phoneNumber || '').trim().slice(0, 32) : '',
     ...(migration ? { migration: true, productUid: migrationUid } : {}),
+    ...(switchAccount && !migration ? { switchAccount: true } : {}),
     createdAtMs: Date.now(),
   });
   const url = new URL(BAKAYISE_ACCOUNT_URL);
@@ -111,6 +112,7 @@ export function startBakayiseBrokerSignIn({ action = 'signin', returnTo = '/acco
   url.searchParams.set('origin', window.location.origin);
   url.searchParams.set('intent', normalizedAction);
   if (migration) url.searchParams.set('migration', '1');
+  if (switchAccount && !migration) url.searchParams.set('switchAccount', '1');
   window.location.assign(url.toString());
 }
 
@@ -259,7 +261,7 @@ async function completeCallbackOnce({ auth } = {}) {
   }
 
   const existingProductUid = String(auth.currentUser?.uid || '');
-  const existingProductIdToken = auth.currentUser ? await auth.currentUser.getIdToken(true) : '';
+  const existingProductIdToken = auth.currentUser && pending.switchAccount !== true ? await auth.currentUser.getIdToken(true) : '';
   if (String(auth.currentUser?.uid || '') !== existingProductUid) {
     clearPendingHandoff();
     throw new Error('Your Uncedo account changed during the account handoff. Start again so the existing account stays connected.');
@@ -296,7 +298,8 @@ async function completeCallbackOnce({ auth } = {}) {
   }
   const customToken = String(response.data?.customToken || '');
   if (customToken.length < 32) throw new Error('The shared account handoff did not return a valid Uncedo session.');
-  if (existingProductUid && readCustomTokenUid(customToken) !== existingProductUid) {
+  const returnedProductUid = readCustomTokenUid(customToken);
+  if (!returnedProductUid || (existingProductUid && pending.switchAccount !== true && returnedProductUid !== existingProductUid)) {
     throw new Error('The account handoff could not verify that your existing Uncedo account is preserved. Your session was not changed.');
   }
   const credential = await signInWithCustomToken(auth, customToken);

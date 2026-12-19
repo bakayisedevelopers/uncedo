@@ -1,7 +1,8 @@
-import { LogIn, User } from 'lucide-react';
+import { LogIn } from 'lucide-react';
 import { Link, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import WhatsAppIcon from './WhatsAppIcon';
+import AccountSwitcher from './AccountSwitcher';
 
 export const UNCEDO_WHATSAPP_BOOK_URL =
   'https://wa.me/27605239926?text=Hi%20Uncedo%2C%20I%27d%20like%20to%20book%20a%20service';
@@ -10,10 +11,6 @@ export default function Navbar({ hideHelpers = false }) {
   const location = useLocation();
   const { user, initializing } = useAuth();
   const onAuthRoute = ['/sign-in', '/sign-up'].includes(location.pathname);
-  const firstName = String(
-    user?.profile?.fullName || user?.profile?.displayName || user?.firebaseUser?.displayName || '',
-  ).trim().split(/\s+/)[0] || 'Account';
-
   return (
     <header className="sticky top-0 z-40 border-b border-zinc-200/80 bg-white/95 backdrop-blur-sm">
       <div
@@ -75,13 +72,7 @@ export default function Navbar({ hideHelpers = false }) {
         <div className="flex shrink-0 items-center gap-2.5 sm:gap-3">
           {!initializing && (
             user ? (
-              <Link
-                to="/account"
-                className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-sm font-bold text-brand-dark shadow-sm transition-colors hover:bg-emerald-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:ring-offset-2"
-              >
-                <User className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span className="max-w-[96px] truncate">{firstName}</span>
-              </Link>
+              <AccountSwitcher user={user} returnTo={`${location.pathname}${location.search}${location.hash}`} productHref="/account" />
             ) : !onAuthRoute ? (
               <Link
                 to="/sign-in"

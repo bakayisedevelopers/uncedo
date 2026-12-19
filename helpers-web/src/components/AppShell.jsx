@@ -3,6 +3,7 @@ import { X } from 'lucide-react';
 import { BottomNav } from './BottomNav';
 import { useHelperSession } from '../context/HelperSessionContext';
 import { reactivateHelperAccount } from '../services/helperDataService';
+import AccountSwitcher from './AccountSwitcher';
 
 export function AppShell({ pathname, onNavigate, children }) {
   const session = useHelperSession();
@@ -52,6 +53,9 @@ export function AppShell({ pathname, onNavigate, children }) {
           </div>
         </div>
       )}
+      <div className="sticky top-0 z-30 flex justify-end px-4 pt-3 pointer-events-none">
+        <div className="pointer-events-auto"><AccountSwitcher user={session?.user} returnTo={`${pathname}${window.location.search}${window.location.hash}`} productHref="/profile" /></div>
+      </div>
       <main className="flex-1 w-full min-w-0 pb-28">
         {children}
       </main>

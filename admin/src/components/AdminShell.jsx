@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
 import { logoutUser } from '../services/authService';
+import AccountSwitcher from './AccountSwitcher';
 
 const NAV_ITEMS = [
   { to: '/dashboard', label: 'Overview', icon: BarChart3, primary: true },
@@ -90,6 +91,7 @@ export default function AdminShell() {
                 <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-ink-400">Administrator</p>
                 <p className="truncate text-xs font-semibold text-white">{user?.email || 'Admin'}</p>
               </div>
+              <AccountSwitcher user={user} returnTo={`${location.pathname}${location.search}${location.hash}`} />
               <button type="button" onClick={() => logoutUser()} aria-label="Sign out" title="Sign out" className="ml-1 rounded-xl border border-white/10 bg-white/[0.04] p-2.5 text-ink-200 transition hover:border-rose-400/30 hover:bg-rose-500/10 hover:text-rose-200"><LogOut className="h-4 w-4" /></button>
             </div>
             <button type="button" onClick={() => setMenuOpen((open) => !open)} aria-expanded={menuOpen} aria-label={menuOpen ? 'Close navigation' : 'Open navigation'} className="rounded-xl border border-white/10 bg-white/[0.05] p-2.5 text-white lg:hidden">
