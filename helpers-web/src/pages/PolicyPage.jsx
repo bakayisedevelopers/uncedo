@@ -10,6 +10,7 @@ const POLICY_TABS = [
 ];
 
 const UPDATED_AT = '27 November 2026';
+const PRIVACY_UPDATED_AT = '21 December 2026';
 
 function PolicySection({ title, children }) {
   return (
@@ -55,7 +56,7 @@ function getPolicyMeta(policyKey) {
       return {
         eyebrow: 'POPIA Act 4 of 2013 Compliance',
         title: 'Helper Privacy Policy & POPIA Notice',
-        intro: 'This Privacy Policy & POPIA Notice explains how Uncedo collects, processes, protects, shares, and retains helper personal and special personal information across onboarding, police-clearance vetting, Paystack bank verification, live GPS dispatch, payouts, and WhatsApp in accordance with South Africa’s Protection of Personal Information Act 4 of 2013 (POPIA).',
+        intro: 'Uncedo is a product of Bakayise. This Privacy Policy & POPIA Notice explains how Bakayise collects, processes, protects, shares, and retains helper personal and special personal information across onboarding, police-clearance vetting, Paystack bank verification, live GPS dispatch, payouts, and WhatsApp in accordance with South Africa’s Protection of Personal Information Act 4 of 2013 (POPIA).',
       };
   }
 }
@@ -73,6 +74,7 @@ export function PolicyPage({ policyKey = 'privacy', user = null, onNavigate }) {
             : '/privacy-policy';
 
   const meta = getPolicyMeta(policyKey);
+  const updatedAt = policyKey === 'privacy' ? PRIVACY_UPDATED_AT : UPDATED_AT;
   const backPath = user ? '/profile/legal' : '/';
   const backLabel = user ? 'Back to Legal & Agreement' : 'Back to Uncedo Helpers';
 
@@ -138,7 +140,7 @@ export function PolicyPage({ policyKey = 'privacy', user = null, onNavigate }) {
             <h1 className="font-display text-2xl sm:text-4xl font-extrabold text-ink-900 tracking-tight">
               {meta.title}
             </h1>
-            <p className="text-xs font-semibold text-ink-500">Last updated: {UPDATED_AT}</p>
+            <p className="text-xs font-semibold text-ink-500">Last updated: {updatedAt}</p>
             <p className="text-sm sm:text-base text-ink-700 leading-relaxed max-w-3xl pt-1">
               {meta.intro}
             </p>
@@ -149,12 +151,21 @@ export function PolicyPage({ policyKey = 'privacy', user = null, onNavigate }) {
               <>
                 <PolicySection title="1. Accountability & Responsible Party (POPIA Condition 1)">
                   <p>
-                    Uncedo is operated by <strong>Jabu Msiza</strong> in the Republic of South Africa (“Uncedo”, “we”,
-                    “us”). Uncedo is the Responsible Party under the Protection of Personal Information Act 4 of 2013
-                    (POPIA) for helper and operational personal information processed through Uncedo Helpers.
+                    Uncedo is a product of <strong>Bakayise</strong>, a trading name of Jabu Msiza in the Republic of
+                    South Africa. For Uncedo Helpers, Bakayise is the Responsible Party under the Protection of Personal
+                    Information Act 4 of 2013 (POPIA) for helper and operational personal information processed through
+                    the service.
                   </p>
                   <p>
-                    To submit a POPIA access, correction, objection, or deletion request, or to reach Uncedo’s
+                    Your Uncedo helper account and associated profile details are held and managed in Bakayise-operated
+                    systems to provide the service. This describes who administers account records; it does not remove
+                    your rights over personal information under POPIA. Review Bakayise’s{' '}
+                    <a className="font-bold text-tealbrand-700 underline" href="https://bakayise.com/privacy" target="_blank" rel="noreferrer">Privacy Policy</a>,{' '}
+                    <a className="font-bold text-tealbrand-700 underline" href="https://bakayise.com/terms" target="_blank" rel="noreferrer">Terms of Use</a>, and{' '}
+                    <a className="font-bold text-tealbrand-700 underline" href="https://bakayise.com/data-deletion" target="_blank" rel="noreferrer">Privacy Requests &amp; Data Management</a>.
+                  </p>
+                  <p>
+                    To submit a POPIA access, correction, objection, or deletion request, or to reach Bakayise’s
                     Information Officer / privacy team, contact Uncedo via your helper profile support route or our
                     official WhatsApp channel (<code>wa.me/27605239926</code>) and request routing to the Information
                     Officer. Do not send passwords, one-time PINs, or full banking PINs in support chats.
@@ -582,7 +593,7 @@ export function PolicyPage({ policyKey = 'privacy', user = null, onNavigate }) {
                 </div>
                 <p className="text-xs sm:text-sm text-ink-700 leading-relaxed">
                   Questions, POPIA access/deletion requests, or payout disputes? Message Uncedo Support on WhatsApp and
-                  ask for our privacy / Information Officer or Helper Support team.
+                  ask for Bakayise’s privacy / Information Officer or the Uncedo Helper Support team.
                 </p>
               </div>
               <a

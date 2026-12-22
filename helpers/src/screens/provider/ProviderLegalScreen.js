@@ -9,6 +9,9 @@ const LEGAL_LINKS = [
   { href: 'https://helpers.bakayise.com/payment-pricing-policy', label: 'Helper Payout, Pricing & Cash Policy' },
   { href: 'https://helpers.bakayise.com/refund-policy', label: 'Cancellation, Refund & Adjustment Policy' },
   { href: 'https://helpers.bakayise.com/data-voice-policy', label: 'Location, Data & WhatsApp Policy' },
+  { href: 'https://bakayise.com/privacy', label: 'Bakayise Privacy Policy' },
+  { href: 'https://bakayise.com/terms', label: 'Bakayise Terms of Use' },
+  { href: 'https://bakayise.com/data-deletion', label: 'Bakayise Privacy Requests & Data Management' },
 ];
 
 export function ProviderLegalScreen({ goBack, navigate }) {

@@ -66,15 +66,24 @@
       "rewrites": [
         {
           "source": "/share",
-          "function": "renderServiceSharePreview"
+          "function": {
+            "functionId": "renderServiceSharePreview",
+            "region": "us-central1"
+          }
         },
         {
           "source": "/share/**",
-          "function": "renderServiceSharePreview"
+          "function": {
+            "functionId": "renderServiceSharePreview",
+            "region": "us-central1"
+          }
         },
         {
           "source": "/verify-paystack",
-          "function": "verifyPaystack"
+          "function": {
+            "functionId": "verifyPaystack",
+            "region": "us-central1"
+          }
         },
         {
           "source": "**",

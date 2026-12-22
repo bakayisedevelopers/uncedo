@@ -5,21 +5,29 @@ export default function PrivacyPolicyPage() {
   return (
     <LegalPageShell
       title="Privacy Policy & POPIA Notice"
-      updatedAt="27 November 2026"
-      intro="This Privacy Policy and POPIA Notice explains how Uncedo collects, uses, stores, shares, secures, and disposes of personal information across the Uncedo website, customer and helper applications, web payment pages, and WhatsApp service channel in compliance with the Protection of Personal Information Act 4 of 2013 (POPIA) of South Africa."
-      contact="To submit a POPIA access, correction, deletion, or objection request, or to reach our Information Officer / privacy team, use the in-app support option or contact Uncedo through our official WhatsApp support channel (wa.me/27605239926) and request routing to the Information Officer. We verify identity before acting on any request. Never send passwords, one-time codes, full card numbers, or CVVs."
+      updatedAt="21 December 2026"
+      intro="Uncedo is a product of Bakayise. This Privacy Policy and POPIA Notice explains how Bakayise collects, uses, stores, shares, secures, and disposes of personal information across Uncedo customer services, helper applications, web payment pages, and WhatsApp in compliance with South Africa’s Protection of Personal Information Act 4 of 2013 (POPIA)."
+      contact="To submit a POPIA access, correction, deletion, or objection request, or to reach Bakayise’s Information Officer / privacy team, use the in-app support option, contact Uncedo through our official WhatsApp support channel (wa.me/27605239926), or use Bakayise’s Privacy Requests & Data Management page. We verify identity before acting on any request. Never send passwords, one-time codes, full card numbers, or CVVs."
     >
       <LegalSection title="1. Accountability and responsible party (POPIA Condition 1)">
         <p>
-          Uncedo is operated by <strong>Jabu Msiza</strong> in the Republic of South Africa (“Uncedo”, “we”, “us”). As the
-          Responsible Party under POPIA, Uncedo determines why and how personal information is processed when you use our
-          platform and holds our authorised service providers (“Operators”) to written confidentiality and security
+          Uncedo is a product of <strong>Bakayise</strong>, a trading name of Jabu Msiza in the Republic of South Africa.
+          For this product, Bakayise is the Responsible Party under POPIA and determines why and how personal information
+          is processed. Bakayise holds its authorised service providers (“Operators”) to confidentiality and security
           obligations.
         </p>
         <p>
-          Privacy enquiries, PAIA/POPIA requests, and complaints directed to Uncedo’s Information Officer should be sent
-          through the in-app support workflow or our official WhatsApp support channel with enough account or request
-          context to locate your record.
+          Uncedo accounts and associated profile details are held and managed in Bakayise-operated systems to provide the
+          service. This describes who administers the account records; it does not remove your rights over your personal
+          information under POPIA. Privacy enquiries, PAIA/POPIA requests, and complaints may be sent through the in-app
+          support workflow or our official WhatsApp support channel with enough account or request context to locate your
+          record.
+        </p>
+        <p>
+          You can also review Bakayise’s{' '}
+          <a className="font-bold text-brand underline" href="https://bakayise.com/privacy" target="_blank" rel="noreferrer">Privacy Policy</a>,{' '}
+          <a className="font-bold text-brand underline" href="https://bakayise.com/terms" target="_blank" rel="noreferrer">Terms of Use</a>, and{' '}
+          <a className="font-bold text-brand underline" href="https://bakayise.com/data-deletion" target="_blank" rel="noreferrer">Privacy Requests &amp; Data Management</a>.
         </p>
       </LegalSection>
 
